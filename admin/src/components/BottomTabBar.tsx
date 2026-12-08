@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, Users, ShieldCheck, Calendar, MoreHorizontal, Library, LogOut, UserCircle, Inbox, Gift, Briefcase, WalletCards, HandHeart } from 'lucide-react';
+import { LayoutDashboard, Users, ShieldCheck, Calendar, MoreHorizontal, Trophy, Library, LogOut, UserCircle, Inbox, Gift, Briefcase, WalletCards, HandHeart } from 'lucide-react';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { cn } from '@/lib/utils';
 import type { SidebarCounts } from './Sidebar';
@@ -68,6 +68,19 @@ export default function BottomTabBar({ counts }: Props) {
             <SheetTitle>More</SheetTitle>
           </SheetHeader>
           <div className="p-2 space-y-1">
+            <NavLink
+              to="/tournaments"
+              onClick={() => setMoreOpen(false)}
+              className={({ isActive }) =>
+                cn(
+                  'flex items-center gap-3 px-3 py-3 rounded-md text-sm min-h-11',
+                  isActive ? 'bg-primary text-primary-foreground' : 'hover:bg-muted',
+                )
+              }
+            >
+              <Trophy className="h-5 w-5" />
+              Tournaments
+            </NavLink>
             <NavLink
               to="/games"
               onClick={() => setMoreOpen(false)}

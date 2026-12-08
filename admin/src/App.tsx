@@ -3,6 +3,9 @@ import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
 import EventsList from './pages/EventsList';
 import EventDrawer from './pages/EventDrawer';
+import TournamentsList from './pages/TournamentsList';
+import CreateTournamentDrawer from './pages/CreateTournamentDrawer';
+import TournamentDetail from './pages/TournamentDetail';
 import GamesList from './pages/GamesList';
 import GameDrawer from './pages/GameDrawer';
 import RegistrationsList from './pages/RegistrationsList';
@@ -30,6 +33,9 @@ function AdminRoutes() {
         <Route path="/events" element={<EventsList />} />
         <Route path="/events/new" element={<><EventsList /><EventDrawer mode="create" /></>} />
         <Route path="/events/:id" element={<><EventsList /><EventDrawer mode="edit" /></>} />
+        <Route path="/tournaments" element={<TournamentsList />} />
+        <Route path="/tournaments/new" element={<><TournamentsList /><CreateTournamentDrawer /></>} />
+        <Route path="/tournaments/:id" element={<TournamentDetail />} />
         <Route path="/games" element={<GamesList />} />
         <Route path="/games/new" element={<><GamesList /><GameDrawer mode="create" /></>} />
         <Route path="/games/:id" element={<><GamesList /><GameDrawer mode="edit" /></>} />

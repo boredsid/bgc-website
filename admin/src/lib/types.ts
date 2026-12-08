@@ -41,7 +41,7 @@ export interface Event {
 export interface EventDeletability {
   allowed: boolean;
   reason: string | null;
-  blocked_by: 'published' | 'past' | 'registrations' | 'finance' | null;
+  blocked_by: 'published' | 'past' | 'registrations' | 'finance' | 'tournaments' | null;
   leads: number;
   guest_admins: number;
 }
@@ -286,4 +286,233 @@ export interface FinanceSummary {
     }>;
   };
   recent_transactions: FinanceTransaction[];
+}
+
+export type TournamentFormat = 'tabletop_tour';
+
+export type TournamentStatus =
+  | 'draft'
+  | 'scheduled'
+  | 'in_progress'
+  | 'completed'
+  | 'cancelled';
+
+export type ScoringType =
+  | 'individual_vp'
+  | 'individual_rank'
+  | 'single_winner'
+  | 'team_vp'
+  | 'team_win_loss';
+
+export interface TabletopTourConfig {
+  min_score: number;
+  max_score: number;
+  bonus_multiplier: number;
+  bonus_points: number;
+}
+
+export interface FeasibilityIssue {
+  code: string;
+  message: string;
+  suggestion: string;
+  tournament_game_id?: string;
+}
+
+export interface FeasibilityResult {
+  ok: boolean;
+  issues: FeasibilityIssue[];
+  summary?: {
+    rounds: number;
+    active_players: number;
+    total_copies_available: number;
+    min_tables_needed?: number;
+  };
+}
+
+export interface ScheduleMetrics {
+  total_tables_used: number;
+  total_copies_available: number;
+  total_table_sessions: number;
+  max_table_spread: number;
+  total_repeat_pairings: number;
+  max_pair_meetings: number;
+  solver_ms: number;
+}
+
+export interface ScoreInputEntry {
+  player_id: string;
+  raw_vp?: number | null;
+  manual_rank?: number | null;
+  is_winner?: boolean | null;
+  team_label?: string | null;
+}
+
+export interface ScoredEntry {
+  player_id: string;
+  raw_vp: number | null;
+  manual_rank: number | null;
+  is_winner: boolean | null;
+  team_label: string | null;
+  effective_vp: number | null;
+  table_rank: number;
+  bonus_awarded: boolean;
+  round_score: number;
+}
+
+export interface RoundScoreSummary {
+  round_number: number;
+  table_id?: string;
+  table_number?: number;
+  tournament_game_id?: string;
+  game_title?: string;
+  scoring_type?: ScoringType;
+  table_rank: number;
+  round_score: number;
+  bonus_awarded: boolean;
+  is_table_win: boolean;
+  raw_vp?: number | null;
+  manual_rank?: number | null;
+  is_winner?: boolean | null;
+  team_label?: string | null;
+}
+
+export interface StandingRow {
+  rank: number;
+  player_id: string;
+  user_id: string | null;
+  display_name: string;
+  is_active: boolean;
+  total_score: number;
+  rounds_played: number;
+  table_wins: number;
+  highest_round_score: number;
+  bonus_count: number;
+  round_scores: RoundScoreSummary[];
+}
+
+export interface TournamentEventSummary {
+  id: string;
+  name: string;
+  date: string;
+  end_date: string | null;
+  is_all_day: boolean;
+  ends_at: string;
+  venue_name: string | null;
+}
+
+export interface TournamentBase {
+  id: string;
+  event_id: string;
+  name: string;
+  format: TournamentFormat;
+  status: TournamentStatus;
+  config: TabletopTourConfig;
+  schedule_seed: number | null;
+  schedule_metrics: ScheduleMetrics | null;
+  is_public: boolean;
+  notes: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TournamentListItem extends TournamentBase {
+  event: TournamentEventSummary | null;
+  game_count: number;
+  active_player_count: number;
+  rounds_total: number;
+  rounds_completed: number;
+  tables_total: number;
+  tables_scored: number;
+}
+
+export interface TournamentGameRecord {
+  id: string;
+  tournament_id: string;
+  game_id: string;
+  copies: number;
+  min_players: number;
+  max_players: number;
+  scoring_type: ScoringType;
+  display_order: number;
+  created_at: string;
+  game: {
+    id: string;
+    title: string;
+    player_count: string | null;
+    max_players: number | null;
+    complexity: string | null;
+  };
+  has_scored_tables: boolean;
+}
+
+export interface TournamentPlayerRecord {
+  id: string;
+  tournament_id: string;
+  user_id: string | null;
+  registration_id: string | null;
+  seat_index: number | null;
+  display_name: string;
+  phone: string | null;
+  source: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+  registration_status: string | null;
+  is_community_host: boolean;
+}
+
+export interface TournamentTablePlayerRecord {
+  id: string;
+  table_id: string;
+  round_id: string;
+  player_id: string;
+  display_name: string;
+  is_active: boolean;
+  raw_vp: number | null;
+  manual_rank: number | null;
+  is_winner: boolean | null;
+  team_label: string | null;
+  effective_vp: number | null;
+  table_rank: number | null;
+  bonus_awarded: boolean;
+  round_score: number | null;
+}
+
+export interface TournamentTableRecord {
+  id: string;
+  tournament_id: string;
+  round_id: string;
+  round_number: number;
+  tournament_game_id: string;
+  game_id: string;
+  game_title: string;
+  scoring_type: ScoringType;
+  table_number: number;
+  copy_number: number;
+  scored_at: string | null;
+  scored_by: string | null;
+  notes: string | null;
+  players: TournamentTablePlayerRecord[];
+}
+
+export interface TournamentRoundRecord {
+  id: string;
+  tournament_id: string;
+  round_number: number;
+  status: string;
+  tables_total: number;
+  tables_scored: number;
+  tables: TournamentTableRecord[];
+}
+
+export interface TournamentDetailPayload {
+  tournament: TournamentBase;
+  event: TournamentEventSummary | null;
+  games: TournamentGameRecord[];
+  players: TournamentPlayerRecord[];
+  rounds: TournamentRoundRecord[];
+  standings: StandingRow[];
+  feasibility: FeasibilityResult;
 }

@@ -266,7 +266,7 @@ export async function handleUpdateEvent(
 // the admin should do about it.
 // ---------------------------------------------------------------------------
 
-export type DeleteBlocker = 'published' | 'past' | 'registrations' | 'finance';
+export type DeleteBlocker = 'published' | 'past' | 'registrations' | 'finance' | 'tournaments';
 
 export interface EventDeletability {
   allowed: boolean;
@@ -324,6 +324,14 @@ export async function getEventDeletability(
     return blocked(
       'finance',
       `${plural(financeEntries, 'money entry is', 'money entries are')} linked to this event. Unlink them in Finance first, then you can delete it.`,
+    );
+  }
+
+  const tournaments = await countRows(supabase, 'tournaments', event.id);
+  if (tournaments > 0) {
+    return blocked(
+      'tournaments',
+      `This event has ${plural(tournaments, 'tournament', 'tournaments')} attached. Delete ${tournaments === 1 ? 'the tournament' : 'the tournaments'} first.`,
     );
   }
 

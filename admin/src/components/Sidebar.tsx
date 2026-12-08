@@ -1,10 +1,11 @@
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, Calendar, Library, Users, ShieldCheck, UserCircle, Inbox, Gift, Briefcase, WalletCards, HandHeart } from 'lucide-react';
+import { LayoutDashboard, Calendar, Trophy, Library, Users, ShieldCheck, UserCircle, Inbox, Gift, Briefcase, WalletCards, HandHeart } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const items = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true, countKey: null as null | string },
   { to: '/events', label: 'Events', icon: Calendar, end: false, countKey: null },
+  { to: '/tournaments', label: 'Tournaments', icon: Trophy, end: false, countKey: null },
   { to: '/games', label: 'Games', icon: Library, end: false, countKey: null },
   { to: '/registrations', label: 'Registrations', icon: Users, end: false, countKey: 'pending_registration_count' },
   { to: '/leads', label: 'Leads', icon: Inbox, end: false, countKey: null },

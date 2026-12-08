@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Trophy } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
@@ -478,6 +479,22 @@ export default function EventDrawer({ mode }: Props) {
               event is published, the album shows on the website's Photos page alongside the Drive folders.
             </p>
           </div>
+          {mode === 'edit' && id && (
+            <div className="rounded-md border bg-muted/30 p-3 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-medium flex items-center gap-1.5">
+                  <Trophy className="h-4 w-4 text-primary shrink-0" />
+                  Tournament
+                </div>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Run a Tabletop Tour using this event’s confirmed attendees.
+                </p>
+              </div>
+              <Button asChild variant="outline" size="sm" className="shrink-0">
+                <Link to={`/tournaments/new?event=${id}`}>Create tournament</Link>
+              </Button>
+            </div>
+          )}
           {deleteSection}
         </>
       )}

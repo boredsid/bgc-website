@@ -223,9 +223,9 @@ describe('handleUpdateEvent Google Photos album', () => {
 // Deleting a draft event
 // ---------------------------------------------------------------------------
 
-import { handleDeleteEvent } from './events';
+import { getEventDeletability, handleDeleteEvent } from './events';
 
-interface DeleteCounts { registrations?: number; finance_transactions?: number; leads?: number; event_guest_admins?: number }
+interface DeleteCounts { registrations?: number; finance_transactions?: number; tournaments?: number; leads?: number; event_guest_admins?: number }
 
 function mockDeleteSupabase(
   event: Record<string, unknown> | null,
@@ -308,6 +308,35 @@ describe('handleDeleteEvent', () => {
     const res = await handleDeleteEvent('e1', mockEnv(), ctx);
     expect(res.status).toBe(409);
     expect((await body(res)).error).toContain('1 money entry is linked');
+    expect(state.deleted).toBeNull();
+  });
+
+  it('refuses to delete an event with a tournament attached', async () => {
+    const state = { deleted: null as string | null };
+    const sb = mockDeleteSupabase(draft, { tournaments: 1 }, state);
+    (getSupabase as any).mockReturnValue(sb);
+
+    const deletable = await getEventDeletability(sb as any, draft);
+    expect(deletable).toMatchObject({
+      allowed: false,
+      blocked_by: 'tournaments',
+      reason: 'This event has 1 tournament attached. Delete the tournament first.',
+    });
+
+    const res = await handleDeleteEvent('e1', mockEnv(), ctx);
+    expect(res.status).toBe(409);
+    expect((await body(res)).error).toContain('1 tournament attached');
+    expect(state.deleted).toBeNull();
+  });
+
+  it('pluralizes the tournament blocker message when multiple tournaments are attached', async () => {
+    const state = { deleted: null as string | null };
+    (getSupabase as any).mockReturnValue(mockDeleteSupabase(draft, { tournaments: 2 }, state));
+    const res = await handleDeleteEvent('e1', mockEnv(), ctx);
+    expect(res.status).toBe(409);
+    expect((await body(res)).error).toBe(
+      'This event has 2 tournaments attached. Delete the tournaments first.',
+    );
     expect(state.deleted).toBeNull();
   });
 
