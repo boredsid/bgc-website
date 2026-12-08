@@ -3,7 +3,9 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowLeft,
+  ExternalLink,
   Globe,
+  Link2,
   Settings,
   Trash2,
 } from 'lucide-react';
@@ -277,6 +279,16 @@ export default function TournamentDetail() {
   const { tournament, event } = detail;
   const totalTablesScored = detail.rounds.reduce((sum, r) => sum + r.tables_scored, 0);
   const totalTables = detail.rounds.reduce((sum, r) => sum + r.tables_total, 0);
+  const publicUrl = `https://boardgamecompany.in/leaderboard?tournament=${tournament.id}`;
+
+  async function handleCopyPublicLink() {
+    try {
+      await navigator.clipboard.writeText(publicUrl);
+      toast.success('Public leaderboard link copied');
+    } catch {
+      toast.error('Could not copy to clipboard');
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -297,9 +309,16 @@ export default function TournamentDetail() {
               </h1>
               <TournamentStatusBadge status={tournament.status} />
               {tournament.is_public && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 text-accent px-2 py-0.5 text-xs font-medium">
+                <a
+                  href={publicUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="View on boardgamecompany.in/leaderboard"
+                  className="inline-flex items-center gap-1 rounded-full bg-accent/15 text-accent hover:bg-accent/25 transition-colors px-2 py-0.5 text-xs font-medium"
+                >
                   <Globe className="h-3 w-3" /> Public
-                </span>
+                  <ExternalLink className="h-2.5 w-2.5" />
+                </a>
               )}
             </div>
             <div className="text-xs text-muted-foreground flex items-center gap-2 flex-wrap">
@@ -439,21 +458,37 @@ export default function TournamentDetail() {
               </p>
             </div>
 
-            <div className="flex items-start gap-2.5 rounded-md border p-3">
-              <Switch
-                id="settings-public"
-                checked={editPublic}
-                onCheckedChange={setEditPublic}
-                className="mt-0.5"
-              />
-              <div>
-                <Label htmlFor="settings-public" className="cursor-pointer">
-                  Ready for public leaderboard
-                </Label>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Allows this tournament’s standings to be shown on the public leaderboard page.
-                </p>
+            <div className="rounded-md border p-3 space-y-2.5">
+              <div className="flex items-start gap-2.5">
+                <Switch
+                  id="settings-public"
+                  checked={editPublic}
+                  onCheckedChange={setEditPublic}
+                  className="mt-0.5"
+                />
+                <div>
+                  <Label htmlFor="settings-public" className="cursor-pointer">
+                    Publish on boardgamecompany.in/leaderboard
+                  </Label>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Publishes this tournament’s tables and live standings on boardgamecompany.in/leaderboard (works for Scheduled, In Progress, and Completed tournaments).
+                  </p>
+                </div>
               </div>
+              {tournament.is_public && (
+                <div className="flex items-center gap-2 flex-wrap pl-11">
+                  <Button asChild variant="outline" size="sm">
+                    <a href={publicUrl} target="_blank" rel="noopener noreferrer">
+                      <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
+                      Open public page
+                    </a>
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" onClick={handleCopyPublicLink}>
+                    <Link2 className="h-3.5 w-3.5 mr-1.5" />
+                    Copy link
+                  </Button>
+                </div>
+              )}
             </div>
 
             <div className="rounded-md border p-3 space-y-3">

@@ -5,7 +5,9 @@ import {
   ChevronRight,
   Copy,
   Download,
+  ExternalLink,
   Globe,
+  Link2,
   Sparkles,
   Trophy,
 } from 'lucide-react';
@@ -34,6 +36,7 @@ import { toast } from 'sonner';
 import type { RoundScoreSummary, StandingRow, TournamentDetailPayload } from '@/lib/types';
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
+const PUBLIC_LEADERBOARD_BASE = 'https://boardgamecompany.in/leaderboard';
 
 interface Props {
   detail: TournamentDetailPayload;
@@ -173,6 +176,17 @@ export function TournamentLeaderboardTab({ detail, onDetailChange }: Props) {
     }
   }
 
+  const publicUrl = `${PUBLIC_LEADERBOARD_BASE}?tournament=${detail.tournament.id}`;
+
+  async function handleCopyPublicLink() {
+    try {
+      await navigator.clipboard.writeText(publicUrl);
+      toast.success('Public leaderboard link copied');
+    } catch {
+      toast.error('Could not copy to clipboard');
+    }
+  }
+
   async function handleTogglePublic(next: boolean) {
     setUpdatingPublic(true);
     try {
@@ -186,7 +200,7 @@ export function TournamentLeaderboardTab({ detail, onDetailChange }: Props) {
       onDetailChange(updated);
       toast.success(
         next
-          ? 'Marked ready for public leaderboard'
+          ? 'Published to boardgamecompany.in/leaderboard'
           : 'Hidden from public leaderboard',
       );
     } catch (err) {
@@ -263,7 +277,7 @@ export function TournamentLeaderboardTab({ detail, onDetailChange }: Props) {
       </div>
 
       {/* Action bar */}
-      <div className="rounded-lg border bg-card p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="rounded-lg border bg-card p-3 space-y-3">
         <div className="flex items-center gap-2 flex-wrap">
           <Button variant="outline" size="sm" onClick={handleCopyStandings}>
             <Copy className="h-3.5 w-3.5 mr-1.5" /> Copy for WhatsApp
@@ -284,20 +298,43 @@ export function TournamentLeaderboardTab({ detail, onDetailChange }: Props) {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <Switch
-            id="leaderboard-public-switch"
-            checked={detail.tournament.is_public}
-            onCheckedChange={handleTogglePublic}
-            disabled={updatingPublic}
-          />
-          <Label
-            htmlFor="leaderboard-public-switch"
-            className="text-xs flex items-center gap-1.5 cursor-pointer"
-          >
-            <Globe className="h-3.5 w-3.5 text-muted-foreground" />
-            Ready for public leaderboard
-          </Label>
+        <div className="border-t pt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Switch
+              id="leaderboard-public-switch"
+              checked={detail.tournament.is_public}
+              onCheckedChange={handleTogglePublic}
+              disabled={updatingPublic}
+              className="mt-0.5"
+            />
+            <div>
+              <Label
+                htmlFor="leaderboard-public-switch"
+                className="text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              >
+                <Globe className="h-3.5 w-3.5 text-muted-foreground" />
+                Publish on boardgamecompany.in/leaderboard
+              </Label>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Shows tables &amp; live standings publicly for Scheduled, In Progress, and Completed tournaments.
+              </p>
+            </div>
+          </div>
+
+          {detail.tournament.is_public && (
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              <Button asChild variant="outline" size="sm">
+                <a href={publicUrl} target="_blank" rel="noopener noreferrer">
+                  <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
+                  Open public page
+                </a>
+              </Button>
+              <Button variant="outline" size="sm" onClick={handleCopyPublicLink}>
+                <Link2 className="h-3.5 w-3.5 mr-1.5" />
+                Copy link
+              </Button>
+            </div>
+          )}
         </div>
       </div>
 

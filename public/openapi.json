@@ -155,6 +155,77 @@
           }
         }
       }
+    },
+    "/api/leaderboard": {
+      "get": {
+        "operationId": "getLeaderboard",
+        "summary": "Public tournament leaderboards and live standings",
+        "description": "Lists all public tournaments (`scheduled`, `in_progress`, or `completed`), ordered live-first then scheduled then completed (newest event first), along with full standings, player itineraries, and round tables for the selected or top tournament.",
+        "parameters": [
+          {
+            "name": "tournament",
+            "in": "query",
+            "required": false,
+            "description": "Optional public tournament ID to load instead of the default top tournament.",
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Public tournament list and active leaderboard",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "tournaments": { "type": "array", "items": { "$ref": "#/components/schemas/TournamentSummary" } },
+                    "tournament": {
+                      "oneOf": [
+                        { "$ref": "#/components/schemas/TournamentLeaderboard" },
+                        { "type": "null" }
+                      ]
+                    }
+                  },
+                  "required": ["tournaments", "tournament"]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested tournament does not exist or is not public",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/leaderboard/{tournamentId}": {
+      "get": {
+        "operationId": "getTournamentLeaderboard",
+        "summary": "Standings and round tables for a single public tournament",
+        "parameters": [
+          { "name": "tournamentId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tournament leaderboard",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "tournament": { "$ref": "#/components/schemas/TournamentLeaderboard" }
+                  },
+                  "required": ["tournament"]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Tournament does not exist or is not public",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -225,6 +296,193 @@
           "previewUrl": { "type": "string", "format": "uri", "description": "Videos only" }
         },
         "required": ["id", "name", "kind", "thumbUrl", "viewUrl", "downloadUrl"]
+      },
+      "LeaderboardEvent": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "date": { "type": "string", "format": "date-time" },
+          "end_date": { "type": ["string", "null"], "format": "date-time" },
+          "is_all_day": { "type": "boolean" },
+          "venue_name": { "type": ["string", "null"] }
+        },
+        "required": ["name", "date", "end_date", "is_all_day", "venue_name"]
+      },
+      "TournamentSummary": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "format": { "enum": ["tabletop_tour"] },
+          "status": { "enum": ["scheduled", "in_progress", "completed"] },
+          "updated_at": { "type": "string", "format": "date-time" },
+          "event": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/LeaderboardEvent" },
+              { "type": "null" }
+            ]
+          },
+          "player_count": { "type": "integer" },
+          "rounds_total": { "type": "integer" },
+          "rounds_completed": { "type": "integer" },
+          "tables_total": { "type": "integer" },
+          "tables_scored": { "type": "integer" }
+        },
+        "required": [
+          "id",
+          "name",
+          "format",
+          "status",
+          "updated_at",
+          "event",
+          "player_count",
+          "rounds_total",
+          "rounds_completed",
+          "tables_total",
+          "tables_scored"
+        ]
+      },
+      "PlayerRoundSlot": {
+        "type": "object",
+        "properties": {
+          "round_number": { "type": "integer" },
+          "table_number": { "type": "integer" },
+          "copy_number": { "type": "integer" },
+          "game_title": { "type": "string" },
+          "scoring_type": { "enum": ["individual_vp", "individual_rank", "single_winner", "team_vp", "team_win_loss"] },
+          "scored": { "type": "boolean" },
+          "table_rank": { "type": ["number", "null"] },
+          "round_score": { "type": ["number", "null"] },
+          "bonus_awarded": { "type": "boolean" },
+          "is_table_win": { "type": "boolean" },
+          "raw_vp": { "type": ["number", "null"] },
+          "manual_rank": { "type": ["number", "null"] },
+          "is_winner": { "type": ["boolean", "null"] },
+          "team_label": { "type": ["string", "null"] },
+          "tablemates": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": [
+          "round_number",
+          "table_number",
+          "copy_number",
+          "game_title",
+          "scoring_type",
+          "scored",
+          "table_rank",
+          "round_score",
+          "bonus_awarded",
+          "is_table_win",
+          "raw_vp",
+          "manual_rank",
+          "is_winner",
+          "team_label",
+          "tablemates"
+        ]
+      },
+      "TournamentStandingRow": {
+        "type": "object",
+        "properties": {
+          "rank": { "type": "integer" },
+          "player_id": { "type": "string", "format": "uuid" },
+          "display_name": { "type": "string" },
+          "total_score": { "type": "number" },
+          "rounds_played": { "type": "integer" },
+          "table_wins": { "type": "integer" },
+          "highest_round_score": { "type": "number" },
+          "bonus_count": { "type": "integer" },
+          "rounds": { "type": "array", "items": { "$ref": "#/components/schemas/PlayerRoundSlot" } }
+        },
+        "required": [
+          "rank",
+          "player_id",
+          "display_name",
+          "total_score",
+          "rounds_played",
+          "table_wins",
+          "highest_round_score",
+          "bonus_count",
+          "rounds"
+        ]
+      },
+      "RoundTablePlayer": {
+        "type": "object",
+        "properties": {
+          "player_id": { "type": "string", "format": "uuid" },
+          "display_name": { "type": "string" },
+          "table_rank": { "type": ["number", "null"] },
+          "round_score": { "type": ["number", "null"] },
+          "bonus_awarded": { "type": "boolean" },
+          "is_winner": { "type": ["boolean", "null"] },
+          "raw_vp": { "type": ["number", "null"] },
+          "team_label": { "type": ["string", "null"] }
+        },
+        "required": [
+          "player_id",
+          "display_name",
+          "table_rank",
+          "round_score",
+          "bonus_awarded",
+          "is_winner",
+          "raw_vp",
+          "team_label"
+        ]
+      },
+      "RoundTable": {
+        "type": "object",
+        "properties": {
+          "table_number": { "type": "integer" },
+          "copy_number": { "type": "integer" },
+          "game_title": { "type": "string" },
+          "scoring_type": { "enum": ["individual_vp", "individual_rank", "single_winner", "team_vp", "team_win_loss"] },
+          "scored": { "type": "boolean" },
+          "players": { "type": "array", "items": { "$ref": "#/components/schemas/RoundTablePlayer" } }
+        },
+        "required": ["table_number", "copy_number", "game_title", "scoring_type", "scored", "players"]
+      },
+      "RoundOverview": {
+        "type": "object",
+        "properties": {
+          "round_number": { "type": "integer" },
+          "status": { "enum": ["pending", "in_progress", "completed"] },
+          "tables": { "type": "array", "items": { "$ref": "#/components/schemas/RoundTable" } }
+        },
+        "required": ["round_number", "status", "tables"]
+      },
+      "TournamentLeaderboard": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "format": { "enum": ["tabletop_tour"] },
+          "status": { "enum": ["scheduled", "in_progress", "completed"] },
+          "updated_at": { "type": "string", "format": "date-time" },
+          "event": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/LeaderboardEvent" },
+              { "type": "null" }
+            ]
+          },
+          "rounds_total": { "type": "integer" },
+          "rounds_completed": { "type": "integer" },
+          "tables_total": { "type": "integer" },
+          "tables_scored": { "type": "integer" },
+          "standings": { "type": "array", "items": { "$ref": "#/components/schemas/TournamentStandingRow" } },
+          "rounds": { "type": "array", "items": { "$ref": "#/components/schemas/RoundOverview" } }
+        },
+        "required": [
+          "id",
+          "name",
+          "format",
+          "status",
+          "updated_at",
+          "event",
+          "rounds_total",
+          "rounds_completed",
+          "tables_total",
+          "tables_scored",
+          "standings",
+          "rounds"
+        ]
       }
     }
   }

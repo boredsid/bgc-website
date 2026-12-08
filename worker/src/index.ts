@@ -16,6 +16,7 @@ import {
   handleDriveCover,
   handleGooglePhotosCover,
 } from './event-photos';
+import { handleGetLeaderboard, handleGetTournamentLeaderboard } from './leaderboard';
 import { handleCancelRegistration, handleCancelGuildMembership } from './cancel';
 import { verifyAccessJwt } from './access-auth';
 import { handleMcp } from './mcp/protocol';
@@ -219,6 +220,17 @@ export default {
       } else if (url.pathname.startsWith('/api/event-photos/cover/google/') && request.method === 'GET') {
         const eventId = decodeURIComponent(url.pathname.split('/api/event-photos/cover/google/')[1] ?? '');
         response = await handleGooglePhotosCover(eventId, request, env, ctx);
+      } else if (url.pathname === '/api/leaderboard' && request.method === 'GET') {
+        response = await handleGetLeaderboard(url, env);
+      } else if (/^\/api\/leaderboard\/[^/]+$/.test(url.pathname) && request.method === 'GET') {
+        const rawId = url.pathname.slice('/api/leaderboard/'.length);
+        let tournamentId = '';
+        try {
+          tournamentId = decodeURIComponent(rawId);
+        } catch {
+          tournamentId = '';
+        }
+        response = await handleGetTournamentLeaderboard(tournamentId, env);
       } else if (url.pathname === '/mcp') {
         response = await handleMcp(request, env, ctx, ALL_TOOLS);
       } else if (url.pathname.startsWith('/api/admin/')) {

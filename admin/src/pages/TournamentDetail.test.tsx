@@ -308,4 +308,20 @@ describe('TournamentDetail', () => {
       ),
     );
   });
+
+  it('shows Open public page and Copy link shortcuts when tournament is public', async () => {
+    const publicDetail = makeDetail('completed');
+    publicDetail.tournament.is_public = true;
+    mockFetchAdmin.mockResolvedValue(publicDetail);
+    renderDetail('/tournaments/t1');
+
+    await waitFor(() =>
+      expect(screen.getByRole('link', { name: /open public page/i })).toBeInTheDocument(),
+    );
+    expect(screen.getByRole('link', { name: /open public page/i })).toHaveAttribute(
+      'href',
+      'https://boardgamecompany.in/leaderboard?tournament=t1',
+    );
+    expect(screen.getByRole('button', { name: /copy link/i })).toBeInTheDocument();
+  });
 });
