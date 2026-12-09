@@ -32,6 +32,7 @@ export type ScoreTableResult =
 export interface StandingsScoreRecord {
   player_id: string;
   round_number: number;
+  round_label?: string | null;
   table_id?: string;
   table_number?: number;
   tournament_game_id?: string;
@@ -136,7 +137,7 @@ function linearBaseScore(rank: number, n: number, config: TabletopTourConfig): n
  * Computes average (fractional) 1-based ranks for an array of numeric keys.
  * Equal keys receive the arithmetic mean of the 1-based positions they span.
  */
-function assignFractionalRanks(
+export function assignFractionalRanks(
   values: readonly number[],
   direction: 'desc' | 'asc',
 ): number[] {
@@ -480,6 +481,7 @@ export function computeStandings(
         bonus_awarded: rec.bonus_awarded,
         is_table_win: isTableWin,
       };
+      if (rec.round_label !== undefined) summary.round_label = rec.round_label;
       if (rec.table_id !== undefined) summary.table_id = rec.table_id;
       if (rec.table_number !== undefined) summary.table_number = rec.table_number;
       if (rec.tournament_game_id !== undefined) {

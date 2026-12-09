@@ -2,7 +2,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import TournamentDetail from './TournamentDetail';
-import { DEFAULT_TABLETOP_TOUR_CONFIG } from '@/lib/tournaments';
+import {
+  DEFAULT_KING_OF_THE_HILL_CONFIG,
+  DEFAULT_KNOCKOUT_CONFIG,
+  DEFAULT_OPEN_PLAY_CONFIG,
+  DEFAULT_TABLETOP_TOUR_CONFIG,
+} from '@/lib/tournaments';
 import type { TournamentDetailPayload } from '@/lib/types';
 
 const mockFetchAdmin = vi.fn();
@@ -323,5 +328,153 @@ describe('TournamentDetail', () => {
       'https://boardgamecompany.in/leaderboard?tournament=t1',
     );
     expect(screen.getByRole('button', { name: /copy link/i })).toBeInTheDocument();
+  });
+
+  it('supports Next Round CTA and Undo latest round for King of the Hill', async () => {
+    const kothDetail = makeDetail('in_progress');
+    kothDetail.tournament.format = 'king_of_the_hill';
+    kothDetail.tournament.config = { ...DEFAULT_KING_OF_THE_HILL_CONFIG, seeding: 'manual' };
+    kothDetail.rounds[0].tables[0].meta = { is_hill: true };
+    kothDetail.next_round = { available: true, label: 'Round 2' };
+    kothDetail.undo_last_round_available = true;
+
+    const afterNext = makeDetail('in_progress');
+    afterNext.tournament.format = 'king_of_the_hill';
+    afterNext.tournament.config = { ...DEFAULT_KING_OF_THE_HILL_CONFIG, seeding: 'manual' };
+    afterNext.rounds.push({
+      ...afterNext.rounds[0],
+      id: 'r2',
+      round_number: 2,
+      status: 'pending',
+      meta: { label: 'Round 2' },
+      tables_total: 1,
+      tables_scored: 0,
+      tables: [
+        {
+          ...afterNext.rounds[0].tables[0],
+          id: 'tbl2',
+          round_id: 'r2',
+          round_number: 2,
+          scored_at: null,
+          scored_by: null,
+          meta: { is_hill: true, movements: { p1: 'stayed', p2: 'promoted' } },
+        },
+      ],
+    });
+    afterNext.next_round = { available: false, label: 'Round 3', reason: 'Score all tables in Round 2 first.' };
+    afterNext.undo_last_round_available = true;
+
+    mockFetchAdmin
+      .mockResolvedValueOnce(kothDetail)
+      .mockResolvedValueOnce(afterNext);
+
+    renderDetail('/tournaments/t1');
+
+    await waitFor(() =>
+      expect(screen.getByText(/Table 1 · The Hill/)).toBeInTheDocument(),
+    );
+
+    const startNextBtn = screen.getByRole('button', { name: /start round 2/i });
+    fireEvent.click(startNextBtn);
+
+    await waitFor(() => expect(mockFetchAdmin).toHaveBeenCalledTimes(2));
+    expect(mockFetchAdmin.mock.calls[1][0]).toBe('/api/admin/tournaments/t1/rounds/next');
+    expect(screen.getByText('↑ Up')).toBeInTheDocument();
+
+    // Switch to Setup tab and verify manual seeding badges & reorder
+    mockFetchAdmin.mockResolvedValueOnce(afterNext);
+    fireEvent.click(screen.getByRole('tab', { name: 'Setup' }));
+    expect(screen.getByTitle('Seed #1')).toHaveTextContent('#1');
+    expect(screen.getByTitle('Seed #2')).toHaveTextContent('#2');
+    fireEvent.click(screen.getByRole('button', { name: /move asha seed down/i }));
+    await waitFor(() => expect(mockFetchAdmin).toHaveBeenCalledTimes(3));
+    expect(mockFetchAdmin.mock.calls[2][0]).toBe('/api/admin/tournaments/t1/players/seeds');
+    expect(JSON.parse(mockFetchAdmin.mock.calls[2][1].body as string)).toEqual({
+      player_ids: ['p2', 'p1'],
+    });
+  });
+
+  it('renders Open Play Games Log and logs a finished game end-to-end', async () => {
+    const opDetail = makeDetail('in_progress');
+    opDetail.tournament.format = 'open_play';
+    opDetail.tournament.config = { ...DEFAULT_OPEN_PLAY_CONFIG, min_games_to_qualify: 3 };
+    opDetail.rounds = [];
+    opDetail.standings[0].qualified = false;
+    opDetail.standings[0].tiebreaker_label = 'Needs 2 more';
+
+    const afterLog = makeDetail('in_progress');
+    afterLog.tournament.format = 'open_play';
+    afterLog.tournament.config = { ...DEFAULT_OPEN_PLAY_CONFIG, min_games_to_qualify: 3 };
+
+    mockFetchAdmin
+      .mockResolvedValueOnce(opDetail)
+      .mockResolvedValueOnce(afterLog);
+
+    renderDetail('/tournaments/t1');
+
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: /games log/i })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    );
+
+    // Open Log a Game modal
+    fireEvent.click(screen.getByRole('button', { name: /log a game/i }));
+    expect(screen.getByText('Log a finished game')).toBeInTheDocument();
+
+    // Select both players
+    fireEvent.click(screen.getByRole('button', { name: 'Asha' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Asha +1' }));
+
+    // Enter VPs and save
+    fireEvent.change(screen.getByLabelText('Asha VP'), { target: { value: '75' } });
+    fireEvent.change(screen.getByLabelText('Asha +1 VP'), { target: { value: '45' } });
+    fireEvent.click(screen.getByRole('button', { name: /save game/i }));
+
+    await waitFor(() => expect(mockFetchAdmin).toHaveBeenCalledTimes(2));
+    expect(mockFetchAdmin.mock.calls[1][0]).toBe('/api/admin/tournaments/t1/open-play/tables');
+
+    // Switch to Leaderboard tab and verify Open Play KPIs
+    fireEvent.click(screen.getByRole('tab', { name: 'Leaderboard' }));
+    expect(screen.getByText('Games Logged')).toBeInTheDocument();
+  });
+
+  it('defaults Knockout tournaments to Bracket view and opens score sheet on match click', async () => {
+    const koDetail = makeDetail('in_progress');
+    koDetail.tournament.format = 'knockout';
+    koDetail.tournament.config = { ...DEFAULT_KNOCKOUT_CONFIG };
+    koDetail.rounds[0].meta = {
+      label: 'Semifinals',
+      bracket_size: 4,
+      total_wb_rounds: 2,
+      byes: [],
+    };
+    koDetail.rounds[0].tables[0].meta = {
+      bracket: 'winners',
+      match_id: 'W-R1-M1',
+      match_index: 0,
+      bracket_round: 1,
+      advances_count: 1,
+      slot_order: ['p1', 'p2'],
+    };
+    koDetail.standings[0].elimination_status = 'active';
+
+    mockFetchAdmin.mockResolvedValue(koDetail);
+    renderDetail('/tournaments/t1');
+
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: /bracket & matches/i })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    );
+
+    expect(screen.getByTestId('knockout-se-bracket')).toBeInTheDocument();
+    const matchBtn = screen.getByTestId('bracket-match-W-R1-M1');
+    fireEvent.click(matchBtn);
+
+    // TableScoreSheet opens
+    expect(screen.getByText(/top 1 advances/i)).toBeInTheDocument();
   });
 });

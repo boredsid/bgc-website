@@ -288,7 +288,15 @@ export interface FinanceSummary {
   recent_transactions: FinanceTransaction[];
 }
 
-export type TournamentFormat = 'tabletop_tour';
+export type TournamentFormat =
+  | 'tabletop_tour'
+  | 'single_game_open'
+  | 'round_robin'
+  | 'king_of_the_hill'
+  | 'open_play'
+  | 'knockout';
+
+export type SchedulingMode = 'upfront' | 'round_by_round' | 'ad_hoc';
 
 export type TournamentStatus =
   | 'draft'
@@ -304,12 +312,130 @@ export type ScoringType =
   | 'team_vp'
   | 'team_win_loss';
 
-export interface TabletopTourConfig {
+export interface NormalizedScoringConfig {
   min_score: number;
   max_score: number;
   bonus_multiplier: number;
   bonus_points: number;
 }
+
+export type TabletopTourConfig = NormalizedScoringConfig;
+
+export interface SingleGameOpenConfig extends NormalizedScoringConfig {
+  rounds: number;
+  include_final_table: boolean;
+  final_table_size: number | null;
+}
+
+export interface RoundRobinConfig extends NormalizedScoringConfig {
+  double_round_robin: boolean;
+  scoring_mode: 'match_points' | 'normalized';
+  win_points: number;
+  draw_points: number;
+  loss_points: number;
+  bye_points: number;
+}
+
+export interface KingOfTheHillConfig extends NormalizedScoringConfig {
+  rounds: number;
+  promote_count: number;
+  relegate_count: number;
+  ranking_mode: 'final_table_position' | 'cumulative_points';
+  seeding: 'random' | 'manual';
+}
+
+export interface OpenPlayConfig extends NormalizedScoringConfig {
+  scoring_mode: 'normalized' | 'win_points';
+  win_points: number;
+  participation_points: number;
+  best_k_games: number | null;
+  min_games_to_qualify: number;
+  allow_repeat_games: boolean;
+}
+
+export interface KnockoutConfig extends NormalizedScoringConfig {
+  bracket_type: 'single_elimination' | 'double_elimination';
+  pod_size: number;
+  advance_per_table: number;
+  third_place_match: boolean;
+  bracket_reset: boolean;
+  seeding: 'random' | 'manual';
+}
+
+export interface TournamentFormatConfigMap {
+  tabletop_tour: TabletopTourConfig;
+  single_game_open: SingleGameOpenConfig;
+  round_robin: RoundRobinConfig;
+  king_of_the_hill: KingOfTheHillConfig;
+  open_play: OpenPlayConfig;
+  knockout: KnockoutConfig;
+}
+
+export type TournamentConfig = TournamentFormatConfigMap[TournamentFormat];
+
+export interface RoundByeEntry {
+  player_id: string;
+  bracket?: 'winners' | 'losers';
+  target_match_id?: string;
+  target_slot?: number;
+  reason?: string;
+}
+
+export interface RoundMeta {
+  label?: string;
+  is_final?: boolean;
+  logical_round?: number;
+  wave?: number;
+  byes?: RoundByeEntry[];
+  bracket_phase?: string;
+  bracket_size?: number;
+  total_wb_rounds?: number;
+  played_at?: string;
+}
+
+export type PlayerMovement = 'promoted' | 'relegated' | 'stayed' | 'new';
+
+export type BracketKind =
+  | 'winners'
+  | 'losers'
+  | 'grand_final'
+  | 'grand_final_reset'
+  | 'third_place'
+  | 'pods';
+
+export interface BracketFeedTarget {
+  match_id: string;
+  slot: number;
+}
+
+export interface TableMeta {
+  is_hill?: boolean;
+  movements?: Record<string, PlayerMovement>;
+  bracket?: BracketKind;
+  match_id?: string;
+  match_index?: number;
+  bracket_round?: number;
+  feeds_winner_to?: BracketFeedTarget | null;
+  feeds_loser_to?: BracketFeedTarget | null;
+  advances_count?: number;
+  physical_table?: number;
+  wave?: number;
+  slot_order?: string[];
+}
+
+export interface NextRoundAvailability {
+  available: boolean;
+  label: string | null;
+  reason?: string;
+  is_final?: boolean;
+}
+
+export type EliminationStatus =
+  | 'champion'
+  | 'runner_up'
+  | 'active'
+  | 'losers_bracket'
+  | 'eliminated';
 
 export interface FeasibilityIssue {
   code: string;
@@ -326,6 +452,7 @@ export interface FeasibilityResult {
     active_players: number;
     total_copies_available: number;
     min_tables_needed?: number;
+    note?: string;
   };
 }
 
@@ -361,6 +488,7 @@ export interface ScoredEntry {
 
 export interface RoundScoreSummary {
   round_number: number;
+  round_label?: string | null;
   table_id?: string;
   table_number?: number;
   tournament_game_id?: string;
@@ -370,6 +498,7 @@ export interface RoundScoreSummary {
   round_score: number;
   bonus_awarded: boolean;
   is_table_win: boolean;
+  counted?: boolean;
   raw_vp?: number | null;
   manual_rank?: number | null;
   is_winner?: boolean | null;
@@ -388,6 +517,15 @@ export interface StandingRow {
   highest_round_score: number;
   bonus_count: number;
   round_scores: RoundScoreSummary[];
+  ties?: number;
+  losses?: number;
+  tiebreaker_value?: number | null;
+  tiebreaker_label?: string | null;
+  qualified?: boolean;
+  counted_round_numbers?: number[];
+  current_table_number?: number | null;
+  elimination_status?: EliminationStatus;
+  eliminated_round_label?: string | null;
 }
 
 export interface TournamentEventSummary {
@@ -406,7 +544,7 @@ export interface TournamentBase {
   name: string;
   format: TournamentFormat;
   status: TournamentStatus;
-  config: TabletopTourConfig;
+  config: TournamentConfig;
   schedule_seed: number | null;
   schedule_metrics: ScheduleMetrics | null;
   is_public: boolean;
@@ -457,6 +595,7 @@ export interface TournamentPlayerRecord {
   phone: string | null;
   source: string;
   is_active: boolean;
+  seed?: number | null;
   created_at: string;
   updated_at: string;
   registration_status: string | null;
@@ -494,6 +633,7 @@ export interface TournamentTableRecord {
   scored_at: string | null;
   scored_by: string | null;
   notes: string | null;
+  meta?: TableMeta | null;
   players: TournamentTablePlayerRecord[];
 }
 
@@ -502,6 +642,7 @@ export interface TournamentRoundRecord {
   tournament_id: string;
   round_number: number;
   status: string;
+  meta?: RoundMeta | null;
   tables_total: number;
   tables_scored: number;
   tables: TournamentTableRecord[];
@@ -515,4 +656,6 @@ export interface TournamentDetailPayload {
   rounds: TournamentRoundRecord[];
   standings: StandingRow[];
   feasibility: FeasibilityResult;
+  next_round?: NextRoundAvailability;
+  undo_last_round_available?: boolean;
 }

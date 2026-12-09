@@ -24,6 +24,9 @@ const STATUS_FILTERS: Array<{ value: StatusFilter; label: string }> = [
 ];
 
 function formatRoundsProgress(t: TournamentListItem): string {
+  if (t.format === 'open_play') {
+    return `${t.tables_scored} ${t.tables_scored === 1 ? 'game' : 'games'} logged`;
+  }
   if (t.rounds_total <= 0) {
     return t.game_count > 0 ? `${t.game_count} game${t.game_count === 1 ? '' : 's'} · unscheduled` : 'Not scheduled';
   }
@@ -130,7 +133,7 @@ export default function TournamentsList() {
       render: (t) => (
         <div>
           <div className="text-sm">{formatRoundsProgress(t)}</div>
-          {t.tables_total > 0 && (
+          {t.format !== 'open_play' && t.tables_total > 0 && (
             <div className="text-xs text-muted-foreground">
               {t.tables_scored}/{t.tables_total} tables scored
             </div>

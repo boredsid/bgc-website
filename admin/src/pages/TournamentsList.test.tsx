@@ -90,6 +90,40 @@ const SAMPLE_TOURNAMENTS: TournamentListItem[] = [
     tables_total: 0,
     tables_scored: 0,
   },
+  {
+    id: 't4',
+    event_id: 'e4',
+    name: 'Convention Ladder',
+    format: 'open_play',
+    status: 'in_progress',
+    config: {
+      scoring_mode: 'normalized',
+      win_points: 3,
+      participation_points: 1,
+      best_k_games: 3,
+      min_games_to_qualify: 2,
+      allow_repeat_games: true,
+      min_score: 20,
+      max_score: 80,
+      bonus_multiplier: 1.5,
+      bonus_points: 10,
+    },
+    schedule_seed: null,
+    schedule_metrics: null,
+    is_public: false,
+    notes: null,
+    created_by: null,
+    updated_by: null,
+    created_at: '2026-12-06T10:00:00Z',
+    updated_at: '2026-12-06T10:00:00Z',
+    event: null,
+    game_count: 5,
+    active_player_count: 20,
+    rounds_total: 5,
+    rounds_completed: 5,
+    tables_total: 5,
+    tables_scored: 5,
+  },
 ];
 
 vi.mock('@/lib/api', () => ({
@@ -112,6 +146,7 @@ describe('TournamentsList', () => {
     expect(screen.getAllByText('November Open').length).toBeGreaterThan(0);
     expect(screen.getAllByText('New Year Draft').length).toBeGreaterThan(0);
     expect(screen.getAllByText(/2 \/ 4 rounds/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/5 games logged/).length).toBeGreaterThan(0);
     expect(screen.getAllByText('Public').length).toBeGreaterThan(0);
   });
 

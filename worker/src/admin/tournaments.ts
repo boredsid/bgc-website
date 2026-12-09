@@ -7,24 +7,25 @@ import {
   isTournamentFormat,
   isTournamentStatus,
   type FeasibilityResult,
+  type NextRoundAvailability,
+  type RoundMeta,
+  type RuntimeRound,
+  type RuntimeTable,
+  type RuntimeTablePlayer,
   type ScheduleMetrics,
   type ScoreInputEntry,
   type ScoringType,
   type StandingRow,
-  type TabletopTourConfig,
+  type TableMeta,
+  type TournamentConfig,
   type TournamentFormat,
   type TournamentGameInput,
   type TournamentPlayerInput,
+  type TournamentRuntimeState,
   type TournamentStatus,
 } from '../tournaments/types';
-import {
-  computeStandings,
-  normalizeTabletopTourConfig,
-  scoreTable,
-  validateTabletopTourConfig,
-  type StandingsScoreRecord,
-} from '../tournaments/scoring';
-import { getFormatPlugin } from '../tournaments/formats';
+import type { StandingsScoreRecord } from '../tournaments/scoring';
+import { getFormatPlugin, openPlayPlugin } from '../tournaments/formats';
 
 type SupabaseClient = ReturnType<typeof getSupabase>;
 
@@ -48,7 +49,7 @@ export interface TournamentRecord {
   name: string;
   format: TournamentFormat;
   status: TournamentStatus;
-  config: TabletopTourConfig;
+  config: TournamentConfig;
   schedule_seed: number | null;
   schedule_metrics: ScheduleMetrics | null;
   is_public: boolean;
@@ -102,6 +103,7 @@ export interface TournamentPlayerRecord {
   phone: string | null;
   source: 'registration' | 'walk_in';
   is_active: boolean;
+  seed: number | null;
   created_at: string;
   updated_at: string;
   registration_status: string | null;
@@ -147,6 +149,7 @@ export interface TournamentTableRecord {
   scored_at: string | null;
   scored_by: string | null;
   notes: string | null;
+  meta: TableMeta | null;
   created_at: string;
   updated_at: string;
   players: TournamentTablePlayerRecord[];
@@ -157,6 +160,7 @@ export interface TournamentRoundRecord {
   tournament_id: string;
   round_number: number;
   status: 'pending' | 'in_progress' | 'completed';
+  meta: RoundMeta | null;
   created_at: string;
   tables_total: number;
   tables_scored: number;
@@ -171,6 +175,8 @@ export interface TournamentDetailPayload {
   rounds: TournamentRoundRecord[];
   standings: StandingRow[];
   feasibility: FeasibilityResult;
+  next_round: NextRoundAvailability;
+  undo_last_round_available: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -280,13 +286,14 @@ function formatSeatDisplayName(rawName: unknown, seatIndex: number): string {
 function normalizeTournamentRow(row: Record<string, unknown>): TournamentRecord {
   const format: TournamentFormat = isTournamentFormat(row.format) ? row.format : 'tabletop_tour';
   const status: TournamentStatus = isTournamentStatus(row.status) ? row.status : 'draft';
+  const plugin = getFormatPlugin(format);
   return {
     id: String(row.id),
     event_id: String(row.event_id),
     name: String(row.name),
     format,
     status,
-    config: normalizeTabletopTourConfig(row.config),
+    config: plugin.normalizeConfig(row.config),
     schedule_seed: toNumberOrNull(row.schedule_seed),
     schedule_metrics: (row.schedule_metrics as ScheduleMetrics | null) ?? null,
     is_public: Boolean(row.is_public),
@@ -322,6 +329,11 @@ function normalizeTournamentGameRow(
   };
 }
 
+function normalizeSeedOrNull(value: unknown): number | null {
+  const n = toNumberOrNull(value);
+  return n !== null && Number.isInteger(n) && n >= 1 ? n : null;
+}
+
 function normalizeTournamentPlayerRow(
   row: Record<string, unknown>,
   hasScores: boolean,
@@ -342,6 +354,7 @@ function normalizeTournamentPlayerRow(
     phone: typeof row.phone === 'string' ? row.phone : null,
     source: row.source === 'walk_in' ? 'walk_in' : 'registration',
     is_active: Boolean(row.is_active),
+    seed: normalizeSeedOrNull(row.seed),
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
     registration_status: reg ? String(reg.payment_status) : null,
@@ -376,7 +389,56 @@ function toPlayerInputs(players: readonly TournamentPlayerRecord[]): TournamentP
     display_name: p.display_name,
     is_active: p.is_active,
     user_id: p.user_id,
+    seed: p.seed,
   }));
+}
+
+function buildRuntimeState(
+  tournament: TournamentRecord,
+  games: readonly TournamentGameRecord[],
+  players: readonly TournamentPlayerRecord[],
+  rounds: readonly TournamentRoundRecord[],
+): TournamentRuntimeState {
+  const runtimeRounds: RuntimeRound[] = rounds.map((r) => ({
+    id: r.id,
+    round_number: r.round_number,
+    status: r.status,
+    meta: r.meta,
+    tables: r.tables.map(
+      (t): RuntimeTable => ({
+        id: t.id,
+        round_number: t.round_number,
+        tournament_game_id: t.tournament_game_id,
+        game_title: t.game_title,
+        scoring_type: t.scoring_type,
+        table_number: t.table_number,
+        copy_number: t.copy_number,
+        scored: t.scored_at !== null,
+        meta: t.meta,
+        players: t.players.map(
+          (tp): RuntimeTablePlayer => ({
+            player_id: tp.player_id,
+            raw_vp: tp.raw_vp,
+            manual_rank: tp.manual_rank,
+            is_winner: tp.is_winner,
+            team_label: tp.team_label,
+            effective_vp: tp.effective_vp,
+            table_rank: tp.table_rank,
+            bonus_awarded: tp.bonus_awarded,
+            round_score: tp.round_score,
+          }),
+        ),
+      }),
+    ),
+  }));
+
+  return {
+    games: toGameInputs(games),
+    players: toPlayerInputs(players),
+    rounds: runtimeRounds,
+    config: tournament.config,
+    schedule_seed: tournament.schedule_seed,
+  };
 }
 
 function slugifyFilename(name: string, fallbackId: string): string {
@@ -465,6 +527,7 @@ async function computeFeasibilityForTournament(
   supabase: SupabaseClient,
   tournamentId: string,
   format: TournamentFormat,
+  rawConfig: unknown,
 ): Promise<FeasibilityResult> {
   const [gamesRes, playersRes] = await Promise.all([
     supabase
@@ -475,7 +538,7 @@ async function computeFeasibilityForTournament(
       .order('id', { ascending: true }),
     supabase
       .from('tournament_players')
-      .select('id, display_name, is_active, user_id')
+      .select('id, display_name, is_active, user_id, seed')
       .eq('tournament_id', tournamentId),
   ]);
 
@@ -502,10 +565,72 @@ async function computeFeasibilityForTournament(
       display_name: String(row.display_name),
       is_active: Boolean(row.is_active),
       user_id: typeof row.user_id === 'string' ? row.user_id : null,
+      seed: normalizeSeedOrNull(row.seed),
     }),
   );
 
-  return getFormatPlugin(format).checkFeasibility(gameInputs, playerInputs);
+  const plugin = getFormatPlugin(format);
+  const config = plugin.normalizeConfig(rawConfig);
+  return plugin.checkFeasibility(gameInputs, playerInputs, config);
+}
+
+async function checkCanModifyRound(
+  supabase: SupabaseClient,
+  tournamentId: string,
+  roundId: string,
+  plugin: ReturnType<typeof getFormatPlugin>,
+  config: TournamentConfig,
+): Promise<{ ok: true } | { ok: false; status: number; body: Record<string, unknown> }> {
+  if (!plugin.canModifyRoundScores) {
+    return { ok: true };
+  }
+
+  const { data: rawRounds, error: roundsError } = await supabase
+    .from('tournament_rounds')
+    .select('id, round_number, status, meta')
+    .eq('tournament_id', tournamentId)
+    .order('round_number', { ascending: true });
+
+  if (roundsError) {
+    return {
+      ok: false,
+      status: 500,
+      body: { error: 'Failed to load tournament rounds' },
+    };
+  }
+
+  const runtimeRounds: RuntimeRound[] = (
+    (rawRounds || []) as Array<Record<string, unknown>>
+  ).map((r) => ({
+    id: String(r.id),
+    round_number: Number(r.round_number),
+    status:
+      r.status === 'in_progress' || r.status === 'completed' ? r.status : 'pending',
+    meta: isPlainObject(r.meta) ? (r.meta as RoundMeta) : null,
+    tables: [],
+  }));
+
+  const target = runtimeRounds.find((r) => r.id === roundId);
+  if (!target) {
+    return { ok: false, status: 404, body: { error: 'Round not found' } };
+  }
+
+  const guard = plugin.canModifyRoundScores(target.round_number, {
+    games: [],
+    players: [],
+    rounds: runtimeRounds,
+    config,
+  });
+
+  if (!guard.ok) {
+    return {
+      ok: false,
+      status: 409,
+      body: { error: guard.error, code: 'downstream_round_exists' },
+    };
+  }
+
+  return { ok: true };
 }
 
 /**
@@ -602,8 +727,11 @@ export async function loadTournamentDetail(
   const playerById = new Map<string, TournamentPlayerRecord>(players.map((p) => [p.id, p]));
 
   const roundNumberById = new Map<string, number>();
+  const roundMetaById = new Map<string, RoundMeta | null>();
   for (const r of rawRounds) {
-    roundNumberById.set(String(r.id), Number(r.round_number));
+    const id = String(r.id);
+    roundNumberById.set(id, Number(r.round_number));
+    roundMetaById.set(id, isPlainObject(r.meta) ? (r.meta as RoundMeta) : null);
   }
 
   const tablePlayersByTableId = new Map<string, TournamentTablePlayerRecord[]>();
@@ -659,10 +787,12 @@ export async function loadTournamentDetail(
       const tournamentGameId = rawTable ? String(rawTable.tournament_game_id) : undefined;
       const game = tournamentGameId ? gameById.get(tournamentGameId) : undefined;
       const roundNumber = roundNumberById.get(roundId) ?? 0;
+      const roundMeta = roundMetaById.get(roundId) ?? null;
 
       scoreRecords.push({
         player_id: playerId,
         round_number: roundNumber,
+        round_label: typeof roundMeta?.label === 'string' ? roundMeta.label : null,
         table_id: tableId,
         table_number: rawTable ? Number(rawTable.table_number) : undefined,
         tournament_game_id: tournamentGameId,
@@ -717,6 +847,7 @@ export async function loadTournamentDetail(
       scored_at: typeof row.scored_at === 'string' ? row.scored_at : null,
       scored_by: typeof row.scored_by === 'string' ? row.scored_by : null,
       notes: typeof row.notes === 'string' ? row.notes : null,
+      meta: isPlainObject(row.meta) ? (row.meta as TableMeta) : null,
       created_at: String(row.created_at),
       updated_at: String(row.updated_at),
       players: tablePlayersByTableId.get(id) ?? [],
@@ -746,6 +877,7 @@ export async function loadTournamentDetail(
         tournament_id: String(row.tournament_id),
         round_number: Number(row.round_number),
         status,
+        meta: roundMetaById.get(id) ?? null,
         created_at: String(row.created_at),
         tables_total: roundTables.length,
         tables_scored: tablesScored,
@@ -754,10 +886,22 @@ export async function loadTournamentDetail(
     })
     .sort((a, b) => a.round_number - b.round_number);
 
-  const playerInputs = toPlayerInputs(players);
-  const gameInputs = toGameInputs(games);
-  const standings = computeStandings(playerInputs, scoreRecords);
-  const feasibility = getFormatPlugin(tournament.format).checkFeasibility(gameInputs, playerInputs);
+  const plugin = getFormatPlugin(tournament.format);
+  const runtimeState = buildRuntimeState(tournament, games, players, rounds);
+  const standings = plugin.computeStandings({ ...runtimeState, scoreRecords });
+  const feasibility = plugin.checkFeasibility(
+    runtimeState.games,
+    runtimeState.players,
+    tournament.config,
+  );
+  const next_round: NextRoundAvailability = plugin.canGenerateNextRound
+    ? plugin.canGenerateNextRound(runtimeState)
+    : { available: false, label: null };
+  const latestRound = rounds.length > 0 ? rounds[rounds.length - 1] : null;
+  const undo_last_round_available =
+    plugin.allowsNextRound &&
+    latestRound !== null &&
+    (tournament.format === 'single_game_open' ? latestRound.meta?.is_final === true : true);
 
   return {
     tournament,
@@ -767,6 +911,8 @@ export async function loadTournamentDetail(
     rounds,
     standings,
     feasibility,
+    next_round,
+    undo_last_round_available,
   };
 }
 
@@ -884,8 +1030,9 @@ export async function handleCreateTournament(
     return jsonResponse({ error: 'Unsupported tournament format' }, 400);
   }
   const format: TournamentFormat = rawFormat;
+  const plugin = getFormatPlugin(format);
 
-  const cfgCheck = validateTabletopTourConfig(body.config);
+  const cfgCheck = plugin.validateConfig(body.config);
   if (!cfgCheck.ok) return jsonResponse({ error: cfgCheck.error }, 400);
 
   if (body.name !== undefined && body.name !== null && typeof body.name !== 'string') {
@@ -925,7 +1072,7 @@ export async function handleCreateTournament(
   if (!event) return jsonResponse({ error: 'Event not found' }, 404);
 
   const suppliedName = typeof body.name === 'string' ? body.name.trim() : '';
-  const resolvedName = (suppliedName || `${event.name} — Tabletop Tour`).slice(0, 200);
+  const resolvedName = (suppliedName || `${event.name} — ${plugin.label}`).slice(0, 200);
 
   const { data: created, error: createError } = await supabase
     .from('tournaments')
@@ -1069,18 +1216,23 @@ export async function handleUpdateTournament(
   }
   if (!existing) return jsonResponse({ error: 'Tournament not found' }, 404);
 
+  const existingFormat: TournamentFormat = isTournamentFormat(existing.format)
+    ? existing.format
+    : 'tabletop_tour';
+  const plugin = getFormatPlugin(existingFormat);
+
   if (hasConfig) {
     const mergedRaw = {
-      ...normalizeTabletopTourConfig(existing.config),
+      ...plugin.normalizeConfig(existing.config),
       ...(body.config as Record<string, unknown>),
     };
-    const cfgCheck = validateTabletopTourConfig(mergedRaw);
+    const cfgCheck = plugin.validateConfig(mergedRaw);
     if (!cfgCheck.ok) return jsonResponse({ error: cfgCheck.error }, 400);
 
     const [scoredTablesRes, gamesRes] = await Promise.all([
       supabase
         .from('tournament_tables')
-        .select('id, tournament_game_id')
+        .select('id, tournament_game_id, meta')
         .eq('tournament_id', tournamentId)
         .not('scored_at', 'is', null),
       supabase
@@ -1100,6 +1252,7 @@ export async function handleUpdateTournament(
     const scoredTables = (scoredTablesRes.data || []) as Array<{
       id: string;
       tournament_game_id: string;
+      meta?: unknown;
     }>;
     const scoringTypeByGameId = new Map<string, ScoringType>();
     for (const g of (gamesRes.data || []) as Array<{ id: string; scoring_type: string }>) {
@@ -1158,7 +1311,8 @@ export async function handleUpdateTournament(
           };
         });
 
-        const scored = scoreTable(scoringType, entries, cfgCheck.config);
+        const tableMeta = isPlainObject(table.meta) ? (table.meta as TableMeta) : null;
+        const scored = plugin.scoreTable(scoringType, entries, cfgCheck.config, tableMeta);
         if (!scored.ok) {
           return jsonResponse({ error: scored.error }, 400);
         }
@@ -1286,7 +1440,7 @@ export async function handleAddTournamentGame(
 
   const supabase = getSupabase(env);
   const [tournamentRes, gameRes, existingGamesRes] = await Promise.all([
-    supabase.from('tournaments').select('id, format').eq('id', tournamentId).maybeSingle(),
+    supabase.from('tournaments').select('id, format, config').eq('id', tournamentId).maybeSingle(),
     supabase
       .from('games')
       .select('id, title, player_count, max_players, complexity')
@@ -1383,7 +1537,12 @@ export async function handleAddTournamentGame(
     : 'tabletop_tour';
 
   try {
-    const feasibility = await computeFeasibilityForTournament(supabase, tournamentId, format);
+    const feasibility = await computeFeasibilityForTournament(
+      supabase,
+      tournamentId,
+      format,
+      tournamentRes.data.config,
+    );
     const game = normalizeTournamentGameRow(inserted as Record<string, unknown>, false);
     return jsonResponse({ game, feasibility }, 201);
   } catch (err) {
@@ -1455,7 +1614,7 @@ export async function handleUpdateTournamentGame(
 
   const supabase = getSupabase(env);
   const [tournamentRes, existingRes, scoredTablesRes] = await Promise.all([
-    supabase.from('tournaments').select('id, format').eq('id', tournamentId).maybeSingle(),
+    supabase.from('tournaments').select('id, format, config').eq('id', tournamentId).maybeSingle(),
     supabase
       .from('tournament_games')
       .select('id, copies, min_players, max_players, scoring_type, display_order')
@@ -1552,7 +1711,12 @@ export async function handleUpdateTournamentGame(
     : 'tabletop_tour';
 
   try {
-    const feasibility = await computeFeasibilityForTournament(supabase, tournamentId, format);
+    const feasibility = await computeFeasibilityForTournament(
+      supabase,
+      tournamentId,
+      format,
+      tournamentRes.data.config,
+    );
     const game = normalizeTournamentGameRow(updated as Record<string, unknown>, hasScoredTables);
     return jsonResponse({ game, feasibility });
   } catch (err) {
@@ -1572,7 +1736,7 @@ export async function handleDeleteTournamentGame(
 ): Promise<Response> {
   const supabase = getSupabase(env);
   const [tournamentRes, existingRes, scoredTablesRes] = await Promise.all([
-    supabase.from('tournaments').select('id, format').eq('id', tournamentId).maybeSingle(),
+    supabase.from('tournaments').select('id, format, config').eq('id', tournamentId).maybeSingle(),
     supabase
       .from('tournament_games')
       .select('id')
@@ -1632,7 +1796,12 @@ export async function handleDeleteTournamentGame(
     : 'tabletop_tour';
 
   try {
-    const feasibility = await computeFeasibilityForTournament(supabase, tournamentId, format);
+    const feasibility = await computeFeasibilityForTournament(
+      supabase,
+      tournamentId,
+      format,
+      tournamentRes.data.config,
+    );
     return jsonResponse({ success: true, id: tgId, feasibility });
   } catch (err) {
     console.error('[tournaments] feasibility after delete game failed', err);
@@ -1665,7 +1834,7 @@ export async function handleSyncTournamentPlayers(
   const supabase = getSupabase(env);
   const { data: tournament, error: tournamentError } = await supabase
     .from('tournaments')
-    .select('id, event_id, format')
+    .select('id, event_id, format, config')
     .eq('id', tournamentId)
     .maybeSingle();
 
@@ -1769,7 +1938,12 @@ export async function handleSyncTournamentPlayers(
     : 'tabletop_tour';
 
   try {
-    const feasibility = await computeFeasibilityForTournament(supabase, tournamentId, format);
+    const feasibility = await computeFeasibilityForTournament(
+      supabase,
+      tournamentId,
+      format,
+      tournament.config,
+    );
     return jsonResponse({
       added: toInsert.length,
       cancelled_count: cancelledCount,
@@ -1827,7 +2001,7 @@ export async function handleAddTournamentPlayer(
   const supabase = getSupabase(env);
   const { data: tournament, error: tournamentError } = await supabase
     .from('tournaments')
-    .select('id, format')
+    .select('id, format, config')
     .eq('id', tournamentId)
     .maybeSingle();
 
@@ -1873,7 +2047,12 @@ export async function handleAddTournamentPlayer(
     : 'tabletop_tour';
 
   try {
-    const feasibility = await computeFeasibilityForTournament(supabase, tournamentId, format);
+    const feasibility = await computeFeasibilityForTournament(
+      supabase,
+      tournamentId,
+      format,
+      tournament.config,
+    );
     const player = normalizeTournamentPlayerRow(inserted as Record<string, unknown>, false);
     return jsonResponse({ player, feasibility }, 201);
   } catch (err) {
@@ -1886,7 +2065,7 @@ export async function handleAddTournamentPlayer(
 // 11. PATCH /api/admin/tournaments/:id/players/:tpId
 // ---------------------------------------------------------------------------
 
-const PLAYER_UPDATE_FIELDS = ['display_name', 'phone', 'user_id', 'is_active'] as const;
+const PLAYER_UPDATE_FIELDS = ['display_name', 'phone', 'user_id', 'is_active', 'seed'] as const;
 
 export async function handleUpdateTournamentPlayer(
   tournamentId: string,
@@ -1930,6 +2109,21 @@ export async function handleUpdateTournamentPlayer(
     }
   }
 
+  if ('seed' in body) {
+    if (body.seed === null || body.seed === '') {
+      updates.seed = null;
+    } else if (
+      typeof body.seed === 'number' &&
+      Number.isInteger(body.seed) &&
+      body.seed >= 1 &&
+      body.seed <= MAX_INT4
+    ) {
+      updates.seed = body.seed;
+    } else {
+      return jsonResponse({ error: 'Seed must be a positive whole number or blank' }, 400);
+    }
+  }
+
   let lookupPhone: string | null = null;
   if ('phone' in body) {
     if (body.phone === null || (typeof body.phone === 'string' && body.phone.trim() === '')) {
@@ -1948,7 +2142,7 @@ export async function handleUpdateTournamentPlayer(
 
   const supabase = getSupabase(env);
   const [tournamentRes, existingRes] = await Promise.all([
-    supabase.from('tournaments').select('id, format').eq('id', tournamentId).maybeSingle(),
+    supabase.from('tournaments').select('id, format, config').eq('id', tournamentId).maybeSingle(),
     supabase
       .from('tournament_players')
       .select('id')
@@ -2009,7 +2203,12 @@ export async function handleUpdateTournamentPlayer(
     : 'tabletop_tour';
 
   try {
-    const feasibility = await computeFeasibilityForTournament(supabase, tournamentId, format);
+    const feasibility = await computeFeasibilityForTournament(
+      supabase,
+      tournamentId,
+      format,
+      tournamentRes.data.config,
+    );
     const player = normalizeTournamentPlayerRow(
       updatedRes.data as Record<string, unknown>,
       (scoredCountRes.count ?? 0) > 0,
@@ -2032,7 +2231,7 @@ export async function handleDeleteTournamentPlayer(
 ): Promise<Response> {
   const supabase = getSupabase(env);
   const [tournamentRes, existingRes, scoredCountRes] = await Promise.all([
-    supabase.from('tournaments').select('id, format').eq('id', tournamentId).maybeSingle(),
+    supabase.from('tournaments').select('id, format, config').eq('id', tournamentId).maybeSingle(),
     supabase
       .from('tournament_players')
       .select('id')
@@ -2091,7 +2290,12 @@ export async function handleDeleteTournamentPlayer(
     : 'tabletop_tour';
 
   try {
-    const feasibility = await computeFeasibilityForTournament(supabase, tournamentId, format);
+    const feasibility = await computeFeasibilityForTournament(
+      supabase,
+      tournamentId,
+      format,
+      tournamentRes.data.config,
+    );
     return jsonResponse({ success: true, id: tpId, feasibility });
   } catch (err) {
     console.error('[tournaments] feasibility after delete player failed', err);
@@ -2150,6 +2354,20 @@ export async function handleGenerateTournamentSchedule(
   }
   if (!tournament) return jsonResponse({ error: 'Tournament not found' }, 404);
 
+  const format: TournamentFormat = isTournamentFormat(tournament.format)
+    ? tournament.format
+    : 'tabletop_tour';
+  const plugin = getFormatPlugin(format);
+  if (!plugin.allowsScheduleGeneration) {
+    return jsonResponse(
+      {
+        error: 'This tournament format does not use a preset schedule.',
+        code: 'schedule_not_supported',
+      },
+      400,
+    );
+  }
+
   const [gamesRes, playersRes] = await Promise.all([
     supabase
       .from('tournament_games')
@@ -2159,7 +2377,7 @@ export async function handleGenerateTournamentSchedule(
       .order('id', { ascending: true }),
     supabase
       .from('tournament_players')
-      .select('id, display_name, is_active, user_id')
+      .select('id, display_name, is_active, user_id, seed')
       .eq('tournament_id', tournamentId),
   ]);
 
@@ -2192,14 +2410,12 @@ export async function handleGenerateTournamentSchedule(
     display_name: String(row.display_name),
     is_active: Boolean(row.is_active),
     user_id: typeof row.user_id === 'string' ? row.user_id : null,
+    seed: normalizeSeedOrNull(row.seed),
   }));
 
-  const format: TournamentFormat = isTournamentFormat(tournament.format)
-    ? tournament.format
-    : 'tabletop_tour';
-  const config = normalizeTabletopTourConfig(tournament.config);
+  const config = plugin.normalizeConfig(tournament.config);
 
-  const result = getFormatPlugin(format).generateSchedule(gameInputs, playerInputs, config, seed);
+  const result = plugin.generateSchedule(gameInputs, playerInputs, config, seed);
   if (!result.ok) {
     const issues = result.feasibility.issues;
     return jsonResponse(
@@ -2278,18 +2494,49 @@ export async function handleSwapTournamentPlayers(
   const playerBId = body.player_b_id.trim();
 
   const supabase = getSupabase(env);
-  const { data: round, error: roundError } = await supabase
-    .from('tournament_rounds')
-    .select('id, tournament_id')
-    .eq('id', roundId)
-    .eq('tournament_id', tournamentId)
-    .maybeSingle();
+  const [tournamentRes, roundRes] = await Promise.all([
+    supabase.from('tournaments').select('id, format, config').eq('id', tournamentId).maybeSingle(),
+    supabase
+      .from('tournament_rounds')
+      .select('id, tournament_id, round_number')
+      .eq('id', roundId)
+      .eq('tournament_id', tournamentId)
+      .maybeSingle(),
+  ]);
 
-  if (roundError) {
-    if (roundError.code === '22P02') return jsonResponse({ error: 'Round not found' }, 404);
+  if (tournamentRes.error) {
+    if (tournamentRes.error.code === '22P02') {
+      return jsonResponse({ error: 'Tournament not found' }, 404);
+    }
+    return jsonResponse({ error: 'Failed to load tournament' }, 500);
+  }
+  if (!tournamentRes.data) return jsonResponse({ error: 'Tournament not found' }, 404);
+
+  if (roundRes.error) {
+    if (roundRes.error.code === '22P02') return jsonResponse({ error: 'Round not found' }, 404);
     return jsonResponse({ error: 'Failed to load round' }, 500);
   }
-  if (!round) return jsonResponse({ error: 'Round not found' }, 404);
+  if (!roundRes.data) return jsonResponse({ error: 'Round not found' }, 404);
+
+  const format: TournamentFormat = isTournamentFormat(tournamentRes.data.format)
+    ? tournamentRes.data.format
+    : 'tabletop_tour';
+  const plugin = getFormatPlugin(format);
+  if (!plugin.allowsPlayerSwap) {
+    return jsonResponse(
+      {
+        error: 'Swapping seats is not supported for this tournament format.',
+        code: 'swap_not_supported',
+      },
+      400,
+    );
+  }
+
+  const config = plugin.normalizeConfig(tournamentRes.data.config);
+  const guard = await checkCanModifyRound(supabase, tournamentId, roundId, plugin, config);
+  if (!guard.ok) {
+    return jsonResponse(guard.body, guard.status);
+  }
 
   const { error: rpcError } = await supabase.rpc('swap_tournament_table_players', {
     p_round_id: roundId,
@@ -2370,7 +2617,7 @@ export async function handleSaveTableScores(
   const supabase = getSupabase(env);
   const { data: table, error: tableError } = await supabase
     .from('tournament_tables')
-    .select('id, tournament_id, tournament_game_id, notes')
+    .select('id, tournament_id, round_id, tournament_game_id, notes, meta')
     .eq('id', tableId)
     .eq('tournament_id', tournamentId)
     .maybeSingle();
@@ -2382,7 +2629,7 @@ export async function handleSaveTableScores(
   if (!table) return jsonResponse({ error: 'Table not found' }, 404);
 
   const [tournamentRes, gameRes, seatedRes] = await Promise.all([
-    supabase.from('tournaments').select('id, config').eq('id', tournamentId).maybeSingle(),
+    supabase.from('tournaments').select('id, format, config').eq('id', tournamentId).maybeSingle(),
     supabase
       .from('tournament_games')
       .select('id, scoring_type')
@@ -2396,6 +2643,23 @@ export async function handleSaveTableScores(
   }
   if (!tournamentRes.data) return jsonResponse({ error: 'Tournament not found' }, 404);
   if (!gameRes.data) return jsonResponse({ error: 'Tournament game not found' }, 404);
+
+  const format: TournamentFormat = isTournamentFormat(tournamentRes.data.format)
+    ? tournamentRes.data.format
+    : 'tabletop_tour';
+  const plugin = getFormatPlugin(format);
+  const config = plugin.normalizeConfig(tournamentRes.data.config);
+
+  const guard = await checkCanModifyRound(
+    supabase,
+    tournamentId,
+    String(table.round_id),
+    plugin,
+    config,
+  );
+  if (!guard.ok) {
+    return jsonResponse(guard.body, guard.status);
+  }
 
   const seatedIds = new Set<string>(
     ((seatedRes.data || []) as Array<{ player_id: string }>).map((r) => String(r.player_id)),
@@ -2435,11 +2699,15 @@ export async function handleSaveTableScores(
   const scoringType: ScoringType = isScoringType(gameRes.data.scoring_type)
     ? gameRes.data.scoring_type
     : 'individual_vp';
-  const config = normalizeTabletopTourConfig(tournamentRes.data.config);
+  const tableMeta = isPlainObject(table.meta) ? (table.meta as TableMeta) : null;
 
-  const scored = scoreTable(scoringType, rawEntries, config);
+  const scored = plugin.scoreTable(scoringType, rawEntries, config, tableMeta);
   if (!scored.ok) {
-    return jsonResponse({ error: scored.error }, 400);
+    const errorPayload: Record<string, unknown> = { error: scored.error };
+    if (format === 'knockout' && scored.error.toLowerCase().includes('tie')) {
+      errorPayload.code = 'knockout_cutoff_tie';
+    }
+    return jsonResponse(errorPayload, 400);
   }
 
   const resolvedNotes =
@@ -2493,18 +2761,46 @@ export async function handleClearTableScores(
   adminEmail: string,
 ): Promise<Response> {
   const supabase = getSupabase(env);
-  const { data: table, error: tableError } = await supabase
-    .from('tournament_tables')
-    .select('id')
-    .eq('id', tableId)
-    .eq('tournament_id', tournamentId)
-    .maybeSingle();
+  const [tableRes, tournamentRes] = await Promise.all([
+    supabase
+      .from('tournament_tables')
+      .select('id, round_id, meta')
+      .eq('id', tableId)
+      .eq('tournament_id', tournamentId)
+      .maybeSingle(),
+    supabase.from('tournaments').select('id, format, config').eq('id', tournamentId).maybeSingle(),
+  ]);
 
-  if (tableError) {
-    if (tableError.code === '22P02') return jsonResponse({ error: 'Table not found' }, 404);
+  if (tableRes.error) {
+    if (tableRes.error.code === '22P02') return jsonResponse({ error: 'Table not found' }, 404);
     return jsonResponse({ error: 'Failed to load table' }, 500);
   }
-  if (!table) return jsonResponse({ error: 'Table not found' }, 404);
+  if (!tableRes.data) return jsonResponse({ error: 'Table not found' }, 404);
+
+  if (tournamentRes.error) {
+    if (tournamentRes.error.code === '22P02') {
+      return jsonResponse({ error: 'Tournament not found' }, 404);
+    }
+    return jsonResponse({ error: 'Failed to load tournament' }, 500);
+  }
+  if (!tournamentRes.data) return jsonResponse({ error: 'Tournament not found' }, 404);
+
+  const format: TournamentFormat = isTournamentFormat(tournamentRes.data.format)
+    ? tournamentRes.data.format
+    : 'tabletop_tour';
+  const plugin = getFormatPlugin(format);
+  const config = plugin.normalizeConfig(tournamentRes.data.config);
+
+  const guard = await checkCanModifyRound(
+    supabase,
+    tournamentId,
+    String(tableRes.data.round_id),
+    plugin,
+    config,
+  );
+  if (!guard.ok) {
+    return jsonResponse(guard.body, guard.status);
+  }
 
   const { error: rpcError } = await supabase.rpc('clear_tournament_table_scores', {
     p_table_id: tableId,
@@ -2534,6 +2830,39 @@ export async function handleClearTableScores(
 // 17. GET /api/admin/tournaments/:id/export
 // ---------------------------------------------------------------------------
 
+function buildRoundCsvColumns(
+  rounds: readonly TournamentRoundRecord[],
+  useMetaLabels: boolean,
+): Array<{ roundNumber: number; header: string }> {
+  const usedHeaders = new Set<string>();
+  return rounds.map((r) => {
+    const rawLabel = useMetaLabels && r.meta?.label?.trim() ? r.meta.label.trim() : `Round ${r.round_number}`;
+    const header = usedHeaders.has(rawLabel) ? `${rawLabel} (#${r.round_number})` : rawLabel;
+    usedHeaders.add(header);
+    return { roundNumber: r.round_number, header };
+  });
+}
+
+function formatKnockoutPlacement(standing: StandingRow): string {
+  if (standing.eliminated_round_label) {
+    return standing.eliminated_round_label;
+  }
+  switch (standing.elimination_status) {
+    case 'champion':
+      return 'Champion';
+    case 'runner_up':
+      return 'Runner-Up';
+    case 'losers_bracket':
+      return 'Losers Bracket';
+    case 'active':
+      return 'Active';
+    case 'eliminated':
+      return 'Eliminated';
+    default:
+      return '';
+  }
+}
+
 export async function handleExportTournament(tournamentId: string, env: Env): Promise<Response> {
   const supabase = getSupabase(env);
   let detail: TournamentDetailPayload | null;
@@ -2545,39 +2874,166 @@ export async function handleExportTournament(tournamentId: string, env: Env): Pr
   }
   if (!detail) return jsonResponse({ error: 'Tournament not found' }, 404);
 
-  const roundNumbers = detail.rounds.map((r) => r.round_number);
-  const headers = [
-    'Rank',
-    'Player',
-    'Status',
-    ...roundNumbers.map((n) => `Round ${n}`),
-    'Table Wins',
-    'Highest Round',
-    'Bonuses',
-    'Total Score',
-  ];
+  const format = detail.tournament.format;
+  let headers: string[];
+  let rows: Array<Record<string, string | number>>;
 
-  const rows: Array<Record<string, string | number>> = detail.standings.map((standing) => {
-    const roundScoreByNumber = new Map<number, number>(
-      standing.round_scores.map((rs) => [rs.round_number, rs.round_score]),
-    );
-
-    const row: Record<string, string | number> = {
+  if (format === 'open_play') {
+    headers = [
+      'Rank',
+      'Player',
+      'Status',
+      'Qualified',
+      'Games Played',
+      'Table Wins',
+      'Highest Game',
+      'Bonuses',
+      'Total Score',
+    ];
+    rows = detail.standings.map((standing) => ({
       Rank: standing.rank,
       Player: standing.display_name,
       Status: standing.is_active ? 'Active' : 'Inactive',
-    };
-    for (const roundNum of roundNumbers) {
-      row[`Round ${roundNum}`] = roundScoreByNumber.has(roundNum)
-        ? roundScoreByNumber.get(roundNum)!
-        : '';
+      Qualified: standing.qualified === false ? 'No' : 'Yes',
+      'Games Played': standing.rounds_played,
+      'Table Wins': standing.table_wins,
+      'Highest Game': standing.highest_round_score,
+      Bonuses: standing.bonus_count,
+      'Total Score': standing.total_score,
+    }));
+  } else if (format === 'knockout') {
+    headers = [
+      'Rank',
+      'Player',
+      'Status',
+      'Placement',
+      'Match Wins',
+      'Losses',
+      'Total Score',
+    ];
+    rows = detail.standings.map((standing) => ({
+      Rank: standing.rank,
+      Player: standing.display_name,
+      Status: standing.is_active ? 'Active' : 'Inactive',
+      Placement: formatKnockoutPlacement(standing),
+      'Match Wins': standing.table_wins,
+      Losses: standing.losses ?? Math.max(0, standing.rounds_played - standing.table_wins),
+      'Total Score': standing.total_score,
+    }));
+  } else if (format === 'round_robin') {
+    const roundCols = buildRoundCsvColumns(detail.rounds, true);
+    const byePlayerIdsByRound = new Map<number, Set<string>>();
+    for (const r of detail.rounds) {
+      if (r.meta?.byes && r.meta.byes.length > 0) {
+        byePlayerIdsByRound.set(
+          r.round_number,
+          new Set(r.meta.byes.map((b) => b.player_id)),
+        );
+      }
     }
-    row['Table Wins'] = standing.table_wins;
-    row['Highest Round'] = standing.highest_round_score;
-    row['Bonuses'] = standing.bonus_count;
-    row['Total Score'] = standing.total_score;
-    return row;
-  });
+    headers = [
+      'Rank',
+      'Player',
+      'Status',
+      ...roundCols.map((c) => c.header),
+      'Wins',
+      'Draws',
+      'Losses',
+      'Sonneborn-Berger',
+      'Total Score',
+    ];
+    rows = detail.standings.map((standing) => {
+      const roundScoreByNumber = new Map<number, number>(
+        standing.round_scores.map((rs) => [rs.round_number, rs.round_score]),
+      );
+      const row: Record<string, string | number> = {
+        Rank: standing.rank,
+        Player: standing.display_name,
+        Status: standing.is_active ? 'Active' : 'Inactive',
+      };
+      for (const col of roundCols) {
+        if (roundScoreByNumber.has(col.roundNumber)) {
+          row[col.header] = roundScoreByNumber.get(col.roundNumber)!;
+        } else if (byePlayerIdsByRound.get(col.roundNumber)?.has(standing.player_id)) {
+          row[col.header] = 'BYE';
+        } else {
+          row[col.header] = '';
+        }
+      }
+      row.Wins = standing.table_wins;
+      row.Draws = standing.ties ?? 0;
+      row.Losses = standing.losses ?? 0;
+      row['Sonneborn-Berger'] = standing.tiebreaker_value ?? 0;
+      row['Total Score'] = standing.total_score;
+      return row;
+    });
+  } else if (format === 'king_of_the_hill') {
+    const roundCols = buildRoundCsvColumns(detail.rounds, true);
+    headers = [
+      'Rank',
+      'Player',
+      'Status',
+      'Current Table',
+      ...roundCols.map((c) => c.header),
+      'Table Wins',
+      'Total Score',
+    ];
+    rows = detail.standings.map((standing) => {
+      const roundScoreByNumber = new Map<number, number>(
+        standing.round_scores.map((rs) => [rs.round_number, rs.round_score]),
+      );
+      const row: Record<string, string | number> = {
+        Rank: standing.rank,
+        Player: standing.display_name,
+        Status: standing.is_active ? 'Active' : 'Inactive',
+        'Current Table':
+          standing.current_table_number !== null && standing.current_table_number !== undefined
+            ? `Table ${standing.current_table_number}`
+            : '',
+      };
+      for (const col of roundCols) {
+        row[col.header] = roundScoreByNumber.has(col.roundNumber)
+          ? roundScoreByNumber.get(col.roundNumber)!
+          : '';
+      }
+      row['Table Wins'] = standing.table_wins;
+      row['Total Score'] = standing.total_score;
+      return row;
+    });
+  } else {
+    // tabletop_tour (exact legacy headers) & single_game_open (round.meta?.label || Round N)
+    const roundCols = buildRoundCsvColumns(detail.rounds, format === 'single_game_open');
+    headers = [
+      'Rank',
+      'Player',
+      'Status',
+      ...roundCols.map((c) => c.header),
+      'Table Wins',
+      'Highest Round',
+      'Bonuses',
+      'Total Score',
+    ];
+    rows = detail.standings.map((standing) => {
+      const roundScoreByNumber = new Map<number, number>(
+        standing.round_scores.map((rs) => [rs.round_number, rs.round_score]),
+      );
+      const row: Record<string, string | number> = {
+        Rank: standing.rank,
+        Player: standing.display_name,
+        Status: standing.is_active ? 'Active' : 'Inactive',
+      };
+      for (const col of roundCols) {
+        row[col.header] = roundScoreByNumber.has(col.roundNumber)
+          ? roundScoreByNumber.get(col.roundNumber)!
+          : '';
+      }
+      row['Table Wins'] = standing.table_wins;
+      row['Highest Round'] = standing.highest_round_score;
+      row['Bonuses'] = standing.bonus_count;
+      row['Total Score'] = standing.total_score;
+      return row;
+    });
+  }
 
   const csv = toCsv(headers, rows);
   const slug = slugifyFilename(detail.tournament.name, detail.tournament.id);
@@ -2589,4 +3045,493 @@ export async function handleExportTournament(tournamentId: string, env: Env): Pr
       'Cache-Control': 'no-store',
     },
   });
+}
+
+// ---------------------------------------------------------------------------
+// 18. POST /api/admin/tournaments/:id/rounds/next
+// ---------------------------------------------------------------------------
+
+export async function handleGenerateNextRound(
+  tournamentId: string,
+  request: Request,
+  env: Env,
+  adminEmail: string,
+): Promise<Response> {
+  const parsed = await parseOptionalJsonObject(request);
+  if (!parsed.ok) return jsonResponse({ error: 'Invalid request body' }, 400);
+  const { body } = parsed;
+
+  let seed: number | undefined;
+  if (body.seed !== undefined && body.seed !== null) {
+    if (
+      typeof body.seed !== 'number' ||
+      !Number.isInteger(body.seed) ||
+      body.seed < 0 ||
+      body.seed > MAX_INT4
+    ) {
+      return jsonResponse(
+        { error: `Seed must be a whole number between 0 and ${MAX_INT4}` },
+        400,
+      );
+    }
+    seed = body.seed;
+  }
+
+  const supabase = getSupabase(env);
+  let detail: TournamentDetailPayload | null;
+  try {
+    detail = await loadTournamentDetail(supabase, tournamentId);
+  } catch (err) {
+    console.error('[tournaments] load detail before next round failed', err);
+    return jsonResponse({ error: 'Failed to load tournament' }, 500);
+  }
+  if (!detail) return jsonResponse({ error: 'Tournament not found' }, 404);
+
+  const plugin = getFormatPlugin(detail.tournament.format);
+  if (!plugin.allowsNextRound || !plugin.canGenerateNextRound || !plugin.generateNextRound) {
+    return jsonResponse(
+      {
+        error: 'This tournament format does not support round-by-round progression.',
+        code: 'next_round_not_supported',
+      },
+      400,
+    );
+  }
+
+  const runtimeState = buildRuntimeState(
+    detail.tournament,
+    detail.games,
+    detail.players,
+    detail.rounds,
+  );
+  const availability = plugin.canGenerateNextRound(runtimeState);
+  if (!availability.available) {
+    return jsonResponse(
+      {
+        error: availability.reason ?? 'Cannot generate next round yet',
+        code: 'next_round_unavailable',
+      },
+      409,
+    );
+  }
+
+  const nextResult = plugin.generateNextRound(runtimeState, seed);
+  if (!nextResult.ok) {
+    return jsonResponse(
+      {
+        error: nextResult.error,
+        code: 'next_round_infeasible',
+        issues: nextResult.issues ?? [],
+      },
+      422,
+    );
+  }
+
+  const { error: rpcError } = await supabase.rpc('append_tournament_round', {
+    p_tournament_id: tournamentId,
+    p_round_number: nextResult.round.round_number,
+    p_round_meta: nextResult.round.meta ?? null,
+    p_tables: nextResult.round.tables,
+    p_assignments: nextResult.round.assignments,
+    p_actor: adminEmail,
+  });
+
+  if (rpcError) {
+    const msg = rpcError.message || '';
+    if (msg.includes('TOURNAMENT_NOT_FOUND')) {
+      return jsonResponse({ error: 'Tournament not found' }, 404);
+    }
+    if (msg.includes('ROUND_SEQUENCE_MISMATCH')) {
+      return jsonResponse(
+        {
+          error: 'The tournament round sequence changed. Refresh and try again.',
+          code: 'round_sequence_mismatch',
+        },
+        409,
+      );
+    }
+    if (msg.includes('PREVIOUS_ROUND_INCOMPLETE')) {
+      return jsonResponse(
+        {
+          error: 'Score all tables in the current round before generating the next round.',
+          code: 'previous_round_incomplete',
+        },
+        409,
+      );
+    }
+    if (
+      msg.includes('INVALID_SCHEDULE_GAME') ||
+      msg.includes('INVALID_SCHEDULE_TABLE') ||
+      msg.includes('INVALID_SCHEDULE_PLAYER')
+    ) {
+      return jsonResponse({ error: 'Generated round referenced invalid tournament records.' }, 400);
+    }
+    console.error('[tournaments] append round RPC failed', rpcError);
+    return jsonResponse({ error: 'Failed to save next round' }, 500);
+  }
+
+  try {
+    const updated = await loadTournamentDetail(supabase, tournamentId);
+    if (!updated) return jsonResponse({ error: 'Tournament not found' }, 404);
+    return jsonResponse(updated, 201);
+  } catch (err) {
+    console.error('[tournaments] reload after next round failed', err);
+    return jsonResponse({ error: 'Failed to load tournament' }, 500);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 19. DELETE /api/admin/tournaments/:id/rounds/:roundId
+// ---------------------------------------------------------------------------
+
+export async function handleDeleteLastRound(
+  tournamentId: string,
+  roundId: string,
+  url: URL,
+  env: Env,
+  adminEmail: string,
+): Promise<Response> {
+  const force = url.searchParams.get('force') === 'true';
+  const supabase = getSupabase(env);
+
+  const { error: rpcError } = await supabase.rpc('delete_last_tournament_round', {
+    p_tournament_id: tournamentId,
+    p_round_id: roundId,
+    p_force: force,
+    p_actor: adminEmail,
+  });
+
+  if (rpcError) {
+    const msg = rpcError.message || '';
+    if (msg.includes('TOURNAMENT_NOT_FOUND')) {
+      return jsonResponse({ error: 'Tournament not found' }, 404);
+    }
+    if (msg.includes('ROUND_NOT_FOUND') || rpcError.code === '22P02') {
+      return jsonResponse({ error: 'Round not found' }, 404);
+    }
+    if (msg.includes('NOT_LATEST_ROUND')) {
+      return jsonResponse(
+        {
+          error: 'Only the most recently generated round can be undone.',
+          code: 'not_latest_round',
+        },
+        409,
+      );
+    }
+    if (msg.includes('ROUND_HAS_SCORES')) {
+      return jsonResponse(
+        {
+          error:
+            'This round already has scores recorded. Confirm force undo to remove it and its scores.',
+          code: 'round_has_scores',
+        },
+        409,
+      );
+    }
+    console.error('[tournaments] delete last round RPC failed', rpcError);
+    return jsonResponse({ error: 'Failed to undo round' }, 500);
+  }
+
+  try {
+    const detail = await loadTournamentDetail(supabase, tournamentId);
+    if (!detail) return jsonResponse({ error: 'Tournament not found' }, 404);
+    return jsonResponse(detail);
+  } catch (err) {
+    console.error('[tournaments] reload after delete last round failed', err);
+    return jsonResponse({ error: 'Failed to load tournament' }, 500);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 20. POST /api/admin/tournaments/:id/players/seeds
+// ---------------------------------------------------------------------------
+
+export async function handleSetTournamentPlayerSeeds(
+  tournamentId: string,
+  request: Request,
+  env: Env,
+  adminEmail: string,
+): Promise<Response> {
+  const body = await parseJsonObject(request);
+  if (!body) return jsonResponse({ error: 'Invalid request body' }, 400);
+
+  if (!Array.isArray(body.player_ids)) {
+    return jsonResponse({ error: 'player_ids must be an array of player IDs' }, 400);
+  }
+
+  const playerIds: string[] = [];
+  const seen = new Set<string>();
+  for (const rawId of body.player_ids) {
+    if (typeof rawId !== 'string' || rawId.trim() === '') {
+      return jsonResponse({ error: 'Every entry in player_ids must be a valid player ID' }, 400);
+    }
+    const trimmed = rawId.trim();
+    if (seen.has(trimmed)) {
+      return jsonResponse(
+        {
+          error: 'Duplicate player IDs are not allowed in seed order.',
+          code: 'invalid_seed_players',
+        },
+        400,
+      );
+    }
+    seen.add(trimmed);
+    playerIds.push(trimmed);
+  }
+
+  const supabase = getSupabase(env);
+  const { error: rpcError } = await supabase.rpc('set_tournament_player_seeds', {
+    p_tournament_id: tournamentId,
+    p_player_ids: playerIds,
+    p_actor: adminEmail,
+  });
+
+  if (rpcError) {
+    const msg = rpcError.message || '';
+    if (msg.includes('TOURNAMENT_NOT_FOUND')) {
+      return jsonResponse({ error: 'Tournament not found' }, 404);
+    }
+    if (msg.includes('INVALID_SEED_PLAYERS')) {
+      return jsonResponse(
+        {
+          error: 'One or more players do not belong to this tournament or are duplicated.',
+          code: 'invalid_seed_players',
+        },
+        400,
+      );
+    }
+    if (rpcError.code === '22P02') {
+      return jsonResponse({ error: 'Invalid tournament or player ID' }, 400);
+    }
+    console.error('[tournaments] set seeds RPC failed', rpcError);
+    return jsonResponse({ error: 'Failed to update player seeds' }, 500);
+  }
+
+  try {
+    const detail = await loadTournamentDetail(supabase, tournamentId);
+    if (!detail) return jsonResponse({ error: 'Tournament not found' }, 404);
+    return jsonResponse(detail);
+  } catch (err) {
+    console.error('[tournaments] reload after set seeds failed', err);
+    return jsonResponse({ error: 'Failed to load tournament' }, 500);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 21. POST /api/admin/tournaments/:id/open-play/tables
+// ---------------------------------------------------------------------------
+
+export async function handleLogOpenPlayTable(
+  tournamentId: string,
+  request: Request,
+  env: Env,
+  adminEmail: string,
+): Promise<Response> {
+  const body = await parseJsonObject(request);
+  if (!body) return jsonResponse({ error: 'Invalid request body' }, 400);
+
+  if (typeof body.tournament_game_id !== 'string' || body.tournament_game_id.trim() === '') {
+    return jsonResponse({ error: 'Choose a game for this table' }, 400);
+  }
+  const tournamentGameId = body.tournament_game_id.trim();
+
+  if (!Array.isArray(body.entries) || body.entries.length === 0) {
+    return jsonResponse({ error: 'Score entries are required' }, 400);
+  }
+
+  if (body.notes !== undefined && body.notes !== null && typeof body.notes !== 'string') {
+    return jsonResponse({ error: 'Notes must be text' }, 400);
+  }
+  const resolvedNotes =
+    typeof body.notes === 'string' ? (body.notes.trim() || null) : null;
+
+  const rawEntries = body.entries as ScoreInputEntry[];
+  const submittedIds = new Set<string>();
+  for (const entry of rawEntries) {
+    if (!entry || typeof entry.player_id !== 'string' || entry.player_id.trim() === '') {
+      return jsonResponse({ error: 'Every score entry must have a valid player_id' }, 400);
+    }
+    if (submittedIds.has(entry.player_id)) {
+      return jsonResponse(
+        {
+          error: 'Each player can only appear once at the same table.',
+          code: 'score_players_mismatch',
+        },
+        400,
+      );
+    }
+    submittedIds.add(entry.player_id);
+  }
+
+  const supabase = getSupabase(env);
+  const [tournamentRes, gameRes] = await Promise.all([
+    supabase.from('tournaments').select('id, format, config').eq('id', tournamentId).maybeSingle(),
+    supabase
+      .from('tournament_games')
+      .select('id, tournament_id, min_players, max_players, scoring_type, game:games(id, title)')
+      .eq('id', tournamentGameId)
+      .eq('tournament_id', tournamentId)
+      .maybeSingle(),
+  ]);
+
+  if (tournamentRes.error) {
+    if (tournamentRes.error.code === '22P02') {
+      return jsonResponse({ error: 'Tournament not found' }, 404);
+    }
+    return jsonResponse({ error: 'Failed to load tournament' }, 500);
+  }
+  if (!tournamentRes.data) return jsonResponse({ error: 'Tournament not found' }, 404);
+
+  if (tournamentRes.data.format !== 'open_play') {
+    return jsonResponse(
+      {
+        error: 'Ad-hoc table logging is only available for Open Play tournaments.',
+        code: 'invalid_format',
+      },
+      400,
+    );
+  }
+
+  if (gameRes.error) {
+    if (gameRes.error.code === '22P02') {
+      return jsonResponse({ error: 'Tournament game not found' }, 404);
+    }
+    return jsonResponse({ error: 'Failed to load tournament game' }, 500);
+  }
+  if (!gameRes.data) return jsonResponse({ error: 'Tournament game not found' }, 404);
+
+  const gameMeta = unwrapRelation(
+    gameRes.data.game as { id: string; title: string } | Array<{ id: string; title: string }> | null,
+  );
+  const gameTitle = gameMeta?.title ?? 'This game';
+  const minPlayers = Number(gameRes.data.min_players);
+  const maxPlayers = Number(gameRes.data.max_players);
+  if (rawEntries.length < minPlayers || rawEntries.length > maxPlayers) {
+    return jsonResponse(
+      {
+        error: `"${gameTitle}" requires between ${minPlayers} and ${maxPlayers} players per table (got ${rawEntries.length}).`,
+        code: 'player_count_out_of_bounds',
+      },
+      400,
+    );
+  }
+
+  const scoringType: ScoringType = isScoringType(gameRes.data.scoring_type)
+    ? gameRes.data.scoring_type
+    : 'individual_vp';
+  const config = openPlayPlugin.normalizeConfig(tournamentRes.data.config);
+
+  const scored = openPlayPlugin.scoreTable(scoringType, rawEntries, config);
+  if (!scored.ok) {
+    return jsonResponse({ error: scored.error }, 400);
+  }
+
+  const { error: rpcError } = await supabase.rpc('log_open_play_table', {
+    p_tournament_id: tournamentId,
+    p_tournament_game_id: tournamentGameId,
+    p_entries: scored.results,
+    p_notes: resolvedNotes,
+    p_round_meta: { played_at: new Date().toISOString() },
+    p_table_meta: null,
+    p_actor: adminEmail,
+  });
+
+  if (rpcError) {
+    const msg = rpcError.message || '';
+    if (msg.includes('TOURNAMENT_NOT_FOUND')) {
+      return jsonResponse({ error: 'Tournament not found' }, 404);
+    }
+    if (msg.includes('INVALID_FORMAT_FOR_OPEN_PLAY')) {
+      return jsonResponse(
+        {
+          error: 'Ad-hoc table logging is only available for Open Play tournaments.',
+          code: 'invalid_format',
+        },
+        400,
+      );
+    }
+    if (msg.includes('INVALID_SCHEDULE_GAME')) {
+      return jsonResponse({ error: 'Tournament game not found' }, 404);
+    }
+    if (msg.includes('INVALID_SCHEDULE_PLAYER')) {
+      return jsonResponse(
+        {
+          error: 'One or more selected players do not belong to this tournament.',
+          code: 'invalid_player',
+        },
+        400,
+      );
+    }
+    if (msg.includes('SCORE_PLAYERS_MISMATCH')) {
+      return jsonResponse(
+        {
+          error: 'Select at least 2 distinct players to log a game.',
+          code: 'score_players_mismatch',
+        },
+        400,
+      );
+    }
+    if (rpcError.code === '22P02') {
+      return jsonResponse({ error: 'Invalid player or game ID' }, 400);
+    }
+    console.error('[tournaments] log open play table RPC failed', rpcError);
+    return jsonResponse({ error: 'Failed to log game table' }, 500);
+  }
+
+  try {
+    const detail = await loadTournamentDetail(supabase, tournamentId);
+    if (!detail) return jsonResponse({ error: 'Tournament not found' }, 404);
+    return jsonResponse(detail, 201);
+  } catch (err) {
+    console.error('[tournaments] reload after log open play table failed', err);
+    return jsonResponse({ error: 'Failed to load tournament' }, 500);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 22. DELETE /api/admin/tournaments/:id/open-play/tables/:tableId
+// ---------------------------------------------------------------------------
+
+export async function handleDeleteOpenPlayTable(
+  tournamentId: string,
+  tableId: string,
+  env: Env,
+  adminEmail: string,
+): Promise<Response> {
+  const supabase = getSupabase(env);
+  const { error: rpcError } = await supabase.rpc('delete_open_play_table', {
+    p_tournament_id: tournamentId,
+    p_table_id: tableId,
+    p_actor: adminEmail,
+  });
+
+  if (rpcError) {
+    const msg = rpcError.message || '';
+    if (msg.includes('TOURNAMENT_NOT_FOUND')) {
+      return jsonResponse({ error: 'Tournament not found' }, 404);
+    }
+    if (msg.includes('TABLE_NOT_FOUND') || rpcError.code === '22P02') {
+      return jsonResponse({ error: 'Table not found' }, 404);
+    }
+    if (msg.includes('INVALID_FORMAT_FOR_OPEN_PLAY')) {
+      return jsonResponse(
+        {
+          error: 'Deleting ad-hoc tables is only supported for Open Play tournaments.',
+          code: 'invalid_format',
+        },
+        400,
+      );
+    }
+    console.error('[tournaments] delete open play table RPC failed', rpcError);
+    return jsonResponse({ error: 'Failed to delete logged table' }, 500);
+  }
+
+  try {
+    const detail = await loadTournamentDetail(supabase, tournamentId);
+    if (!detail) return jsonResponse({ error: 'Tournament not found' }, 404);
+    return jsonResponse(detail);
+  } catch (err) {
+    console.error('[tournaments] reload after delete open play table failed', err);
+    return jsonResponse({ error: 'Failed to load tournament' }, 500);
+  }
 }

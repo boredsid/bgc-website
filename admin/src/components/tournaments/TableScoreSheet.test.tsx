@@ -1,12 +1,25 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TableScoreSheet } from './TableScoreSheet';
-import { DEFAULT_TABLETOP_TOUR_CONFIG } from '@/lib/tournaments';
+import {
+  DEFAULT_KNOCKOUT_CONFIG,
+  DEFAULT_ROUND_ROBIN_CONFIG,
+  DEFAULT_TABLETOP_TOUR_CONFIG,
+} from '@/lib/tournaments';
 import type { ScoringType, TournamentTableRecord } from '@/lib/types';
 
 const mockFetchAdmin = vi.fn();
 
 vi.mock('@/lib/api', () => ({
+  ApiError: class ApiError extends Error {
+    status: number;
+    data: unknown;
+    constructor(status: number, message: string, data?: unknown) {
+      super(message);
+      this.status = status;
+      this.data = data;
+    }
+  },
   fetchAdmin: (...args: unknown[]) => mockFetchAdmin(...args),
   showApiError: vi.fn(),
 }));
@@ -201,5 +214,123 @@ describe('TableScoreSheet', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /kiran/i }));
     fireEvent.click(screen.getByRole('checkbox', { name: /meera/i }));
     expect(saveBtn).toBeDisabled();
+  });
+
+  it('shows inline Knockout VP tiebreaker picker and saves resolved tiebreaker preserving raw_vp', async () => {
+    const twoPlayerTable: TournamentTableRecord = {
+      ...makeTable('individual_vp'),
+      players: makeTable('individual_vp').players.slice(0, 2),
+      meta: { advances_count: 1, bracket: 'winners', match_id: 'W-R1-M1' },
+    };
+    render(
+      <TableScoreSheet
+        open
+        tournamentId="tour-1"
+        table={twoPlayerTable}
+        config={{ ...DEFAULT_KNOCKOUT_CONFIG }}
+        format="knockout"
+        roundLabel="Semifinals"
+        onOpenChange={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    const saveBtn = screen.getByRole('button', { name: /save scores/i });
+    fireEvent.change(screen.getByLabelText('Asha VP'), { target: { value: '50' } });
+    fireEvent.change(screen.getByLabelText('Dev VP'), { target: { value: '50' } });
+
+    // Cutoff tie disables Save and renders tiebreaker picker
+    expect(screen.getByTestId('knockout-tiebreaker-box')).toBeInTheDocument();
+    expect(saveBtn).toBeDisabled();
+
+    // Tap Asha as tiebreaker winner -> enables Save and resolves scores
+    const tbGroup = screen.getByRole('group', { name: /pick tiebreaker winner/i });
+    const ashaBtn = Array.from(tbGroup.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Asha'),
+    );
+    expect(ashaBtn).toBeTruthy();
+    fireEvent.click(ashaBtn!);
+
+    expect(screen.getByTestId('preview-score-p1')).toHaveTextContent('80');
+    expect(screen.getByTestId('preview-score-p2')).toHaveTextContent('20');
+    expect(saveBtn).not.toBeDisabled();
+
+    fireEvent.click(saveBtn);
+    await waitFor(() => expect(mockFetchAdmin).toHaveBeenCalledTimes(1));
+    const payload = JSON.parse(mockFetchAdmin.mock.calls[0][1].body as string);
+    expect(payload.entries).toEqual([
+      { player_id: 'p1', raw_vp: 50, is_winner: true },
+      { player_id: 'p2', raw_vp: 50, is_winner: false },
+    ]);
+  });
+
+  it('previews Round Robin Match Points for win/loss and draw', () => {
+    const twoPlayerTable: TournamentTableRecord = {
+      ...makeTable('individual_vp'),
+      players: makeTable('individual_vp').players.slice(0, 2),
+    };
+    render(
+      <TableScoreSheet
+        open
+        tournamentId="tour-1"
+        table={twoPlayerTable}
+        config={{
+          ...DEFAULT_ROUND_ROBIN_CONFIG,
+          scoring_mode: 'match_points',
+          win_points: 3,
+          draw_points: 1,
+          loss_points: 0,
+        }}
+        format="round_robin"
+        onOpenChange={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('live-summary-bar')).toHaveTextContent('Match Points');
+    fireEvent.change(screen.getByLabelText('Asha VP'), { target: { value: '60' } });
+    fireEvent.change(screen.getByLabelText('Dev VP'), { target: { value: '40' } });
+    expect(screen.getByTestId('preview-score-p1')).toHaveTextContent('3');
+    expect(screen.getByTestId('preview-score-p2')).toHaveTextContent('0');
+
+    // Change Dev to 60 -> draw -> 1 each
+    fireEvent.change(screen.getByLabelText('Dev VP'), { target: { value: '60' } });
+    expect(screen.getByTestId('preview-score-p1')).toHaveTextContent('1');
+    expect(screen.getByTestId('preview-score-p2')).toHaveTextContent('1');
+  });
+
+  it('displays an inline alert when saving is blocked by downstream_round_exists (409)', async () => {
+    const { ApiError } = await import('@/lib/api');
+    mockFetchAdmin.mockRejectedValueOnce(
+      new ApiError(409, 'Undo Round 2 first to edit Round 1 scores.', {
+        code: 'downstream_round_exists',
+        error: 'Undo Round 2 first to edit Round 1 scores.',
+      }),
+    );
+
+    const twoPlayerTable: TournamentTableRecord = {
+      ...makeTable('single_winner', true),
+      players: makeTable('single_winner', true).players.slice(0, 2),
+    };
+    render(
+      <TableScoreSheet
+        open
+        tournamentId="tour-1"
+        table={twoPlayerTable}
+        config={{ ...DEFAULT_KNOCKOUT_CONFIG }}
+        format="knockout"
+        onOpenChange={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: /asha/i }));
+    fireEvent.click(screen.getByRole('button', { name: /save scores/i }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Undo Round 2 first to edit Round 1 scores.',
+      ),
+    );
   });
 });

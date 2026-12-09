@@ -26,10 +26,15 @@ import {
   handleAddTournamentPlayer,
   handleUpdateTournamentPlayer,
   handleDeleteTournamentPlayer,
+  handleSetTournamentPlayerSeeds,
   handleGenerateTournamentSchedule,
+  handleGenerateNextRound,
+  handleDeleteLastRound,
   handleSwapTournamentPlayers,
   handleSaveTableScores,
   handleClearTableScores,
+  handleLogOpenPlayTable,
+  handleDeleteOpenPlayTable,
   handleExportTournament,
 } from './tournaments';
 
@@ -274,6 +279,299 @@ function createFakeSupabase(initial: Partial<FakeDb> = {}, opts: MockOptions = {
         const res = opts.rpcHandler(fn, args, db);
         return { data: res.data ?? null, error: res.error ?? null };
       }
+
+      const now = new Date().toISOString();
+
+      if (fn === 'append_tournament_round') {
+        const tournament = db.tournaments.find((t) => t.id === args.p_tournament_id);
+        if (!tournament) return { data: null, error: { message: 'TOURNAMENT_NOT_FOUND' } };
+        const existingRounds = db.tournament_rounds.filter(
+          (r) => r.tournament_id === args.p_tournament_id,
+        );
+        const maxRound = existingRounds.reduce((m, r) => Math.max(m, Number(r.round_number)), 0);
+        if (args.p_round_number !== maxRound + 1) {
+          return { data: null, error: { message: 'ROUND_SEQUENCE_MISMATCH' } };
+        }
+        if (maxRound > 0) {
+          const prevRound = existingRounds.find((r) => Number(r.round_number) === maxRound);
+          const unscored = db.tournament_tables.some(
+            (tb) => tb.round_id === prevRound?.id && !tb.scored_at,
+          );
+          if (unscored) {
+            return { data: null, error: { message: 'PREVIOUS_ROUND_INCOMPLETE' } };
+          }
+        }
+
+        const tables: Array<Record<string, any>> = args.p_tables ?? [];
+        const assignments: Array<Record<string, any>> = args.p_assignments ?? [];
+        const roundId = `tournament_rounds-${idSeq++}`;
+        db.tournament_rounds.push({
+          id: roundId,
+          tournament_id: args.p_tournament_id,
+          round_number: args.p_round_number,
+          status: tables.length === 0 ? 'completed' : 'pending',
+          meta: args.p_round_meta ?? null,
+          created_at: now,
+        });
+
+        const tableIdByNumber = new Map<number, string>();
+        for (const t of tables) {
+          const tableId = `tournament_tables-${idSeq++}`;
+          tableIdByNumber.set(t.table_number, tableId);
+          db.tournament_tables.push({
+            id: tableId,
+            tournament_id: args.p_tournament_id,
+            round_id: roundId,
+            tournament_game_id: t.tournament_game_id,
+            table_number: t.table_number,
+            copy_number: t.copy_number,
+            scored_at: null,
+            scored_by: null,
+            notes: null,
+            meta: t.meta ?? null,
+            created_at: now,
+            updated_at: now,
+          });
+        }
+
+        for (const a of assignments) {
+          const tableId = tableIdByNumber.get(a.table_number);
+          if (!tableId) return { data: null, error: { message: 'INVALID_SCHEDULE_TABLE' } };
+          db.tournament_table_players.push({
+            id: `tournament_table_players-${idSeq++}`,
+            tournament_id: args.p_tournament_id,
+            round_id: roundId,
+            table_id: tableId,
+            player_id: a.player_id,
+            raw_vp: null,
+            manual_rank: null,
+            is_winner: null,
+            team_label: null,
+            effective_vp: null,
+            table_rank: null,
+            bonus_awarded: false,
+            round_score: null,
+            created_at: now,
+            updated_at: now,
+          });
+        }
+
+        if (tournament.status === 'draft') tournament.status = 'scheduled';
+        tournament.updated_by = args.p_actor ?? null;
+        tournament.updated_at = now;
+        return {
+          data: {
+            round_id: roundId,
+            round_number: args.p_round_number,
+            tables_created: tables.length,
+            assignments_created: assignments.length,
+          },
+          error: null,
+        };
+      }
+
+      if (fn === 'delete_last_tournament_round') {
+        const tournament = db.tournaments.find((t) => t.id === args.p_tournament_id);
+        if (!tournament) return { data: null, error: { message: 'TOURNAMENT_NOT_FOUND' } };
+        const round = db.tournament_rounds.find(
+          (r) => r.id === args.p_round_id && r.tournament_id === args.p_tournament_id,
+        );
+        if (!round) return { data: null, error: { message: 'ROUND_NOT_FOUND' } };
+        const maxRound = db.tournament_rounds
+          .filter((r) => r.tournament_id === args.p_tournament_id)
+          .reduce((m, r) => Math.max(m, Number(r.round_number)), 0);
+        if (Number(round.round_number) !== maxRound) {
+          return { data: null, error: { message: 'NOT_LATEST_ROUND' } };
+        }
+        const hasScores = db.tournament_tables.some(
+          (tb) => tb.round_id === round.id && tb.scored_at !== null && tb.scored_at !== undefined,
+        );
+        if (!args.p_force && hasScores) {
+          return { data: null, error: { message: 'ROUND_HAS_SCORES' } };
+        }
+
+        db.tournament_rounds = db.tournament_rounds.filter((r) => r.id !== round.id);
+        db.tournament_tables = db.tournament_tables.filter((tb) => tb.round_id !== round.id);
+        db.tournament_table_players = db.tournament_table_players.filter(
+          (tp) => tp.round_id !== round.id,
+        );
+
+        const roundsRemaining = db.tournament_rounds.filter(
+          (r) => r.tournament_id === args.p_tournament_id,
+        ).length;
+        const scoredRemaining = db.tournament_tables.filter(
+          (tb) =>
+            tb.tournament_id === args.p_tournament_id &&
+            tb.scored_at !== null &&
+            tb.scored_at !== undefined,
+        ).length;
+        if (
+          roundsRemaining === 0 &&
+          (tournament.status === 'scheduled' || tournament.status === 'in_progress')
+        ) {
+          tournament.status = 'draft';
+        } else if (scoredRemaining === 0 && tournament.status === 'in_progress') {
+          tournament.status = 'scheduled';
+        }
+        tournament.updated_by = args.p_actor ?? null;
+        tournament.updated_at = now;
+        return {
+          data: { deleted_round_id: round.id, tournament_status: tournament.status },
+          error: null,
+        };
+      }
+
+      if (fn === 'set_tournament_player_seeds') {
+        const tournament = db.tournaments.find((t) => t.id === args.p_tournament_id);
+        if (!tournament) return { data: null, error: { message: 'TOURNAMENT_NOT_FOUND' } };
+        const ids: string[] = args.p_player_ids ?? [];
+        const unique = new Set(ids);
+        const tournamentPlayers = db.tournament_players.filter(
+          (p) => p.tournament_id === args.p_tournament_id,
+        );
+        const tpById = new Map(tournamentPlayers.map((p) => [p.id, p]));
+        if (unique.size !== ids.length || ids.some((id) => !tpById.has(id))) {
+          return { data: null, error: { message: 'INVALID_SEED_PLAYERS' } };
+        }
+        for (const p of tournamentPlayers) {
+          p.seed = null;
+          p.updated_at = now;
+        }
+        ids.forEach((id, idx) => {
+          const p = tpById.get(id)!;
+          p.seed = idx + 1;
+          p.updated_at = now;
+        });
+        tournament.updated_by = args.p_actor ?? null;
+        tournament.updated_at = now;
+        return { data: ids.length, error: null };
+      }
+
+      if (fn === 'log_open_play_table') {
+        const tournament = db.tournaments.find((t) => t.id === args.p_tournament_id);
+        if (!tournament) return { data: null, error: { message: 'TOURNAMENT_NOT_FOUND' } };
+        if (tournament.format !== 'open_play') {
+          return { data: null, error: { message: 'INVALID_FORMAT_FOR_OPEN_PLAY' } };
+        }
+        const game = db.tournament_games.find(
+          (g) =>
+            g.id === args.p_tournament_game_id && g.tournament_id === args.p_tournament_id,
+        );
+        if (!game) return { data: null, error: { message: 'INVALID_SCHEDULE_GAME' } };
+        const entries: Array<Record<string, any>> = args.p_entries ?? [];
+        const distinctIds = new Set(entries.map((e) => e.player_id));
+        if (entries.length < 2 || distinctIds.size !== entries.length) {
+          return { data: null, error: { message: 'SCORE_PLAYERS_MISMATCH' } };
+        }
+        const playerIds = new Set(
+          db.tournament_players
+            .filter((p) => p.tournament_id === args.p_tournament_id)
+            .map((p) => p.id),
+        );
+        if (entries.some((e) => !playerIds.has(e.player_id))) {
+          return { data: null, error: { message: 'INVALID_SCHEDULE_PLAYER' } };
+        }
+
+        const nextRound =
+          db.tournament_rounds
+            .filter((r) => r.tournament_id === args.p_tournament_id)
+            .reduce((m, r) => Math.max(m, Number(r.round_number)), 0) + 1;
+        const roundId = `tournament_rounds-${idSeq++}`;
+        const tableId = `tournament_tables-${idSeq++}`;
+        db.tournament_rounds.push({
+          id: roundId,
+          tournament_id: args.p_tournament_id,
+          round_number: nextRound,
+          status: 'completed',
+          meta: args.p_round_meta ?? { label: `Game #${nextRound}` },
+          created_at: now,
+        });
+        db.tournament_tables.push({
+          id: tableId,
+          tournament_id: args.p_tournament_id,
+          round_id: roundId,
+          tournament_game_id: args.p_tournament_game_id,
+          table_number: 1,
+          copy_number: 1,
+          scored_at: now,
+          scored_by: args.p_actor ?? null,
+          notes: args.p_notes ?? null,
+          meta: args.p_table_meta ?? null,
+          created_at: now,
+          updated_at: now,
+        });
+        for (const e of entries) {
+          db.tournament_table_players.push({
+            id: `tournament_table_players-${idSeq++}`,
+            tournament_id: args.p_tournament_id,
+            round_id: roundId,
+            table_id: tableId,
+            player_id: e.player_id,
+            raw_vp: e.raw_vp ?? null,
+            manual_rank: e.manual_rank ?? null,
+            is_winner: e.is_winner ?? null,
+            team_label: e.team_label ?? null,
+            effective_vp: e.effective_vp ?? null,
+            table_rank: e.table_rank,
+            bonus_awarded: Boolean(e.bonus_awarded),
+            round_score: e.round_score,
+            created_at: now,
+            updated_at: now,
+          });
+        }
+        if (tournament.status === 'draft' || tournament.status === 'scheduled') {
+          tournament.status = 'in_progress';
+        }
+        tournament.updated_by = args.p_actor ?? null;
+        tournament.updated_at = now;
+        return {
+          data: {
+            round_id: roundId,
+            round_number: nextRound,
+            table_id: tableId,
+            tournament_status: tournament.status,
+          },
+          error: null,
+        };
+      }
+
+      if (fn === 'delete_open_play_table') {
+        const tournament = db.tournaments.find((t) => t.id === args.p_tournament_id);
+        if (!tournament) return { data: null, error: { message: 'TOURNAMENT_NOT_FOUND' } };
+        if (tournament.format !== 'open_play') {
+          return { data: null, error: { message: 'INVALID_FORMAT_FOR_OPEN_PLAY' } };
+        }
+        const table = db.tournament_tables.find(
+          (tb) => tb.id === args.p_table_id && tb.tournament_id === args.p_tournament_id,
+        );
+        if (!table) return { data: null, error: { message: 'TABLE_NOT_FOUND' } };
+        const roundId = table.round_id;
+        db.tournament_rounds = db.tournament_rounds.filter((r) => r.id !== roundId);
+        db.tournament_tables = db.tournament_tables.filter((tb) => tb.round_id !== roundId);
+        db.tournament_table_players = db.tournament_table_players.filter(
+          (tp) => tp.round_id !== roundId,
+        );
+        const scoredRemaining = db.tournament_tables.filter(
+          (tb) =>
+            tb.tournament_id === args.p_tournament_id &&
+            tb.scored_at !== null &&
+            tb.scored_at !== undefined,
+        ).length;
+        if (scoredRemaining === 0 && tournament.status === 'in_progress') {
+          tournament.status = tournament.is_public ? 'scheduled' : 'draft';
+        }
+        tournament.updated_by = args.p_actor ?? null;
+        tournament.updated_at = now;
+        return {
+          data: {
+            deleted_table_id: args.p_table_id,
+            deleted_round_id: roundId,
+            tournament_status: tournament.status,
+          },
+          error: null,
+        };
+      }
+
       return { data: { ok: true }, error: null };
     },
   };
@@ -1236,5 +1534,1079 @@ describe('worker router wiring for /api/admin/tournaments', () => {
       mockCtx,
     );
     expect(res.status).toBe(403);
+  });
+
+  it('routes new multi-format endpoints ahead of wildcard matchers and enforces HTTP methods', async () => {
+    const { client } = createFakeSupabase({
+      events: [{ id: 'e1', name: 'Open Day', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Cafe', venue_area: 'Area', is_published: true }],
+      games: [{ id: 'g1', title: 'Azul', player_count: '2-4', max_players: 4, complexity: 'light' }],
+      tournaments: [
+        { id: 't-op', event_id: 'e1', name: 'Open Play Ladder', format: 'open_play', status: 'draft', config: {}, is_public: false, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_games: [
+        { id: 'tg1', tournament_id: 't-op', game_id: 'g1', copies: 2, min_players: 2, max_players: 4, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't-op', display_name: 'Alice', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'p2', tournament_id: 't-op', display_name: 'Bob', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(client);
+
+    // POST /players/seeds routed before /players/:tpId
+    const seedsRes = await worker.fetch(
+      reqJson('/api/admin/tournaments/t-op/players/seeds', 'POST', { player_ids: ['p2', 'p1'] }),
+      mockEnv(),
+      mockCtx,
+    );
+    expect(seedsRes.status).toBe(200);
+    const seedsDetail = await parseJson(seedsRes);
+    expect(seedsDetail.players.find((p: any) => p.id === 'p2').seed).toBe(1);
+    expect(seedsDetail.players.find((p: any) => p.id === 'p1').seed).toBe(2);
+
+    // Wrong method on /players/seeds returns 405 (not routed to /players/:tpId)
+    const wrongSeeds = await worker.fetch(
+      new Request('http://localhost/api/admin/tournaments/t-op/players/seeds', { method: 'GET' }),
+      mockEnv(),
+      mockCtx,
+    );
+    expect(wrongSeeds.status).toBe(405);
+
+    // DELETE /rounds/next returns 405 (matched by /rounds/next before /rounds/:roundId)
+    const wrongNext = await worker.fetch(
+      new Request('http://localhost/api/admin/tournaments/t-op/rounds/next', { method: 'DELETE' }),
+      mockEnv(),
+      mockCtx,
+    );
+    expect(wrongNext.status).toBe(405);
+
+    // POST /rounds/:roundId returns 405
+    const wrongRoundMethod = await worker.fetch(
+      new Request('http://localhost/api/admin/tournaments/t-op/rounds/r1', { method: 'POST' }),
+      mockEnv(),
+      mockCtx,
+    );
+    expect(wrongRoundMethod.status).toBe(405);
+
+    // POST /open-play/tables and DELETE /open-play/tables/:tableId
+    const logRes = await worker.fetch(
+      reqJson('/api/admin/tournaments/t-op/open-play/tables', 'POST', {
+        tournament_game_id: 'tg1',
+        entries: [
+          { player_id: 'p1', raw_vp: 50 },
+          { player_id: 'p2', raw_vp: 30 },
+        ],
+      }),
+      mockEnv(),
+      mockCtx,
+    );
+    expect(logRes.status).toBe(201);
+    const logged = await parseJson(logRes);
+    const tableId = logged.rounds[0].tables[0].id;
+
+    const wrongOpenPlayGet = await worker.fetch(
+      new Request('http://localhost/api/admin/tournaments/t-op/open-play/tables', { method: 'GET' }),
+      mockEnv(),
+      mockCtx,
+    );
+    expect(wrongOpenPlayGet.status).toBe(405);
+
+    const wrongOpenPlayTablePost = await worker.fetch(
+      new Request(`http://localhost/api/admin/tournaments/t-op/open-play/tables/${tableId}`, {
+        method: 'POST',
+      }),
+      mockEnv(),
+      mockCtx,
+    );
+    expect(wrongOpenPlayTablePost.status).toBe(405);
+
+    const delTableRes = await worker.fetch(
+      new Request(`http://localhost/api/admin/tournaments/t-op/open-play/tables/${tableId}`, {
+        method: 'DELETE',
+      }),
+      mockEnv(),
+      mockCtx,
+    );
+    expect(delTableRes.status).toBe(200);
+    expect((await parseJson(delTableRes)).rounds).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Multi-format creation, config validation, and config recomputation
+// ---------------------------------------------------------------------------
+
+describe('multi-format creation, config validation & recomputation', () => {
+  it('auto-names and validates configs for all 5 new formats', async () => {
+    const { client } = createFakeSupabase({
+      events: [{ id: 'e1', name: 'BGC Con' }],
+    });
+    (getSupabase as any).mockReturnValue(client);
+
+    const expectedLabels: Array<[string, string, Record<string, unknown>]> = [
+      ['single_game_open', 'BGC Con — Single-Game Open', { rounds: 3, include_final_table: true }],
+      ['round_robin', 'BGC Con — Round Robin', { double_round_robin: false, scoring_mode: 'match_points', win_points: 3, draw_points: 1, loss_points: 0 }],
+      ['king_of_the_hill', 'BGC Con — King of the Hill', { rounds: 4, promote_count: 1, relegate_count: 1, seeding: 'manual' }],
+      ['open_play', 'BGC Con — Open Play', { scoring_mode: 'win_points', win_points: 3, participation_points: 1, best_k_games: 3, min_games_to_qualify: 2 }],
+      ['knockout', 'BGC Con — Knockout Brackets', { bracket_type: 'single_elimination', pod_size: 2, advance_per_table: 1, third_place_match: true }],
+    ];
+
+    for (const [format, expectedName, config] of expectedLabels) {
+      const res = await handleCreateTournament(
+        reqJson('/api/admin/tournaments', 'POST', { event_id: 'e1', format, config }),
+        mockEnv(),
+        'admin@bgc.in',
+      );
+      expect(res.status).toBe(201);
+      const data = await parseJson(res);
+      expect(data.tournament.format).toBe(format);
+      expect(data.tournament.name).toBe(expectedName);
+      expect(data.tournament.config).toMatchObject(config);
+    }
+
+    // Invalid format-specific configs rejected with 400
+    const badSgo = await handleCreateTournament(
+      reqJson('/api/admin/tournaments', 'POST', {
+        event_id: 'e1',
+        format: 'single_game_open',
+        config: { rounds: 99 },
+      }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(badSgo.status).toBe(400);
+
+    const badRr = await handleCreateTournament(
+      reqJson('/api/admin/tournaments', 'POST', {
+        event_id: 'e1',
+        format: 'round_robin',
+        config: { win_points: 1, draw_points: 3 },
+      }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(badRr.status).toBe(400);
+
+    const badOp = await handleCreateTournament(
+      reqJson('/api/admin/tournaments', 'POST', {
+        event_id: 'e1',
+        format: 'open_play',
+        config: { win_points: 1, participation_points: 2 },
+      }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(badOp.status).toBe(400);
+
+    const badKo = await handleCreateTournament(
+      reqJson('/api/admin/tournaments', 'POST', {
+        event_id: 'e1',
+        format: 'knockout',
+        config: { bracket_type: 'double_elimination', pod_size: 4, advance_per_table: 1 },
+      }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(badKo.status).toBe(400);
+  });
+
+  it('recomputes Round Robin scored tables using format plugin when config changes', async () => {
+    const { client, rpcCalls } = createFakeSupabase(
+      {
+        events: [{ id: 'e1', name: 'Chess Night', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Cafe', venue_area: 'Area', is_published: true }],
+        games: [{ id: 'g1', title: 'Hive', player_count: '2', max_players: 2, complexity: 'light' }],
+        tournaments: [
+          {
+            id: 't-rr',
+            event_id: 'e1',
+            name: 'Hive RR',
+            format: 'round_robin',
+            status: 'in_progress',
+            config: { scoring_mode: 'match_points', win_points: 3, draw_points: 1, loss_points: 0, bye_points: 0 },
+            is_public: true,
+            created_at: '2026-12-01T00:00:00Z',
+            updated_at: '2026-12-01T00:00:00Z',
+          },
+        ],
+        tournament_games: [
+          { id: 'tg1', tournament_id: 't-rr', game_id: 'g1', copies: 2, min_players: 2, max_players: 2, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+        ],
+        tournament_players: [
+          { id: 'p1', tournament_id: 't-rr', display_name: 'Alice', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+          { id: 'p2', tournament_id: 't-rr', display_name: 'Bob', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+        ],
+        tournament_rounds: [
+          { id: 'r1', tournament_id: 't-rr', round_number: 1, status: 'completed', meta: { label: 'Round 1', logical_round: 1 }, created_at: '2026-12-01T00:00:00Z' },
+        ],
+        tournament_tables: [
+          { id: 'tb1', tournament_id: 't-rr', round_id: 'r1', tournament_game_id: 'tg1', table_number: 1, copy_number: 1, scored_at: '2026-12-10T15:00:00Z', scored_by: 'admin@bgc.in', notes: null, meta: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        ],
+        tournament_table_players: [
+          { id: 'ttp1', tournament_id: 't-rr', round_id: 'r1', table_id: 'tb1', player_id: 'p1', raw_vp: 10, manual_rank: null, is_winner: null, team_label: null, effective_vp: 10, table_rank: 1, bonus_awarded: false, round_score: 3, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+          { id: 'ttp2', tournament_id: 't-rr', round_id: 'r1', table_id: 'tb1', player_id: 'p2', raw_vp: 5, manual_rank: null, is_winner: null, team_label: null, effective_vp: 5, table_rank: 2, bonus_awarded: false, round_score: 0, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        ],
+      },
+      {
+        rpcHandler: (_fn, args, db) => {
+          db.tournaments[0].config = args.p_config;
+          for (const entry of args.p_entries) {
+            const row = db.tournament_table_players.find((tp) => tp.id === entry.table_player_id);
+            if (row) {
+              row.effective_vp = entry.effective_vp;
+              row.table_rank = entry.table_rank;
+              row.bonus_awarded = entry.bonus_awarded;
+              row.round_score = entry.round_score;
+            }
+          }
+          return { data: args.p_entries.length };
+        },
+      },
+    );
+    (getSupabase as any).mockReturnValue(client);
+
+    const res = await handleUpdateTournament(
+      't-rr',
+      reqJson('/api/admin/tournaments/t-rr', 'PATCH', {
+        config: { win_points: 5, loss_points: 1 },
+      }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(res.status).toBe(200);
+    expect(rpcCalls[0].fn).toBe('recompute_tournament_scores');
+    expect(rpcCalls[0].args.p_entries).toEqual([
+      { table_player_id: 'ttp1', effective_vp: 10, table_rank: 1, bonus_awarded: false, round_score: 5 },
+      { table_player_id: 'ttp2', effective_vp: 5, table_rank: 2, bonus_awarded: false, round_score: 1 },
+    ]);
+    const detail = await parseJson(res);
+    expect(detail.standings[0]).toMatchObject({ player_id: 'p1', total_score: 5, table_wins: 1, losses: 0 });
+    expect(detail.standings[1]).toMatchObject({ player_id: 'p2', total_score: 1, table_wins: 0, losses: 1 });
+  });
+
+  it('passes tournament config to feasibility checks when adding games or players', async () => {
+    const { client } = createFakeSupabase({
+      tournaments: [
+        {
+          id: 't-ko',
+          event_id: 'e1',
+          name: 'Pod Knockout',
+          format: 'knockout',
+          status: 'draft',
+          config: { bracket_type: 'single_elimination', pod_size: 4, advance_per_table: 1 },
+        },
+      ],
+      games: [
+        { id: 'g1', title: 'Hive', player_count: '2', max_players: 2, complexity: 'light' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't-ko', display_name: 'P1', is_active: true },
+        { id: 'p2', tournament_id: 't-ko', display_name: 'P2', is_active: true },
+        { id: 'p3', tournament_id: 't-ko', display_name: 'P3', is_active: true },
+        { id: 'p4', tournament_id: 't-ko', display_name: 'P4', is_active: true },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(client);
+
+    // Adding a 2-player game to a pod_size=4 Knockout flags POD_SIZE_OUT_OF_BOUNDS via normalized config
+    const res = await handleAddTournamentGame(
+      't-ko',
+      reqJson('/api/admin/tournaments/t-ko/games', 'POST', { game_id: 'g1' }),
+      mockEnv(),
+    );
+    expect(res.status).toBe(201);
+    const data = await parseJson(res);
+    expect(data.feasibility.ok).toBe(false);
+    expect(data.feasibility.issues.some((i: any) => i.code === 'POD_SIZE_OUT_OF_BOUNDS')).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Multi-format schedule generation & manual seeding
+// ---------------------------------------------------------------------------
+
+describe('multi-format schedule generation & manual seeding', () => {
+  it('rejects POST /generate on open_play with 400 schedule_not_supported', async () => {
+    const { client, rpcCalls } = createFakeSupabase({
+      tournaments: [
+        { id: 't-op', event_id: 'e1', name: 'Open Play', format: 'open_play', status: 'draft', config: {} },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(client);
+
+    const res = await handleGenerateTournamentSchedule(
+      't-op',
+      reqJson('/api/admin/tournaments/t-op/generate', 'POST', {}),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(res.status).toBe(400);
+    expect((await parseJson(res)).code).toBe('schedule_not_supported');
+    expect(rpcCalls).toHaveLength(0);
+  });
+
+  it('generates schedules for round_robin, king_of_the_hill (with manual seeds), and knockout', async () => {
+    // 1. Round Robin (3 players -> 3 rounds with odd-player byes in meta)
+    const rrMock = createFakeSupabase({
+      events: [{ id: 'e1', name: 'RR Event', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Cafe', venue_area: 'Area', is_published: true }],
+      games: [{ id: 'g1', title: 'Jaipur', player_count: '2', max_players: 2, complexity: 'light' }],
+      tournaments: [
+        { id: 't-rr', event_id: 'e1', name: 'Jaipur RR', format: 'round_robin', status: 'draft', config: { scoring_mode: 'match_points' }, is_public: false, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_games: [
+        { id: 'tg1', tournament_id: 't-rr', game_id: 'g1', copies: 2, min_players: 2, max_players: 2, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't-rr', display_name: 'Alice', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'p2', tournament_id: 't-rr', display_name: 'Bob', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+        { id: 'p3', tournament_id: 't-rr', display_name: 'Cara', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:02:00Z', updated_at: '2026-12-01T00:02:00Z' },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(rrMock.client);
+
+    const rrRes = await handleGenerateTournamentSchedule(
+      't-rr',
+      reqJson('/api/admin/tournaments/t-rr/generate', 'POST', { seed: 7 }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(rrRes.status).toBe(200);
+    expect(rrMock.rpcCalls[0].fn).toBe('save_tournament_schedule');
+    expect(rrMock.rpcCalls[0].args.p_rounds).toHaveLength(3);
+    expect(rrMock.rpcCalls[0].args.p_rounds[0].meta.byes).toHaveLength(1);
+
+    // 2. King of the Hill with manual seeding (4 players, 2 tables of 2)
+    const kothMock = createFakeSupabase({
+      events: [{ id: 'e1', name: 'Hill Event', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Cafe', venue_area: 'Area', is_published: true }],
+      games: [{ id: 'g1', title: 'Catan', player_count: '2-2', max_players: 2, complexity: 'light' }],
+      tournaments: [
+        { id: 't-koth', event_id: 'e1', name: 'Hill Cup', format: 'king_of_the_hill', status: 'draft', config: { rounds: 3, promote_count: 1, relegate_count: 1, seeding: 'manual' }, is_public: false, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_games: [
+        { id: 'tg1', tournament_id: 't-koth', game_id: 'g1', copies: 2, min_players: 2, max_players: 2, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't-koth', display_name: 'Alice', is_active: true, seed: 4, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'p2', tournament_id: 't-koth', display_name: 'Bob', is_active: true, seed: 3, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+        { id: 'p3', tournament_id: 't-koth', display_name: 'Cara', is_active: true, seed: 2, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:02:00Z', updated_at: '2026-12-01T00:02:00Z' },
+        { id: 'p4', tournament_id: 't-koth', display_name: 'Dan', is_active: true, seed: 1, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:03:00Z', updated_at: '2026-12-01T00:03:00Z' },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(kothMock.client);
+
+    const kothRes = await handleGenerateTournamentSchedule(
+      't-koth',
+      reqJson('/api/admin/tournaments/t-koth/generate', 'POST', { seed: 12 }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(kothRes.status).toBe(200);
+    expect(kothMock.rpcCalls[0].args.p_rounds).toHaveLength(1);
+    expect(kothMock.rpcCalls[0].args.p_tables[0].meta).toEqual({ is_hill: true });
+    // Seeds 1 (p4) and 2 (p3) must sit at Table 1 (The Hill)
+    const table1Players = kothMock.rpcCalls[0].args.p_assignments
+      .filter((a: any) => a.table_number === 1)
+      .map((a: any) => a.player_id);
+    expect(table1Players).toEqual(['p4', 'p3']);
+
+    // 3. Knockout (4 players 1v1 manual seeding: 1v4 and 2v3)
+    const koMock = createFakeSupabase({
+      events: [{ id: 'e1', name: 'KO Event', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Cafe', venue_area: 'Area', is_published: true }],
+      games: [{ id: 'g1', title: 'Splendor Duel', player_count: '2', max_players: 2, complexity: 'light' }],
+      tournaments: [
+        { id: 't-ko', event_id: 'e1', name: 'KO Cup', format: 'knockout', status: 'draft', config: { bracket_type: 'single_elimination', pod_size: 2, advance_per_table: 1, seeding: 'manual' }, is_public: false, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_games: [
+        { id: 'tg1', tournament_id: 't-ko', game_id: 'g1', copies: 2, min_players: 2, max_players: 2, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't-ko', display_name: 'Seed1', is_active: true, seed: 1, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'p2', tournament_id: 't-ko', display_name: 'Seed2', is_active: true, seed: 2, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+        { id: 'p3', tournament_id: 't-ko', display_name: 'Seed3', is_active: true, seed: 3, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:02:00Z', updated_at: '2026-12-01T00:02:00Z' },
+        { id: 'p4', tournament_id: 't-ko', display_name: 'Seed4', is_active: true, seed: 4, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:03:00Z', updated_at: '2026-12-01T00:03:00Z' },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(koMock.client);
+
+    const koRes = await handleGenerateTournamentSchedule(
+      't-ko',
+      reqJson('/api/admin/tournaments/t-ko/generate', 'POST', { seed: 99 }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(koRes.status).toBe(200);
+    expect(koMock.rpcCalls[0].args.p_rounds[0].meta.label).toBe('Semifinals');
+    const match1 = koMock.rpcCalls[0].args.p_assignments
+      .filter((a: any) => a.table_number === 1)
+      .map((a: any) => a.player_id);
+    const match2 = koMock.rpcCalls[0].args.p_assignments
+      .filter((a: any) => a.table_number === 2)
+      .map((a: any) => a.player_id);
+    expect(match1).toEqual(['p1', 'p4']);
+    expect(match2).toEqual(['p2', 'p3']);
+  });
+
+  it('supports single-player seed updates and bulk manual seeding via POST /players/seeds', async () => {
+    const { client, rpcCalls } = createFakeSupabase({
+      events: [{ id: 'e1', name: 'Event', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Cafe', venue_area: 'Area', is_published: true }],
+      tournaments: [
+        { id: 't1', event_id: 'e1', name: 'KO', format: 'knockout', status: 'draft', config: { seeding: 'manual' }, is_public: false, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't1', display_name: 'Alice', is_active: true, seed: null, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'p2', tournament_id: 't1', display_name: 'Bob', is_active: true, seed: null, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+        { id: 'p3', tournament_id: 't1', display_name: 'Cara', is_active: true, seed: null, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:02:00Z', updated_at: '2026-12-01T00:02:00Z' },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(client);
+
+    // Invalid seed on PATCH /players/:tpId
+    const badSeed = await handleUpdateTournamentPlayer(
+      't1',
+      'p1',
+      reqJson('/api/admin/tournaments/t1/players/p1', 'PATCH', { seed: 0 }),
+      mockEnv(),
+    );
+    expect(badSeed.status).toBe(400);
+    expect((await parseJson(badSeed)).error).toBe('Seed must be a positive whole number or blank');
+
+    // Valid seed on PATCH /players/:tpId
+    const setOne = await handleUpdateTournamentPlayer(
+      't1',
+      'p1',
+      reqJson('/api/admin/tournaments/t1/players/p1', 'PATCH', { seed: 2 }),
+      mockEnv(),
+    );
+    expect(setOne.status).toBe(200);
+    expect((await parseJson(setOne)).player.seed).toBe(2);
+
+    // Bulk seeding assigns 1..N and clears omitted players
+    const bulkRes = await handleSetTournamentPlayerSeeds(
+      't1',
+      reqJson('/api/admin/tournaments/t1/players/seeds', 'POST', { player_ids: ['p3', 'p2'] }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(bulkRes.status).toBe(200);
+    expect(rpcCalls[0]).toEqual({
+      fn: 'set_tournament_player_seeds',
+      args: { p_tournament_id: 't1', p_player_ids: ['p3', 'p2'], p_actor: 'admin@bgc.in' },
+    });
+    const detail = await parseJson(bulkRes);
+    expect(detail.players.find((p: any) => p.id === 'p3').seed).toBe(1);
+    expect(detail.players.find((p: any) => p.id === 'p2').seed).toBe(2);
+    expect(detail.players.find((p: any) => p.id === 'p1').seed).toBeNull();
+
+    // Duplicate player ID rejected 400
+    const dupRes = await handleSetTournamentPlayerSeeds(
+      't1',
+      reqJson('/api/admin/tournaments/t1/players/seeds', 'POST', { player_ids: ['p1', 'p1'] }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(dupRes.status).toBe(400);
+    expect((await parseJson(dupRes)).code).toBe('invalid_seed_players');
+
+    // Unknown player ID mapped from RPC INVALID_SEED_PLAYERS -> 400
+    const unknownRes = await handleSetTournamentPlayerSeeds(
+      't1',
+      reqJson('/api/admin/tournaments/t1/players/seeds', 'POST', { player_ids: ['p1', 'p-missing'] }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(unknownRes.status).toBe(400);
+    expect((await parseJson(unknownRes)).code).toBe('invalid_seed_players');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Round-by-round progression, Undo Last Round & Downstream Edit Protection
+// ---------------------------------------------------------------------------
+
+describe('round-by-round progression, undo last round & downstream edit guard', () => {
+  function createKothRound1Fixture(allScored: boolean) {
+    return createFakeSupabase({
+      events: [{ id: 'e1', name: 'Hill Night', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Cafe', venue_area: 'Area', is_published: true }],
+      games: [{ id: 'g1', title: 'Azul', player_count: '2-2', max_players: 2, complexity: 'light' }],
+      tournaments: [
+        {
+          id: 't-koth',
+          event_id: 'e1',
+          name: 'Hill Night — King of the Hill',
+          format: 'king_of_the_hill',
+          status: 'in_progress',
+          config: { rounds: 3, promote_count: 1, relegate_count: 1, ranking_mode: 'final_table_position', seeding: 'manual' },
+          schedule_seed: 42,
+          is_public: true,
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+      tournament_games: [
+        { id: 'tg1', tournament_id: 't-koth', game_id: 'g1', copies: 2, min_players: 2, max_players: 2, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't-koth', display_name: 'Alice', is_active: true, seed: 1, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'p2', tournament_id: 't-koth', display_name: 'Bob', is_active: true, seed: 2, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+        { id: 'p3', tournament_id: 't-koth', display_name: 'Cara', is_active: true, seed: 3, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:02:00Z', updated_at: '2026-12-01T00:02:00Z' },
+        { id: 'p4', tournament_id: 't-koth', display_name: 'Dan', is_active: true, seed: 4, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:03:00Z', updated_at: '2026-12-01T00:03:00Z' },
+      ],
+      tournament_rounds: [
+        { id: 'r1', tournament_id: 't-koth', round_number: 1, status: allScored ? 'completed' : 'in_progress', meta: { label: 'Round 1' }, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_tables: [
+        { id: 'tb1', tournament_id: 't-koth', round_id: 'r1', tournament_game_id: 'tg1', table_number: 1, copy_number: 1, scored_at: '2026-12-10T15:00:00Z', scored_by: 'admin@bgc.in', notes: null, meta: { is_hill: true }, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        { id: 'tb2', tournament_id: 't-koth', round_id: 'r1', tournament_game_id: 'tg1', table_number: 2, copy_number: 2, scored_at: allScored ? '2026-12-10T15:05:00Z' : null, scored_by: allScored ? 'admin@bgc.in' : null, notes: null, meta: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:05:00Z' },
+      ],
+      tournament_table_players: [
+        { id: 'ttp1', tournament_id: 't-koth', round_id: 'r1', table_id: 'tb1', player_id: 'p1', raw_vp: 80, manual_rank: null, is_winner: null, team_label: null, effective_vp: 80, table_rank: 1, bonus_awarded: false, round_score: 80, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        { id: 'ttp2', tournament_id: 't-koth', round_id: 'r1', table_id: 'tb1', player_id: 'p2', raw_vp: 60, manual_rank: null, is_winner: null, team_label: null, effective_vp: 60, table_rank: 2, bonus_awarded: false, round_score: 20, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        { id: 'ttp3', tournament_id: 't-koth', round_id: 'r1', table_id: 'tb2', player_id: 'p3', raw_vp: allScored ? 90 : null, manual_rank: null, is_winner: null, team_label: null, effective_vp: allScored ? 90 : null, table_rank: allScored ? 1 : null, bonus_awarded: false, round_score: allScored ? 80 : null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:05:00Z' },
+        { id: 'ttp4', tournament_id: 't-koth', round_id: 'r1', table_id: 'tb2', player_id: 'p4', raw_vp: allScored ? 50 : null, manual_rank: null, is_winner: null, team_label: null, effective_vp: allScored ? 50 : null, table_rank: allScored ? 2 : null, bonus_awarded: false, round_score: allScored ? 20 : null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:05:00Z' },
+      ],
+    });
+  }
+
+  it('blocks POST /rounds/next with 409 when previous round is incomplete, succeeds when complete, and enforces downstream edit guard', async () => {
+    // Incomplete Round 1 -> 409 next_round_unavailable
+    const incompleteMock = createKothRound1Fixture(false);
+    (getSupabase as any).mockReturnValue(incompleteMock.client);
+
+    const blockedRes = await handleGenerateNextRound(
+      't-koth',
+      reqJson('/api/admin/tournaments/t-koth/rounds/next', 'POST', {}),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(blockedRes.status).toBe(409);
+    expect((await parseJson(blockedRes)).code).toBe('next_round_unavailable');
+
+    // Complete Round 1 -> 201 appends Round 2 with promotion/relegation
+    const readyMock = createKothRound1Fixture(true);
+    (getSupabase as any).mockReturnValue(readyMock.client);
+
+    const nextRes = await handleGenerateNextRound(
+      't-koth',
+      reqJson('/api/admin/tournaments/t-koth/rounds/next', 'POST', {}),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(nextRes.status).toBe(201);
+    const detail = await parseJson(nextRes);
+    expect(detail.rounds).toHaveLength(2);
+    expect(detail.rounds[1].round_number).toBe(2);
+    expect(detail.undo_last_round_available).toBe(true);
+    // p3 (Table 2 winner) promoted to Table 1 with p1 (Table 1 winner); p2 relegated to Table 2 with p4
+    const r2Table1 = detail.rounds[1].tables.find((t: any) => t.table_number === 1);
+    expect(r2Table1.meta.is_hill).toBe(true);
+    expect(r2Table1.players.map((p: any) => p.player_id).sort()).toEqual(['p1', 'p3']);
+
+    // Downstream-round edit protection: editing/clearing/swapping Round 1 is now blocked with 409!
+    const editR1Res = await handleSaveTableScores(
+      't-koth',
+      'tb1',
+      reqJson('/api/admin/tournaments/t-koth/tables/tb1/scores', 'PATCH', {
+        entries: [
+          { player_id: 'p1', raw_vp: 50 },
+          { player_id: 'p2', raw_vp: 70 },
+        ],
+      }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(editR1Res.status).toBe(409);
+    expect((await parseJson(editR1Res)).code).toBe('downstream_round_exists');
+
+    const clearR1Res = await handleClearTableScores('t-koth', 'tb1', mockEnv(), 'admin@bgc.in');
+    expect(clearR1Res.status).toBe(409);
+    expect((await parseJson(clearR1Res)).code).toBe('downstream_round_exists');
+
+    const swapR1Res = await handleSwapTournamentPlayers(
+      't-koth',
+      'r1',
+      reqJson('/api/admin/tournaments/t-koth/rounds/r1/swap', 'POST', {
+        player_a_id: 'p1',
+        player_b_id: 'p3',
+      }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(swapR1Res.status).toBe(409);
+    expect((await parseJson(swapR1Res)).code).toBe('downstream_round_exists');
+
+    // Undo Round 1 (not latest) -> 409 not_latest_round
+    const delNonLatest = await handleDeleteLastRound(
+      't-koth',
+      'r1',
+      new URL('http://localhost/api/admin/tournaments/t-koth/rounds/r1'),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(delNonLatest.status).toBe(409);
+    expect((await parseJson(delNonLatest)).code).toBe('not_latest_round');
+
+    // Mark Round 2 table as scored -> Undo without force returns 409 round_has_scores
+    const r2Id = detail.rounds[1].id;
+    readyMock.db.tournament_tables.find((t) => t.round_id === r2Id)!.scored_at =
+      '2026-12-10T16:00:00Z';
+
+    const delScoredBlocked = await handleDeleteLastRound(
+      't-koth',
+      r2Id,
+      new URL(`http://localhost/api/admin/tournaments/t-koth/rounds/${r2Id}`),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(delScoredBlocked.status).toBe(409);
+    expect((await parseJson(delScoredBlocked)).code).toBe('round_has_scores');
+
+    // Undo Round 2 with ?force=true -> 200 succeeds and removes Round 2
+    const delScoredForced = await handleDeleteLastRound(
+      't-koth',
+      r2Id,
+      new URL(`http://localhost/api/admin/tournaments/t-koth/rounds/${r2Id}?force=true`),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(delScoredForced.status).toBe(200);
+    const afterUndo = await parseJson(delScoredForced);
+    expect(afterUndo.rounds).toHaveLength(1);
+    expect(afterUndo.next_round.available).toBe(true);
+  });
+
+  it('tracks undo_last_round_available for Single-Game Open only when Final Table exists, and rejects Knockout cutoff ties', async () => {
+    const sgoMock = createFakeSupabase({
+      events: [{ id: 'e1', name: 'Catan Open', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Cafe', venue_area: 'Area', is_published: true }],
+      games: [{ id: 'g1', title: 'Catan', player_count: '2-4', max_players: 4, complexity: 'medium' }],
+      tournaments: [
+        { id: 't-sgo', event_id: 'e1', name: 'Catan Open', format: 'single_game_open', status: 'in_progress', config: { rounds: 1, include_final_table: true, final_table_size: 2 }, is_public: true, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_games: [
+        { id: 'tg1', tournament_id: 't-sgo', game_id: 'g1', copies: 1, min_players: 2, max_players: 4, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't-sgo', display_name: 'Alice', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'p2', tournament_id: 't-sgo', display_name: 'Bob', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+        { id: 'p3', tournament_id: 't-sgo', display_name: 'Cara', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:02:00Z', updated_at: '2026-12-01T00:02:00Z' },
+      ],
+      tournament_rounds: [
+        { id: 'r1', tournament_id: 't-sgo', round_number: 1, status: 'completed', meta: { label: 'Heat 1' }, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_tables: [
+        { id: 'tb1', tournament_id: 't-sgo', round_id: 'r1', tournament_game_id: 'tg1', table_number: 1, copy_number: 1, scored_at: '2026-12-10T15:00:00Z', scored_by: 'admin@bgc.in', notes: null, meta: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+      ],
+      tournament_table_players: [
+        { id: 'ttp1', tournament_id: 't-sgo', round_id: 'r1', table_id: 'tb1', player_id: 'p1', raw_vp: 10, manual_rank: null, is_winner: null, team_label: null, effective_vp: 10, table_rank: 1, bonus_awarded: false, round_score: 80, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        { id: 'ttp2', tournament_id: 't-sgo', round_id: 'r1', table_id: 'tb1', player_id: 'p2', raw_vp: 8, manual_rank: null, is_winner: null, team_label: null, effective_vp: 8, table_rank: 2, bonus_awarded: false, round_score: 50, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        { id: 'ttp3', tournament_id: 't-sgo', round_id: 'r1', table_id: 'tb1', player_id: 'p3', raw_vp: 5, manual_rank: null, is_winner: null, team_label: null, effective_vp: 5, table_rank: 3, bonus_awarded: false, round_score: 20, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(sgoMock.client);
+
+    // Before Final Table: undo_last_round_available must be false, next_round available
+    const beforeRes = await handleGetTournament('t-sgo', mockEnv());
+    const before = await parseJson(beforeRes);
+    expect(before.undo_last_round_available).toBe(false);
+    expect(before.next_round).toMatchObject({ available: true, label: 'Final Table', is_final: true });
+
+    // Generate Final Table -> undo_last_round_available flips to true
+    const finalRes = await handleGenerateNextRound(
+      't-sgo',
+      reqJson('/api/admin/tournaments/t-sgo/rounds/next', 'POST', {}),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(finalRes.status).toBe(201);
+    const after = await parseJson(finalRes);
+    expect(after.undo_last_round_available).toBe(true);
+    expect(after.rounds[1].meta).toEqual({ label: 'Final Table', is_final: true });
+
+    // Knockout cutoff tie returns 400 with code knockout_cutoff_tie
+    const koMock = createFakeSupabase({
+      events: [{ id: 'e1', name: 'KO', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Cafe', venue_area: 'Area', is_published: true }],
+      games: [{ id: 'g1', title: 'Hive', player_count: '2', max_players: 2, complexity: 'light' }],
+      tournaments: [
+        { id: 't-ko', event_id: 'e1', name: 'KO', format: 'knockout', status: 'scheduled', config: { bracket_type: 'single_elimination', pod_size: 2, advance_per_table: 1 }, is_public: false, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_games: [
+        { id: 'tg1', tournament_id: 't-ko', game_id: 'g1', copies: 1, min_players: 2, max_players: 2, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't-ko', display_name: 'Alice', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'p2', tournament_id: 't-ko', display_name: 'Bob', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+      ],
+      tournament_rounds: [
+        { id: 'r1', tournament_id: 't-ko', round_number: 1, status: 'pending', meta: { label: 'Final', is_final: true }, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_tables: [
+        { id: 'tb1', tournament_id: 't-ko', round_id: 'r1', tournament_game_id: 'tg1', table_number: 1, copy_number: 1, scored_at: null, scored_by: null, notes: null, meta: { bracket: 'winners', advances_count: 1 }, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_table_players: [
+        { id: 'ttp1', tournament_id: 't-ko', round_id: 'r1', table_id: 'tb1', player_id: 'p1', raw_vp: null, manual_rank: null, is_winner: null, team_label: null, effective_vp: null, table_rank: null, bonus_awarded: false, round_score: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'ttp2', tournament_id: 't-ko', round_id: 'r1', table_id: 'tb1', player_id: 'p2', raw_vp: null, manual_rank: null, is_winner: null, team_label: null, effective_vp: null, table_rank: null, bonus_awarded: false, round_score: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(koMock.client);
+
+    const tieRes = await handleSaveTableScores(
+      't-ko',
+      'tb1',
+      reqJson('/api/admin/tournaments/t-ko/tables/tb1/scores', 'PATCH', {
+        entries: [
+          { player_id: 'p1', raw_vp: 50 },
+          { player_id: 'p2', raw_vp: 50 },
+        ],
+      }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(tieRes.status).toBe(400);
+    expect((await parseJson(tieRes)).code).toBe('knockout_cutoff_tie');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Open Play Ad-hoc Table Logging & Deletion
+// ---------------------------------------------------------------------------
+
+describe('Open Play ad-hoc table logging & deletion', () => {
+  function createOpenPlayFixture() {
+    return createFakeSupabase({
+      events: [{ id: 'e1', name: 'Con Day', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Hall', venue_area: 'Area', is_published: true }],
+      games: [{ id: 'g1', title: 'Catan', player_count: '3-4', max_players: 4, complexity: 'medium' }],
+      tournaments: [
+        {
+          id: 't-op',
+          event_id: 'e1',
+          name: 'Con Day — Open Play',
+          format: 'open_play',
+          status: 'draft',
+          config: { scoring_mode: 'win_points', win_points: 3, participation_points: 1, min_games_to_qualify: 2 },
+          is_public: false,
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+        {
+          id: 't-tt',
+          event_id: 'e1',
+          name: 'Tabletop Tour',
+          format: 'tabletop_tour',
+          status: 'draft',
+          config: {},
+          is_public: false,
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+      tournament_games: [
+        { id: 'tg1', tournament_id: 't-op', game_id: 'g1', copies: 2, min_players: 3, max_players: 4, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't-op', display_name: 'Alice', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'p2', tournament_id: 't-op', display_name: 'Bob', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+        { id: 'p3', tournament_id: 't-op', display_name: 'Cara', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:02:00Z', updated_at: '2026-12-01T00:02:00Z' },
+        { id: 'p4', tournament_id: 't-op', display_name: 'Dan', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:03:00Z', updated_at: '2026-12-01T00:03:00Z' },
+        { id: 'p5', tournament_id: 't-op', display_name: 'Eve', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:04:00Z', updated_at: '2026-12-01T00:04:00Z' },
+      ],
+    });
+  }
+
+  it('validates format & game min/max bounds, logs scored ad-hoc tables, and deletes logged tables', async () => {
+    const { client, rpcCalls } = createOpenPlayFixture();
+    (getSupabase as any).mockReturnValue(client);
+
+    // Non-open_play tournament -> 400 invalid_format
+    const wrongFormat = await handleLogOpenPlayTable(
+      't-tt',
+      reqJson('/api/admin/tournaments/t-tt/open-play/tables', 'POST', {
+        tournament_game_id: 'tg1',
+        entries: [
+          { player_id: 'p1', raw_vp: 10 },
+          { player_id: 'p2', raw_vp: 8 },
+          { player_id: 'p3', raw_vp: 6 },
+        ],
+      }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(wrongFormat.status).toBe(400);
+    expect((await parseJson(wrongFormat)).code).toBe('invalid_format');
+
+    // Too few players (min_players=3, got 2) -> 400 player_count_out_of_bounds
+    const tooFew = await handleLogOpenPlayTable(
+      't-op',
+      reqJson('/api/admin/tournaments/t-op/open-play/tables', 'POST', {
+        tournament_game_id: 'tg1',
+        entries: [
+          { player_id: 'p1', raw_vp: 10 },
+          { player_id: 'p2', raw_vp: 8 },
+        ],
+      }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(tooFew.status).toBe(400);
+    expect((await parseJson(tooFew)).code).toBe('player_count_out_of_bounds');
+
+    // Too many players (max_players=4, got 5) -> 400 player_count_out_of_bounds
+    const tooMany = await handleLogOpenPlayTable(
+      't-op',
+      reqJson('/api/admin/tournaments/t-op/open-play/tables', 'POST', {
+        tournament_game_id: 'tg1',
+        entries: [
+          { player_id: 'p1', raw_vp: 10 },
+          { player_id: 'p2', raw_vp: 9 },
+          { player_id: 'p3', raw_vp: 8 },
+          { player_id: 'p4', raw_vp: 7 },
+          { player_id: 'p5', raw_vp: 6 },
+        ],
+      }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(tooMany.status).toBe(400);
+    expect((await parseJson(tooMany)).code).toBe('player_count_out_of_bounds');
+
+    // Valid log (3 players, win_points=3, participation_points=1) -> 201
+    const logRes = await handleLogOpenPlayTable(
+      't-op',
+      reqJson('/api/admin/tournaments/t-op/open-play/tables', 'POST', {
+        tournament_game_id: 'tg1',
+        entries: [
+          { player_id: 'p1', raw_vp: 10 },
+          { player_id: 'p2', raw_vp: 7 },
+          { player_id: 'p3', raw_vp: 5 },
+        ],
+        notes: 'Table near window',
+      }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(logRes.status).toBe(201);
+    expect(rpcCalls[0].fn).toBe('log_open_play_table');
+    expect(rpcCalls[0].args.p_notes).toBe('Table near window');
+    expect(typeof rpcCalls[0].args.p_round_meta.played_at).toBe('string');
+    expect(rpcCalls[0].args.p_entries.map((e: any) => e.round_score)).toEqual([3, 1, 1]);
+
+    const detail = await parseJson(logRes);
+    expect(detail.tournament.status).toBe('in_progress');
+    expect(detail.rounds).toHaveLength(1);
+    const loggedTableId = detail.rounds[0].tables[0].id;
+    expect(detail.standings.find((s: any) => s.player_id === 'p1')).toMatchObject({
+      total_score: 3,
+      qualified: false,
+      rounds_played: 1,
+    });
+
+    // Swapping seats is rejected on open_play with 400
+    const swapRes = await handleSwapTournamentPlayers(
+      't-op',
+      detail.rounds[0].id,
+      reqJson(`/api/admin/tournaments/t-op/rounds/${detail.rounds[0].id}/swap`, 'POST', {
+        player_a_id: 'p1',
+        player_b_id: 'p2',
+      }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(swapRes.status).toBe(400);
+    expect((await parseJson(swapRes)).code).toBe('swap_not_supported');
+
+    // Delete logged table -> 200 and reverts status to draft
+    const delRes = await handleDeleteOpenPlayTable('t-op', loggedTableId, mockEnv(), 'admin@bgc.in');
+    expect(delRes.status).toBe(200);
+    const afterDel = await parseJson(delRes);
+    expect(afterDel.rounds).toHaveLength(0);
+    expect(afterDel.tournament.status).toBe('draft');
+
+    // Deleting missing table -> 404
+    const missingDel = await handleDeleteOpenPlayTable('t-op', 'tb-missing', mockEnv(), 'admin@bgc.in');
+    expect(missingDel.status).toBe(404);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Format-aware CSV Export
+// ---------------------------------------------------------------------------
+
+describe('format-aware CSV export', () => {
+  it('exports Round Robin CSV with W-D-L, Sonneborn-Berger, and round meta labels', async () => {
+    const { client } = createFakeSupabase({
+      events: [{ id: 'e1', name: 'RR', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Cafe', venue_area: 'Area', is_published: true }],
+      games: [{ id: 'g1', title: 'Hive', player_count: '2', max_players: 2, complexity: 'light' }],
+      tournaments: [
+        { id: 't-rr', event_id: 'e1', name: 'Hive League', format: 'round_robin', status: 'completed', config: { scoring_mode: 'match_points', win_points: 3, draw_points: 1, loss_points: 0, bye_points: 0 }, is_public: true, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_games: [
+        { id: 'tg1', tournament_id: 't-rr', game_id: 'g1', copies: 2, min_players: 2, max_players: 2, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't-rr', display_name: 'Alice', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'p2', tournament_id: 't-rr', display_name: 'Bob', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+        { id: 'p3', tournament_id: 't-rr', display_name: 'Cara', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:02:00Z', updated_at: '2026-12-01T00:02:00Z' },
+      ],
+      tournament_rounds: [
+        { id: 'r1', tournament_id: 't-rr', round_number: 1, status: 'completed', meta: { label: 'Round 1 · Wave 1', logical_round: 1, byes: [{ player_id: 'p3' }] }, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_tables: [
+        { id: 'tb1', tournament_id: 't-rr', round_id: 'r1', tournament_game_id: 'tg1', table_number: 1, copy_number: 1, scored_at: '2026-12-10T15:00:00Z', scored_by: 'admin@bgc.in', notes: null, meta: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+      ],
+      tournament_table_players: [
+        { id: 'ttp1', tournament_id: 't-rr', round_id: 'r1', table_id: 'tb1', player_id: 'p1', raw_vp: 10, manual_rank: null, is_winner: null, team_label: null, effective_vp: 10, table_rank: 1, bonus_awarded: false, round_score: 3, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        { id: 'ttp2', tournament_id: 't-rr', round_id: 'r1', table_id: 'tb1', player_id: 'p2', raw_vp: 5, manual_rank: null, is_winner: null, team_label: null, effective_vp: 5, table_rank: 2, bonus_awarded: false, round_score: 0, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(client);
+
+    const res = await handleExportTournament('t-rr', mockEnv());
+    expect(res.status).toBe(200);
+    const lines = (await res.text()).trim().split('\n');
+    expect(lines[0]).toBe('Rank,Player,Status,Round 1 · Wave 1,Wins,Draws,Losses,Sonneborn-Berger,Total Score');
+    expect(lines[1]).toBe('1,Alice,Active,3,1,0,0,0,3');
+    expect(lines.some((l) => l.includes('Cara,Active,BYE,0,0,0,0,0'))).toBe(true);
+  });
+
+  it('exports Open Play CSV with Qualified column and without per-game columns', async () => {
+    const { client } = createFakeSupabase({
+      events: [{ id: 'e1', name: 'Con', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Hall', venue_area: 'Area', is_published: true }],
+      games: [{ id: 'g1', title: 'Azul', player_count: '2-4', max_players: 4, complexity: 'light' }],
+      tournaments: [
+        { id: 't-op', event_id: 'e1', name: 'Open Play', format: 'open_play', status: 'in_progress', config: { scoring_mode: 'normalized', min_games_to_qualify: 2 }, is_public: true, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_games: [
+        { id: 'tg1', tournament_id: 't-op', game_id: 'g1', copies: 2, min_players: 2, max_players: 4, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't-op', display_name: 'Alice', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'p2', tournament_id: 't-op', display_name: 'Bob', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+      ],
+      tournament_rounds: [
+        { id: 'r1', tournament_id: 't-op', round_number: 1, status: 'completed', meta: { label: 'Game #1' }, created_at: '2026-12-01T00:00:00Z' },
+        { id: 'r2', tournament_id: 't-op', round_number: 2, status: 'completed', meta: { label: 'Game #2' }, created_at: '2026-12-01T00:05:00Z' },
+      ],
+      tournament_tables: [
+        { id: 'tb1', tournament_id: 't-op', round_id: 'r1', tournament_game_id: 'tg1', table_number: 1, copy_number: 1, scored_at: '2026-12-10T15:00:00Z', scored_by: 'admin@bgc.in', notes: null, meta: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        { id: 'tb2', tournament_id: 't-op', round_id: 'r2', tournament_game_id: 'tg1', table_number: 1, copy_number: 1, scored_at: '2026-12-10T15:30:00Z', scored_by: 'admin@bgc.in', notes: null, meta: null, created_at: '2026-12-01T00:05:00Z', updated_at: '2026-12-10T15:30:00Z' },
+      ],
+      tournament_table_players: [
+        { id: 'ttp1', tournament_id: 't-op', round_id: 'r1', table_id: 'tb1', player_id: 'p1', raw_vp: 80, manual_rank: null, is_winner: null, team_label: null, effective_vp: 80, table_rank: 1, bonus_awarded: false, round_score: 80, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        { id: 'ttp2', tournament_id: 't-op', round_id: 'r1', table_id: 'tb1', player_id: 'p2', raw_vp: 60, manual_rank: null, is_winner: null, team_label: null, effective_vp: 60, table_rank: 2, bonus_awarded: false, round_score: 20, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        { id: 'ttp3', tournament_id: 't-op', round_id: 'r2', table_id: 'tb2', player_id: 'p1', raw_vp: 90, manual_rank: null, is_winner: null, team_label: null, effective_vp: 90, table_rank: 1, bonus_awarded: true, round_score: 90, created_at: '2026-12-01T00:05:00Z', updated_at: '2026-12-10T15:30:00Z' },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(client);
+
+    const res = await handleExportTournament('t-op', mockEnv());
+    expect(res.status).toBe(200);
+    const lines = (await res.text()).trim().split('\n');
+    expect(lines[0]).toBe(
+      'Rank,Player,Status,Qualified,Games Played,Table Wins,Highest Game,Bonuses,Total Score',
+    );
+    expect(lines[1]).toBe('1,Alice,Active,Yes,2,2,90,1,170');
+    expect(lines[2]).toBe('2,Bob,Active,No,1,0,20,0,20');
+  });
+
+  it('exports Knockout CSV with Placement, Match Wins, Losses, and Total Score', async () => {
+    const { client } = createFakeSupabase({
+      events: [{ id: 'e1', name: 'KO', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Cafe', venue_area: 'Area', is_published: true }],
+      games: [{ id: 'g1', title: 'Hive', player_count: '2', max_players: 2, complexity: 'light' }],
+      tournaments: [
+        { id: 't-ko', event_id: 'e1', name: 'KO Finals', format: 'knockout', status: 'completed', config: { bracket_type: 'single_elimination', pod_size: 2, advance_per_table: 1 }, is_public: true, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_games: [
+        { id: 'tg1', tournament_id: 't-ko', game_id: 'g1', copies: 1, min_players: 2, max_players: 2, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't-ko', display_name: 'Alice', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'p2', tournament_id: 't-ko', display_name: 'Bob', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+      ],
+      tournament_rounds: [
+        { id: 'r1', tournament_id: 't-ko', round_number: 1, status: 'completed', meta: { label: 'Final', is_final: true, bracket_size: 2 }, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_tables: [
+        { id: 'tb1', tournament_id: 't-ko', round_id: 'r1', tournament_game_id: 'tg1', table_number: 1, copy_number: 1, scored_at: '2026-12-10T15:00:00Z', scored_by: 'admin@bgc.in', notes: null, meta: { bracket: 'winners', match_id: 'W-1-1', feeds_winner_to: null, advances_count: 1 }, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+      ],
+      tournament_table_players: [
+        { id: 'ttp1', tournament_id: 't-ko', round_id: 'r1', table_id: 'tb1', player_id: 'p1', raw_vp: 10, manual_rank: null, is_winner: null, team_label: null, effective_vp: 10, table_rank: 1, bonus_awarded: false, round_score: 80, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        { id: 'ttp2', tournament_id: 't-ko', round_id: 'r1', table_id: 'tb1', player_id: 'p2', raw_vp: 6, manual_rank: null, is_winner: null, team_label: null, effective_vp: 6, table_rank: 2, bonus_awarded: false, round_score: 20, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(client);
+
+    const res = await handleExportTournament('t-ko', mockEnv());
+    expect(res.status).toBe(200);
+    const lines = (await res.text()).trim().split('\n');
+    expect(lines[0]).toBe('Rank,Player,Status,Placement,Match Wins,Losses,Total Score');
+    expect(lines[1]).toBe('1,Alice,Active,Champion,1,0,80');
+    expect(lines[2]).toBe('2,Bob,Active,Runner-Up,0,1,20');
+  });
+
+  it('exports King of the Hill CSV with Current Table and Single-Game Open CSV with Heat/Final labels', async () => {
+    const kothMock = createFakeSupabase({
+      events: [{ id: 'e1', name: 'Hill', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Cafe', venue_area: 'Area', is_published: true }],
+      games: [{ id: 'g1', title: 'Azul', player_count: '2-2', max_players: 2, complexity: 'light' }],
+      tournaments: [
+        { id: 't-koth', event_id: 'e1', name: 'Hill', format: 'king_of_the_hill', status: 'in_progress', config: { rounds: 2 }, is_public: true, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_games: [
+        { id: 'tg1', tournament_id: 't-koth', game_id: 'g1', copies: 2, min_players: 2, max_players: 2, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't-koth', display_name: 'Alice', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'p2', tournament_id: 't-koth', display_name: 'Bob', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+      ],
+      tournament_rounds: [
+        { id: 'r1', tournament_id: 't-koth', round_number: 1, status: 'completed', meta: { label: 'Round 1' }, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_tables: [
+        { id: 'tb1', tournament_id: 't-koth', round_id: 'r1', tournament_game_id: 'tg1', table_number: 1, copy_number: 1, scored_at: '2026-12-10T15:00:00Z', scored_by: 'admin@bgc.in', notes: null, meta: { is_hill: true }, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+      ],
+      tournament_table_players: [
+        { id: 'ttp1', tournament_id: 't-koth', round_id: 'r1', table_id: 'tb1', player_id: 'p1', raw_vp: 80, manual_rank: null, is_winner: null, team_label: null, effective_vp: 80, table_rank: 1, bonus_awarded: false, round_score: 80, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        { id: 'ttp2', tournament_id: 't-koth', round_id: 'r1', table_id: 'tb1', player_id: 'p2', raw_vp: 50, manual_rank: null, is_winner: null, team_label: null, effective_vp: 50, table_rank: 2, bonus_awarded: false, round_score: 20, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(kothMock.client);
+
+    const kothCsv = await (await handleExportTournament('t-koth', mockEnv())).text();
+    const kothLines = kothCsv.trim().split('\n');
+    expect(kothLines[0]).toBe('Rank,Player,Status,Current Table,Round 1,Table Wins,Total Score');
+    expect(kothLines[1]).toBe('1,Alice,Active,Table 1,80,1,80');
+
+    const sgoMock = createFakeSupabase({
+      events: [{ id: 'e1', name: 'Open', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Cafe', venue_area: 'Area', is_published: true }],
+      games: [{ id: 'g1', title: 'Catan', player_count: '2-4', max_players: 4, complexity: 'medium' }],
+      tournaments: [
+        { id: 't-sgo', event_id: 'e1', name: 'Catan Open', format: 'single_game_open', status: 'completed', config: { rounds: 1, include_final_table: true }, is_public: true, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_games: [
+        { id: 'tg1', tournament_id: 't-sgo', game_id: 'g1', copies: 1, min_players: 2, max_players: 4, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+      ],
+      tournament_players: [
+        { id: 'p1', tournament_id: 't-sgo', display_name: 'Alice', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'p2', tournament_id: 't-sgo', display_name: 'Bob', is_active: true, source: 'walk_in', seat_index: 1, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+      ],
+      tournament_rounds: [
+        { id: 'r1', tournament_id: 't-sgo', round_number: 1, status: 'completed', meta: { label: 'Heat 1' }, created_at: '2026-12-01T00:00:00Z' },
+        { id: 'r2', tournament_id: 't-sgo', round_number: 2, status: 'completed', meta: { label: 'Final Table', is_final: true }, created_at: '2026-12-01T00:05:00Z' },
+      ],
+      tournament_tables: [
+        { id: 'tb1', tournament_id: 't-sgo', round_id: 'r1', tournament_game_id: 'tg1', table_number: 1, copy_number: 1, scored_at: '2026-12-10T15:00:00Z', scored_by: 'admin@bgc.in', notes: null, meta: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        { id: 'tb2', tournament_id: 't-sgo', round_id: 'r2', tournament_game_id: 'tg1', table_number: 1, copy_number: 1, scored_at: '2026-12-10T16:00:00Z', scored_by: 'admin@bgc.in', notes: null, meta: null, created_at: '2026-12-01T00:05:00Z', updated_at: '2026-12-10T16:00:00Z' },
+      ],
+      tournament_table_players: [
+        { id: 'ttp1', tournament_id: 't-sgo', round_id: 'r1', table_id: 'tb1', player_id: 'p1', raw_vp: 10, manual_rank: null, is_winner: null, team_label: null, effective_vp: 10, table_rank: 1, bonus_awarded: false, round_score: 80, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        { id: 'ttp2', tournament_id: 't-sgo', round_id: 'r1', table_id: 'tb1', player_id: 'p2', raw_vp: 8, manual_rank: null, is_winner: null, team_label: null, effective_vp: 8, table_rank: 2, bonus_awarded: false, round_score: 20, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T15:00:00Z' },
+        { id: 'ttp3', tournament_id: 't-sgo', round_id: 'r2', table_id: 'tb2', player_id: 'p1', raw_vp: 9, manual_rank: null, is_winner: null, team_label: null, effective_vp: 9, table_rank: 2, bonus_awarded: false, round_score: 20, created_at: '2026-12-01T00:05:00Z', updated_at: '2026-12-10T16:00:00Z' },
+        { id: 'ttp4', tournament_id: 't-sgo', round_id: 'r2', table_id: 'tb2', player_id: 'p2', raw_vp: 10, manual_rank: null, is_winner: null, team_label: null, effective_vp: 10, table_rank: 1, bonus_awarded: false, round_score: 80, created_at: '2026-12-01T00:05:00Z', updated_at: '2026-12-10T16:00:00Z' },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(sgoMock.client);
+
+    const sgoCsv = await (await handleExportTournament('t-sgo', mockEnv())).text();
+    const sgoLines = sgoCsv.trim().split('\n');
+    expect(sgoLines[0]).toBe('Rank,Player,Status,Heat 1,Final Table,Table Wins,Highest Round,Bonuses,Total Score');
+    // Bob won Final Table, so Bob ranks #1 ahead of Alice!
+    expect(sgoLines[1]).toBe('1,Bob,Active,20,80,1,80,0,100');
+    expect(sgoLines[2]).toBe('2,Alice,Active,80,20,1,80,0,100');
   });
 });

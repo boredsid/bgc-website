@@ -44,6 +44,7 @@ import {
   parseGamePlayerBounds,
   SCORING_TYPE_META,
   SCORING_TYPE_ORDER,
+  TOURNAMENT_FORMAT_META,
 } from '@/lib/tournaments';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
@@ -51,8 +52,11 @@ import type {
   FeasibilityIssue,
   FeasibilityResult,
   Game,
+  KingOfTheHillConfig,
+  KnockoutConfig,
   ScoringType,
   TournamentDetailPayload,
+  TournamentFormat,
   TournamentGameRecord,
   TournamentPlayerRecord,
 } from '@/lib/types';
@@ -83,6 +87,7 @@ function isGuestPlaceholder(player: TournamentPlayerRecord): boolean {
 
 interface GameCardProps {
   game: TournamentGameRecord;
+  format: TournamentFormat;
   index: number;
   totalGames: number;
   issues: FeasibilityIssue[];
@@ -100,8 +105,27 @@ interface GameCardProps {
   onDelete: (tg: TournamentGameRecord) => Promise<void>;
 }
 
+function formatGamesSubtitle(format: TournamentFormat): string {
+  switch (format) {
+    case 'single_game_open':
+      return '1 game required — everyone plays this game across all heats.';
+    case 'round_robin':
+      return '1v1 matches — games must allow 2 players. Multiple games rotate across rounds.';
+    case 'king_of_the_hill':
+      return 'Add 1 game to play every round, or multiple games to rotate each round.';
+    case 'open_play':
+      return 'Game pool — players can log any of these games from Games Log.';
+    case 'knockout':
+      return '1 game required — all bracket matches are played on this game.';
+    case 'tabletop_tour':
+    default:
+      return 'Add one game per round — every player plays each selected game once.';
+  }
+}
+
 function TournamentGameCard({
   game,
+  format,
   index,
   totalGames,
   issues,
@@ -121,10 +145,22 @@ function TournamentGameCard({
   }, [game.copies, game.min_players, game.max_players]);
 
   const effectiveCopies = Math.max(1, Math.round(copies ?? game.copies));
-  const effectiveMax = Math.max(2, Math.round(maxPlayers ?? game.max_players));
+  const effectiveMin = Math.max(2, Math.round(minPlayers ?? game.min_players));
+  const effectiveMax = Math.max(effectiveMin, Math.round(maxPlayers ?? game.max_players));
   const roundsCount = Math.max(1, totalGames);
   const perRoundCap = effectiveCopies * effectiveMax;
   const acrossRoundsCap = perRoundCap * roundsCount;
+
+  const capacitySummary =
+    format === 'open_play'
+      ? `${effectiveMin}–${effectiveMax} players/game · ${effectiveCopies} ${effectiveCopies === 1 ? 'copy' : 'copies'}`
+      : format === 'round_robin'
+        ? `1v1 matches · up to ${effectiveCopies} simultaneous ${effectiveCopies === 1 ? 'table' : 'tables'}`
+        : format === 'knockout'
+          ? `${effectiveMin}–${effectiveMax} players/table · ${effectiveCopies} ${effectiveCopies === 1 ? 'copy' : 'copies'} (extra matches run in waves)`
+          : format === 'single_game_open' || format === 'king_of_the_hill'
+            ? `Up to ${perRoundCap}/round across ${effectiveCopies} ${effectiveCopies === 1 ? 'copy' : 'copies'}`
+            : `Up to ${perRoundCap}/round · ${acrossRoundsCap} across ${roundsCount} ${roundsCount === 1 ? 'round' : 'rounds'}`;
 
   async function commitBounds() {
     const nextCopies = Math.max(1, Math.round(copies ?? game.copies));
@@ -173,35 +209,38 @@ function TournamentGameCard({
             )}
           </div>
           <p className="text-xs text-muted-foreground mt-1">
-            Up to {perRoundCap}/round · {acrossRoundsCap} across {roundsCount}{' '}
-            {roundsCount === 1 ? 'round' : 'rounds'}
+            {capacitySummary}
             {game.game.player_count ? ` (box: ${game.game.player_count})` : ''}
           </p>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            disabled={busy || index === 0}
-            onClick={() => onMove(index, -1)}
-            aria-label={`Move ${game.game.title} up`}
-          >
-            <ArrowUp className="h-4 w-4" />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            disabled={busy || index === totalGames - 1}
-            onClick={() => onMove(index, 1)}
-            aria-label={`Move ${game.game.title} down`}
-          >
-            <ArrowDown className="h-4 w-4" />
-          </Button>
+          {totalGames > 1 && (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8"
+                disabled={busy || index === 0}
+                onClick={() => onMove(index, -1)}
+                aria-label={`Move ${game.game.title} up`}
+              >
+                <ArrowUp className="h-4 w-4" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8"
+                disabled={busy || index === totalGames - 1}
+                onClick={() => onMove(index, 1)}
+                aria-label={`Move ${game.game.title} down`}
+              >
+                <ArrowDown className="h-4 w-4" />
+              </Button>
+            </>
+          )}
           <Button
             type="button"
             variant="ghost"
@@ -315,7 +354,14 @@ export function TournamentSetupTab({
   onGoToRounds,
 }: Props) {
   const tournamentId = detail.tournament.id;
+  const format = detail.tournament.format;
+  const formatMeta = TOURNAMENT_FORMAT_META[format];
+  const isManualSeeding =
+    formatMeta.supportsSeeding &&
+    (detail.tournament.config as Partial<KingOfTheHillConfig & KnockoutConfig>).seeding ===
+      'manual';
   const [busy, setBusy] = useState(false);
+  const [savingSeeds, setSavingSeeds] = useState(false);
 
   // Add Game dialog
   const [gamePickerOpen, setGamePickerOpen] = useState(false);
@@ -367,10 +413,20 @@ export function TournamentSetupTab({
     [detail.games],
   );
 
-  const activePlayers = useMemo(
-    () => detail.players.filter((p) => p.is_active),
-    [detail.players],
-  );
+  const activePlayers = useMemo(() => {
+    const active = detail.players.filter((p) => p.is_active);
+    if (!isManualSeeding) return active;
+    return [...active].sort((a, b) => {
+      const sa = a.seed ?? Number.POSITIVE_INFINITY;
+      const sb = b.seed ?? Number.POSITIVE_INFINITY;
+      if (sa !== sb) return sa - sb;
+      const nameCmp = a.display_name.localeCompare(b.display_name, undefined, {
+        sensitivity: 'base',
+      });
+      if (nameCmp !== 0) return nameCmp;
+      return a.id.localeCompare(b.id);
+    });
+  }, [detail.players, isManualSeeding]);
   const inactivePlayers = useMemo(
     () => detail.players.filter((p) => !p.is_active),
     [detail.players],
@@ -702,6 +758,47 @@ export function TournamentSetupTab({
     }
   }
 
+  async function handleSaveSeedOrder(orderedIds: string[], toastMsg?: string) {
+    setSavingSeeds(true);
+    try {
+      const updated = await fetchAdmin<TournamentDetailPayload>(
+        `/api/admin/tournaments/${tournamentId}/players/seeds`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ player_ids: orderedIds }),
+        },
+      );
+      onDetailChange(updated);
+      if (toastMsg) toast.success(toastMsg);
+    } catch (err) {
+      showApiError(err);
+    } finally {
+      setSavingSeeds(false);
+    }
+  }
+
+  async function handleMoveSeed(index: number, delta: -1 | 1) {
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= activePlayers.length) return;
+    const nextOrder = activePlayers.map((p) => p.id);
+    const tmp = nextOrder[index];
+    nextOrder[index] = nextOrder[targetIdx];
+    nextOrder[targetIdx] = tmp;
+    await handleSaveSeedOrder(nextOrder);
+  }
+
+  async function handleShuffleSeeds() {
+    if (activePlayers.length < 2) return;
+    const ids = activePlayers.map((p) => p.id);
+    for (let i = ids.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = ids[i];
+      ids[i] = ids[j];
+      ids[j] = tmp;
+    }
+    await handleSaveSeedOrder(ids, 'Seeds shuffled');
+  }
+
   // ---- Generate / Re-shuffle Schedule ----
   async function runGenerate(force: boolean) {
     setGenerating(true);
@@ -718,8 +815,14 @@ export function TournamentSetupTab({
       onDetailChange(updated);
       toast.success(
         detail.rounds.length === 0
-          ? `Generated ${updated.rounds.length} rounds!`
-          : 'Schedule re-shuffled!',
+          ? formatMeta.schedulingMode === 'round_by_round'
+            ? format === 'knockout'
+              ? 'Generated Round 1 bracket!'
+              : 'Generated Round 1 tables!'
+            : `Generated ${updated.rounds.length} rounds!`
+          : formatMeta.schedulingMode === 'round_by_round'
+            ? 'Round 1 re-generated!'
+            : 'Schedule re-shuffled!',
       );
     } catch (err) {
       if (err instanceof ApiError) {
@@ -783,13 +886,32 @@ export function TournamentSetupTab({
           <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 flex items-start gap-2.5 text-emerald-950">
             <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0 mt-0.5" />
             <div className="text-sm">
-              <div className="font-medium">Ready to generate schedule</div>
+              <div className="font-medium">
+                {formatMeta.schedulingMode === 'ad_hoc'
+                  ? 'Ready to log games'
+                  : formatMeta.schedulingMode === 'round_by_round'
+                    ? format === 'knockout'
+                      ? 'Ready to generate bracket'
+                      : 'Ready to generate Round 1'
+                    : 'Ready to generate schedule'}
+              </div>
               {detail.feasibility.summary && (
                 <div className="text-xs text-emerald-900 mt-0.5">
-                  {detail.feasibility.summary.rounds}{' '}
-                  {detail.feasibility.summary.rounds === 1 ? 'round' : 'rounds'} ·{' '}
-                  {detail.feasibility.summary.active_players} active players ·{' '}
-                  {detail.feasibility.summary.total_copies_available} total game copies available
+                  {formatMeta.schedulingMode === 'ad_hoc' ? (
+                    <>
+                      {detail.games.length} {detail.games.length === 1 ? 'game' : 'games'} in pool ·{' '}
+                      {detail.feasibility.summary.active_players} active players
+                      {detail.feasibility.summary.note ? ` · ${detail.feasibility.summary.note}` : ''}
+                    </>
+                  ) : (
+                    <>
+                      {detail.feasibility.summary.rounds}{' '}
+                      {detail.feasibility.summary.rounds === 1 ? 'round' : 'rounds'} ·{' '}
+                      {detail.feasibility.summary.active_players} active players ·{' '}
+                      {detail.feasibility.summary.total_copies_available} total game copies available
+                      {detail.feasibility.summary.note ? ` · ${detail.feasibility.summary.note}` : ''}
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -798,7 +920,9 @@ export function TournamentSetupTab({
           <div className="rounded-md border border-amber-300 bg-amber-50 p-3 space-y-2 text-amber-950">
             <div className="flex items-center gap-2 text-sm font-medium">
               <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0" />
-              Schedule needs a few tweaks before generating
+              {formatMeta.schedulingMode === 'ad_hoc'
+                ? 'Setup needs a couple of items before logging games'
+                : 'Schedule needs a few tweaks before generating'}
             </div>
             <ul className="space-y-1.5 text-xs pl-6 list-disc">
               {displayedIssues.map((issue, idx) => (
@@ -815,7 +939,7 @@ export function TournamentSetupTab({
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2 flex-wrap">
-            {metrics && detail.rounds.length > 0 && (
+            {formatMeta.schedulingMode !== 'ad_hoc' && metrics && detail.rounds.length > 0 && (
               <>
                 <Badge variant="outline" className="text-xs font-normal">
                   Tables used: {metrics.total_tables_used}/{metrics.total_copies_available}
@@ -831,37 +955,67 @@ export function TournamentSetupTab({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {detail.rounds.length > 0 && (
-              <Button variant="outline" size="sm" onClick={onGoToRounds}>
-                Go to Round 1 <ArrowRight className="h-3.5 w-3.5 ml-1" />
+            {formatMeta.schedulingMode === 'ad_hoc' ? (
+              <Button onClick={onGoToRounds} disabled={!detail.feasibility.ok}>
+                Go to Games Log <ArrowRight className="h-4 w-4 ml-1.5" />
               </Button>
+            ) : (
+              <>
+                {detail.rounds.length > 0 && (
+                  <Button variant="outline" size="sm" onClick={onGoToRounds}>
+                    {format === 'knockout' ? 'Go to Bracket' : 'Go to Round 1'}{' '}
+                    <ArrowRight className="h-3.5 w-3.5 ml-1" />
+                  </Button>
+                )}
+                <Button
+                  onClick={handleGenerateClick}
+                  disabled={generating || !detail.feasibility.ok}
+                >
+                  <Shuffle className="h-4 w-4 mr-1.5" />
+                  {generating
+                    ? 'Generating…'
+                    : formatMeta.schedulingMode === 'round_by_round'
+                      ? detail.rounds.length > 0
+                        ? 'Reset & Re-generate Round 1'
+                        : format === 'knockout'
+                          ? 'Generate Bracket (Round 1)'
+                          : 'Generate Round 1'
+                      : detail.rounds.length > 0
+                        ? 'Re-shuffle Schedule'
+                        : 'Generate Rounds & Tables'}
+                </Button>
+              </>
             )}
-            <Button
-              onClick={handleGenerateClick}
-              disabled={generating || !detail.feasibility.ok}
-            >
-              <Shuffle className="h-4 w-4 mr-1.5" />
-              {generating
-                ? 'Generating…'
-                : detail.rounds.length > 0
-                  ? 'Re-shuffle Schedule'
-                  : 'Generate Rounds & Tables'}
-            </Button>
           </div>
         </div>
       </div>
 
       {/* Games Section */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2">
-            <h2 className="text-lg font-semibold">Games</h2>
-            <Badge variant="secondary">{sortedGames.length}</Badge>
+        <div className="flex items-start sm:items-center justify-between gap-2 flex-wrap">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-lg font-semibold">Games</h2>
+              <Badge variant="secondary">{sortedGames.length}</Badge>
+              {formatMeta.singleGameOnly && (
+                <Badge variant="outline" className="text-[11px] font-normal">
+                  1 game required
+                </Badge>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              {formatGamesSubtitle(format)}
+            </p>
           </div>
           <Button
             size="sm"
             onClick={() => setGamePickerOpen(true)}
-            disabled={busy}
+            disabled={busy || (formatMeta.singleGameOnly && sortedGames.length >= 1)}
+            title={
+              formatMeta.singleGameOnly && sortedGames.length >= 1
+                ? 'This format uses 1 game. Remove the current game to select another.'
+                : undefined
+            }
           >
             <Plus className="h-4 w-4 mr-1" /> Add game from library
           </Button>
@@ -870,7 +1024,13 @@ export function TournamentSetupTab({
         {sortedGames.length === 0 ? (
           <div className="rounded-lg border border-dashed bg-card/50 p-6 text-center space-y-2">
             <p className="text-sm text-muted-foreground">
-              No games selected yet. Add one game per round — every player plays each game once.
+              {formatMeta.singleGameOnly
+                ? 'No game selected yet. Pick the 1 game for this tournament.'
+                : format === 'open_play'
+                  ? 'No games in the pool yet. Add the games players can play and log.'
+                  : format === 'round_robin'
+                    ? 'No games selected yet. Add a 2-player-capable game to schedule 1v1 matches.'
+                    : 'No games selected yet. Add one game per round — every player plays each game once.'}
             </p>
             <Button
               variant="outline"
@@ -886,6 +1046,7 @@ export function TournamentSetupTab({
               <TournamentGameCard
                 key={g.id}
                 game={g}
+                format={format}
                 index={idx}
                 totalGames={sortedGames.length}
                 issues={displayedIssues.filter((i) => i.tournament_game_id === g.id)}
@@ -913,6 +1074,17 @@ export function TournamentSetupTab({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {isManualSeeding && activePlayers.length >= 2 && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleShuffleSeeds}
+                disabled={busy || savingSeeds}
+              >
+                <Shuffle className="h-3.5 w-3.5 mr-1.5" />
+                {savingSeeds ? 'Saving…' : 'Shuffle seeds'}
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
@@ -927,6 +1099,13 @@ export function TournamentSetupTab({
           </div>
         </div>
 
+        {isManualSeeding && activePlayers.length > 0 && (
+          <div className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+            Manual seeding is enabled — <strong className="text-foreground">#1</strong> is the top
+            seed. Use the arrows to set seed order before generating Round 1.
+          </div>
+        )}
+
         {activePlayers.length === 0 ? (
           <div className="rounded-lg border border-dashed bg-card/50 p-6 text-center space-y-2">
             <p className="text-sm text-muted-foreground">
@@ -935,7 +1114,7 @@ export function TournamentSetupTab({
           </div>
         ) : (
           <div className="rounded-lg border bg-card divide-y">
-            {activePlayers.map((p) => {
+            {activePlayers.map((p, idx) => {
               const guest = isGuestPlaceholder(p);
               const regCancelled = p.registration_status === 'cancelled';
               return (
@@ -943,40 +1122,72 @@ export function TournamentSetupTab({
                   key={p.id}
                   className="px-3.5 py-2.5 flex items-center justify-between gap-2"
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-medium text-sm truncate">
-                        {p.display_name}
-                      </span>
-                      {guest && (
-                        <Badge
-                          variant="outline"
-                          className="text-[10px] border-primary/40 text-primary bg-primary/5"
+                  <div className="min-w-0 flex-1 flex items-center gap-2.5">
+                    {isManualSeeding && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span
+                          className="inline-flex items-center justify-center h-6 min-w-7 px-1.5 rounded bg-primary/10 text-primary text-xs font-semibold"
+                          title={`Seed #${idx + 1}`}
                         >
-                          Guest seat · rename
-                        </Badge>
-                      )}
-                      {p.is_community_host && (
-                        <Badge
-                          variant="outline"
-                          className="text-[10px] border-accent/40 text-accent bg-accent/10"
-                        >
-                          Host
-                        </Badge>
-                      )}
-                      {regCancelled && (
-                        <span className="inline-flex items-center rounded-full bg-status-pending text-status-pending-foreground px-2 py-0.5 text-[10px] font-medium">
-                          Reg cancelled
+                          #{idx + 1}
                         </span>
-                      )}
-                      {p.source === 'walk_in' && (
-                        <Badge variant="outline" className="text-[10px] font-normal">
-                          Walk-in
-                        </Badge>
-                      )}
-                    </div>
-                    <div className="text-xs text-muted-foreground">
-                      {p.phone ? p.phone : 'No phone linked'}
+                        <div className="flex flex-col">
+                          <button
+                            type="button"
+                            disabled={busy || savingSeeds || idx === 0}
+                            onClick={() => handleMoveSeed(idx, -1)}
+                            aria-label={`Move ${p.display_name} seed up`}
+                            className="p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-30"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy || savingSeeds || idx === activePlayers.length - 1}
+                            onClick={() => handleMoveSeed(idx, 1)}
+                            aria-label={`Move ${p.display_name} seed down`}
+                            className="p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-30"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-medium text-sm truncate">
+                          {p.display_name}
+                        </span>
+                        {guest && (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] border-primary/40 text-primary bg-primary/5"
+                          >
+                            Guest seat · rename
+                          </Badge>
+                        )}
+                        {p.is_community_host && (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] border-accent/40 text-accent bg-accent/10"
+                          >
+                            Host
+                          </Badge>
+                        )}
+                        {regCancelled && (
+                          <span className="inline-flex items-center rounded-full bg-status-pending text-status-pending-foreground px-2 py-0.5 text-[10px] font-medium">
+                            Reg cancelled
+                          </span>
+                        )}
+                        {p.source === 'walk_in' && (
+                          <Badge variant="outline" className="text-[10px] font-normal">
+                            Walk-in
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {p.phone ? p.phone : 'No phone linked'}
+                      </div>
                     </div>
                   </div>
 

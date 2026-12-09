@@ -5,11 +5,13 @@ vi.mock('./supabase', () => ({ getSupabase: vi.fn() }));
 import { getSupabase } from './supabase';
 import worker from './index';
 import {
+  extractPublicFormatMeta,
   handleGetLeaderboard,
   handleGetTournamentLeaderboard,
   type PublicTournamentLeaderboard,
   type PublicTournamentSummary,
 } from './leaderboard';
+import type { TournamentFormat } from './tournaments/types';
 
 function mockEnv() {
   return {
@@ -179,6 +181,7 @@ function assertNoPii(payload: unknown, secretValues: string[] = []) {
     '"updated_by"',
     '"scored_by"',
     '"notes"',
+    '"config"',
   ];
   for (const key of forbiddenKeys) {
     expect(serialized).not.toContain(key);
@@ -1272,5 +1275,1108 @@ describe('Public Tournament Leaderboard API', () => {
       mockCtx,
     );
     expect(postRes.status).toBe(404);
+  });
+
+  it('extracts safe public format_meta and guarantees zero PII across all 6 tournament formats', async () => {
+    const formats: Array<{
+      id: string;
+      format: TournamentFormat;
+      config: Record<string, unknown>;
+      expectedMeta: Record<string, unknown>;
+    }> = [
+      {
+        id: '10000000-0000-4000-8000-000000000001',
+        format: 'tabletop_tour',
+        config: { min_score: 20, max_score: 80, internal_note: 'SECRET_CFG_TT' },
+        expectedMeta: { scheduling_mode: 'upfront' },
+      },
+      {
+        id: '10000000-0000-4000-8000-000000000002',
+        format: 'single_game_open',
+        config: { rounds: 4, include_final_table: true, final_table_size: 4, internal_note: 'SECRET_CFG_SGO' },
+        expectedMeta: { scheduling_mode: 'upfront', rounds_configured: 4, include_final_table: true },
+      },
+      {
+        id: '10000000-0000-4000-8000-000000000003',
+        format: 'round_robin',
+        config: { scoring_mode: 'match_points', double_round_robin: true, internal_note: 'SECRET_CFG_RR' },
+        expectedMeta: { scheduling_mode: 'upfront', scoring_mode: 'match_points', double_round_robin: true },
+      },
+      {
+        id: '10000000-0000-4000-8000-000000000004',
+        format: 'king_of_the_hill',
+        config: {
+          rounds: 5,
+          ranking_mode: 'final_table_position',
+          promote_count: 1,
+          relegate_count: 2,
+          seeding: 'manual',
+          internal_note: 'SECRET_CFG_KOTH',
+        },
+        expectedMeta: {
+          scheduling_mode: 'round_by_round',
+          rounds_configured: 5,
+          ranking_mode: 'final_table_position',
+          promote_count: 1,
+          relegate_count: 2,
+        },
+      },
+      {
+        id: '10000000-0000-4000-8000-000000000005',
+        format: 'open_play',
+        config: {
+          scoring_mode: 'win_points',
+          best_k_games: 3,
+          min_games_to_qualify: 2,
+          allow_repeat_games: false,
+          internal_note: 'SECRET_CFG_OP',
+        },
+        expectedMeta: {
+          scheduling_mode: 'ad_hoc',
+          scoring_mode: 'win_points',
+          best_k_games: 3,
+          min_games_to_qualify: 2,
+          allow_repeat_games: false,
+        },
+      },
+      {
+        id: '10000000-0000-4000-8000-000000000006',
+        format: 'knockout',
+        config: {
+          bracket_type: 'double_elimination',
+          pod_size: 4, // normalized to 2 for double_elimination
+          advance_per_table: 2, // normalized to 1 for double_elimination
+          third_place_match: false,
+          bracket_reset: true,
+          seeding: 'manual',
+          internal_note: 'SECRET_CFG_KO',
+        },
+        expectedMeta: {
+          scheduling_mode: 'round_by_round',
+          bracket_type: 'double_elimination',
+          pod_size: 2,
+          advance_per_table: 1,
+          third_place_match: false,
+          bracket_reset: true,
+        },
+      },
+    ];
+
+    for (const entry of formats) {
+      expect(extractPublicFormatMeta(entry.format, entry.config)).toEqual(entry.expectedMeta);
+
+      const supabase = createFakeSupabase({
+        events: [
+          {
+            id: 'ev-1',
+            name: `Event for ${entry.format}`,
+            date: '2026-08-01T10:00:00Z',
+            end_date: null,
+            is_all_day: false,
+            venue_name: 'BGC HQ',
+          },
+        ],
+        games: [{ id: 'g-1', title: 'Azul' }],
+        tournaments: [
+          {
+            id: entry.id,
+            event_id: 'ev-1',
+            name: `Tour ${entry.format}`,
+            format: entry.format,
+            status: 'in_progress',
+            config: entry.config,
+            is_public: true,
+            notes: `SECRET_TOUR_NOTE_${entry.format}`,
+            created_by: 'creator@bgc.in',
+            updated_by: 'updater@bgc.in',
+            created_at: '2026-08-01T09:00:00Z',
+            updated_at: '2026-08-01T10:00:00Z',
+          },
+        ],
+        tournament_games: [
+          {
+            id: 'tg-1',
+            tournament_id: entry.id,
+            game_id: 'g-1',
+            copies: 2,
+            min_players: 2,
+            max_players: 4,
+            scoring_type: 'individual_vp',
+            display_order: 0,
+          },
+        ],
+        tournament_players: [
+          {
+            id: 'p-1',
+            tournament_id: entry.id,
+            display_name: 'Asha',
+            is_active: true,
+            seed: 1,
+            phone: '9888888881',
+            email: 'asha@secret.in',
+            user_id: 'uid-asha-secret',
+            registration_id: 'reg-asha-secret',
+          },
+          {
+            id: 'p-2',
+            tournament_id: entry.id,
+            display_name: 'Bala',
+            is_active: true,
+            seed: 2,
+            phone: '9888888882',
+            email: 'bala@secret.in',
+            user_id: 'uid-bala-secret',
+            registration_id: 'reg-bala-secret',
+          },
+        ],
+        tournament_rounds: [
+          {
+            id: 'r-1',
+            tournament_id: entry.id,
+            round_number: 1,
+            status: 'in_progress',
+            meta: {
+              label: 'Round 1',
+              notes: 'SECRET_ROUND_META_NOTE',
+              email: 'leak-round@bgc.in',
+            },
+          },
+        ],
+        tournament_tables: [
+          {
+            id: 'tb-1',
+            tournament_id: entry.id,
+            round_id: 'r-1',
+            tournament_game_id: 'tg-1',
+            table_number: 1,
+            copy_number: 1,
+            scored_at: null,
+            scored_by: 'scorer@bgc.in',
+            notes: 'SECRET_TABLE_NOTE',
+            meta: {
+              notes: 'SECRET_TABLE_META_NOTE',
+              scored_by: 'leak-table@bgc.in',
+            },
+          },
+        ],
+        tournament_table_players: [
+          {
+            tournament_id: entry.id,
+            round_id: 'r-1',
+            table_id: 'tb-1',
+            player_id: 'p-1',
+            raw_vp: null,
+            manual_rank: null,
+            is_winner: null,
+            team_label: null,
+            effective_vp: null,
+            table_rank: null,
+            bonus_awarded: false,
+            round_score: null,
+          },
+          {
+            tournament_id: entry.id,
+            round_id: 'r-1',
+            table_id: 'tb-1',
+            player_id: 'p-2',
+            raw_vp: null,
+            manual_rank: null,
+            is_winner: null,
+            team_label: null,
+            effective_vp: null,
+            table_rank: null,
+            bonus_awarded: false,
+            round_score: null,
+          },
+        ],
+      });
+      vi.mocked(getSupabase).mockReturnValue(supabase as any);
+
+      const res = await handleGetTournamentLeaderboard(entry.id, mockEnv());
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      const body = (await res.json()) as { tournament: PublicTournamentLeaderboard };
+
+      expect(body.tournament.format).toBe(entry.format);
+      expect(body.tournament.format_meta).toEqual(entry.expectedMeta);
+      expect(body.tournament.rounds[0].meta).toEqual({ label: 'Round 1' });
+      expect(body.tournament.rounds[0].tables[0].meta).toBeNull();
+
+      assertNoPii(body, [
+        `SECRET_TOUR_NOTE_${entry.format}`,
+        String(entry.config.internal_note),
+        'SECRET_ROUND_META_NOTE',
+        'SECRET_TABLE_NOTE',
+        'SECRET_TABLE_META_NOTE',
+        'creator@bgc.in',
+        'updater@bgc.in',
+        'scorer@bgc.in',
+        'leak-round@bgc.in',
+        'leak-table@bgc.in',
+        '9888888881',
+        '9888888882',
+        'asha@secret.in',
+        'bala@secret.in',
+        'uid-asha-secret',
+        'uid-bala-secret',
+        'reg-asha-secret',
+        'reg-bala-secret',
+      ]);
+    }
+  });
+
+  it('computes round_robin Match Points standings with W-D-L, Sonneborn–Berger, and resolved byes', async () => {
+    const T_RR = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const supabase = createFakeSupabase({
+      events: [
+        {
+          id: 'ev-rr',
+          name: 'Patchwork 1v1 League',
+          date: '2026-08-10T10:00:00+05:30',
+          end_date: null,
+          is_all_day: false,
+          venue_name: 'Indiranagar Club',
+        },
+      ],
+      games: [{ id: 'g-pw', title: 'Patchwork' }],
+      tournaments: [
+        {
+          id: T_RR,
+          event_id: 'ev-rr',
+          name: 'Patchwork Round Robin',
+          format: 'round_robin',
+          status: 'completed',
+          config: {
+            double_round_robin: false,
+            scoring_mode: 'match_points',
+            win_points: 3,
+            draw_points: 1,
+            loss_points: 0,
+            bye_points: 0,
+          },
+          is_public: true,
+          notes: 'SECRET_RR_NOTE',
+          created_by: 'admin@bgc.in',
+          created_at: '2026-08-01T10:00:00Z',
+          updated_at: '2026-08-10T16:00:00Z',
+        },
+      ],
+      tournament_games: [
+        {
+          id: 'tg-pw',
+          tournament_id: T_RR,
+          game_id: 'g-pw',
+          copies: 2,
+          min_players: 2,
+          max_players: 2,
+          scoring_type: 'individual_vp',
+          display_order: 0,
+        },
+      ],
+      tournament_players: [
+        { id: 'p-asha', tournament_id: T_RR, display_name: 'Asha', is_active: true, phone: '9111111111' },
+        { id: 'p-bala', tournament_id: T_RR, display_name: 'Bala', is_active: true, phone: '9111111112' },
+        { id: 'p-chitra', tournament_id: T_RR, display_name: 'Chitra', is_active: true, phone: '9111111113' },
+      ],
+      tournament_rounds: [
+        {
+          id: 'r-1',
+          tournament_id: T_RR,
+          round_number: 1,
+          status: 'completed',
+          meta: {
+            label: 'Round 1',
+            logical_round: 1,
+            byes: [{ player_id: 'p-chitra', reason: 'Odd player count' }],
+          },
+        },
+        {
+          id: 'r-2',
+          tournament_id: T_RR,
+          round_number: 2,
+          status: 'completed',
+          meta: {
+            label: 'Round 2',
+            logical_round: 2,
+            byes: [{ player_id: 'p-bala', reason: 'Odd player count' }],
+          },
+        },
+        {
+          id: 'r-3',
+          tournament_id: T_RR,
+          round_number: 3,
+          status: 'completed',
+          meta: {
+            label: 'Round 3',
+            logical_round: 3,
+            byes: [{ player_id: 'p-asha', reason: 'Odd player count' }],
+          },
+        },
+      ],
+      tournament_tables: [
+        {
+          id: 'tb-1',
+          tournament_id: T_RR,
+          round_id: 'r-1',
+          tournament_game_id: 'tg-pw',
+          table_number: 1,
+          copy_number: 1,
+          scored_at: '2026-08-10T11:00:00Z',
+          scored_by: 'admin@bgc.in',
+          meta: null,
+        },
+        {
+          id: 'tb-2',
+          tournament_id: T_RR,
+          round_id: 'r-2',
+          tournament_game_id: 'tg-pw',
+          table_number: 1,
+          copy_number: 1,
+          scored_at: '2026-08-10T12:00:00Z',
+          scored_by: 'admin@bgc.in',
+          meta: null,
+        },
+        {
+          id: 'tb-3',
+          tournament_id: T_RR,
+          round_id: 'r-3',
+          tournament_game_id: 'tg-pw',
+          table_number: 1,
+          copy_number: 1,
+          scored_at: '2026-08-10T13:00:00Z',
+          scored_by: 'admin@bgc.in',
+          meta: null,
+        },
+      ],
+      tournament_table_players: [
+        // R1: Asha beats Bala (3-0)
+        { tournament_id: T_RR, round_id: 'r-1', table_id: 'tb-1', player_id: 'p-asha', raw_vp: 25, table_rank: 1, round_score: 3, bonus_awarded: false },
+        { tournament_id: T_RR, round_id: 'r-1', table_id: 'tb-1', player_id: 'p-bala', raw_vp: 12, table_rank: 2, round_score: 0, bonus_awarded: false },
+        // R2: Chitra beats Asha (3-0)
+        { tournament_id: T_RR, round_id: 'r-2', table_id: 'tb-2', player_id: 'p-chitra', raw_vp: 30, table_rank: 1, round_score: 3, bonus_awarded: false },
+        { tournament_id: T_RR, round_id: 'r-2', table_id: 'tb-2', player_id: 'p-asha', raw_vp: 18, table_rank: 2, round_score: 0, bonus_awarded: false },
+        // R3: Chitra draws Bala (1-1)
+        { tournament_id: T_RR, round_id: 'r-3', table_id: 'tb-3', player_id: 'p-chitra', raw_vp: 20, table_rank: 1.5, round_score: 1, bonus_awarded: false },
+        { tournament_id: T_RR, round_id: 'r-3', table_id: 'tb-3', player_id: 'p-bala', raw_vp: 20, table_rank: 1.5, round_score: 1, bonus_awarded: false },
+      ],
+    });
+    vi.mocked(getSupabase).mockReturnValue(supabase as any);
+
+    const res = await handleGetTournamentLeaderboard(T_RR, mockEnv());
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { tournament: PublicTournamentLeaderboard };
+    const t = body.tournament;
+
+    expect(t.format).toBe('round_robin');
+    expect(t.format_meta).toEqual({
+      scheduling_mode: 'upfront',
+      scoring_mode: 'match_points',
+      double_round_robin: false,
+    });
+
+    // Standings:
+    // 1. Chitra: 4 pts (1W-1D-0L), SB = Asha(3) + 0.5*Bala(1) = 3.5
+    // 2. Asha:   3 pts (1W-0D-1L), SB = Bala(1) = 1
+    // 3. Bala:   1 pt  (0W-1D-1L), SB = 0.5*Chitra(4) = 2
+    expect(
+      t.standings.map((s) => ({
+        rank: s.rank,
+        name: s.display_name,
+        total: s.total_score,
+        wins: s.table_wins,
+        ties: s.ties,
+        losses: s.losses,
+        sb: s.tiebreaker_value,
+        label: s.tiebreaker_label,
+      })),
+    ).toEqual([
+      { rank: 1, name: 'Chitra', total: 4, wins: 1, ties: 1, losses: 0, sb: 3.5, label: '1W-1D-0L · SB 3.5' },
+      { rank: 2, name: 'Asha', total: 3, wins: 1, ties: 0, losses: 1, sb: 1, label: '1W-0D-1L · SB 1' },
+      { rank: 3, name: 'Bala', total: 1, wins: 0, ties: 1, losses: 1, sb: 2, label: '0W-1D-1L · SB 2' },
+    ]);
+
+    // Player round slots carry round_label
+    expect(t.standings[0].rounds.map((r) => r.round_label)).toEqual(['Round 2', 'Round 3']);
+
+    // Byes resolved with display_name
+    expect(t.rounds[0].byes).toEqual([
+      { player_id: 'p-chitra', display_name: 'Chitra', reason: 'Odd player count' },
+    ]);
+    expect(t.rounds[1].byes).toEqual([
+      { player_id: 'p-bala', display_name: 'Bala', reason: 'Odd player count' },
+    ]);
+    expect(t.rounds[2].byes).toEqual([
+      { player_id: 'p-asha', display_name: 'Asha', reason: 'Odd player count' },
+    ]);
+
+    assertNoPii(body, ['SECRET_RR_NOTE', 'admin@bgc.in', '9111111111', '9111111112', '9111111113']);
+  });
+
+  it('computes open_play Best-K standings, counted flags, qualification labels, and format_meta', async () => {
+    const T_OP = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const supabase = createFakeSupabase({
+      events: [
+        {
+          id: 'ev-op',
+          name: 'Sunday Open Play',
+          date: '2026-08-15T10:00:00+05:30',
+          end_date: null,
+          is_all_day: true,
+          venue_name: 'Koramangala Hall',
+        },
+      ],
+      games: [
+        { id: 'g-1', title: 'Wingspan' },
+        { id: 'g-2', title: 'Azul' },
+        { id: 'g-3', title: 'Cascadia' },
+      ],
+      tournaments: [
+        {
+          id: T_OP,
+          event_id: 'ev-op',
+          name: 'Convention Ladder',
+          format: 'open_play',
+          status: 'in_progress',
+          config: {
+            scoring_mode: 'normalized',
+            best_k_games: 2,
+            min_games_to_qualify: 2,
+            allow_repeat_games: true,
+          },
+          is_public: true,
+          notes: 'SECRET_OP_NOTE',
+          created_at: '2026-08-15T09:00:00Z',
+          updated_at: '2026-08-15T15:00:00Z',
+        },
+      ],
+      tournament_games: [
+        { id: 'tg-1', tournament_id: T_OP, game_id: 'g-1', copies: 1, min_players: 2, max_players: 5, scoring_type: 'individual_vp', display_order: 0 },
+        { id: 'tg-2', tournament_id: T_OP, game_id: 'g-2', copies: 1, min_players: 2, max_players: 4, scoring_type: 'individual_vp', display_order: 1 },
+        { id: 'tg-3', tournament_id: T_OP, game_id: 'g-3', copies: 1, min_players: 2, max_players: 4, scoring_type: 'individual_vp', display_order: 2 },
+      ],
+      tournament_players: [
+        { id: 'p-asha', tournament_id: T_OP, display_name: 'Asha', is_active: true, phone: '9222222221' },
+        { id: 'p-bala', tournament_id: T_OP, display_name: 'Bala', is_active: true, phone: '9222222222' },
+        { id: 'p-chitra', tournament_id: T_OP, display_name: 'Chitra', is_active: true, phone: '9222222223' },
+        { id: 'p-dev', tournament_id: T_OP, display_name: 'Dev', is_active: true, phone: '9222222224' },
+      ],
+      tournament_rounds: [
+        { id: 'r-1', tournament_id: T_OP, round_number: 1, status: 'completed', meta: { label: 'Game 1', played_at: '2026-08-15T11:00:00Z' } },
+        { id: 'r-2', tournament_id: T_OP, round_number: 2, status: 'completed', meta: { label: 'Game 2', played_at: '2026-08-15T12:00:00Z' } },
+        { id: 'r-3', tournament_id: T_OP, round_number: 3, status: 'completed', meta: { label: 'Game 3', played_at: '2026-08-15T13:00:00Z' } },
+        { id: 'r-4', tournament_id: T_OP, round_number: 4, status: 'completed', meta: { label: 'Game 4', played_at: '2026-08-15T14:00:00Z' } },
+      ],
+      tournament_tables: [
+        { id: 'tb-1', tournament_id: T_OP, round_id: 'r-1', tournament_game_id: 'tg-1', table_number: 1, copy_number: 1, scored_at: '2026-08-15T11:30:00Z' },
+        { id: 'tb-2', tournament_id: T_OP, round_id: 'r-2', tournament_game_id: 'tg-2', table_number: 1, copy_number: 1, scored_at: '2026-08-15T12:30:00Z' },
+        { id: 'tb-3', tournament_id: T_OP, round_id: 'r-3', tournament_game_id: 'tg-3', table_number: 1, copy_number: 1, scored_at: '2026-08-15T13:30:00Z' },
+        { id: 'tb-4', tournament_id: T_OP, round_id: 'r-4', tournament_game_id: 'tg-1', table_number: 1, copy_number: 1, scored_at: '2026-08-15T14:30:00Z' },
+      ],
+      tournament_table_players: [
+        // Game 1: Bala (60) > Asha (20)
+        { tournament_id: T_OP, round_id: 'r-1', table_id: 'tb-1', player_id: 'p-bala', raw_vp: 70, table_rank: 1, round_score: 60, bonus_awarded: false },
+        { tournament_id: T_OP, round_id: 'r-1', table_id: 'tb-1', player_id: 'p-asha', raw_vp: 45, table_rank: 2, round_score: 20, bonus_awarded: false },
+        // Game 2: Asha (80) > Bala (20)
+        { tournament_id: T_OP, round_id: 'r-2', table_id: 'tb-2', player_id: 'p-asha', raw_vp: 85, table_rank: 1, round_score: 80, bonus_awarded: false },
+        { tournament_id: T_OP, round_id: 'r-2', table_id: 'tb-2', player_id: 'p-bala', raw_vp: 50, table_rank: 2, round_score: 20, bonus_awarded: false },
+        // Game 3: Asha (90, bonus) > Dev (20)
+        { tournament_id: T_OP, round_id: 'r-3', table_id: 'tb-3', player_id: 'p-asha', raw_vp: 120, table_rank: 1, round_score: 90, bonus_awarded: true },
+        { tournament_id: T_OP, round_id: 'r-3', table_id: 'tb-3', player_id: 'p-dev', raw_vp: 40, table_rank: 2, round_score: 20, bonus_awarded: false },
+        // Game 4: Chitra (90, bonus) > Dev (20) — Chitra only has 1 game so unqualified!
+        { tournament_id: T_OP, round_id: 'r-4', table_id: 'tb-4', player_id: 'p-chitra', raw_vp: 110, table_rank: 1, round_score: 90, bonus_awarded: true },
+        { tournament_id: T_OP, round_id: 'r-4', table_id: 'tb-4', player_id: 'p-dev', raw_vp: 35, table_rank: 2, round_score: 20, bonus_awarded: false },
+      ],
+    });
+    vi.mocked(getSupabase).mockReturnValue(supabase as any);
+
+    const res = await handleGetTournamentLeaderboard(T_OP, mockEnv());
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { tournament: PublicTournamentLeaderboard };
+    const t = body.tournament;
+
+    expect(t.format).toBe('open_play');
+    expect(t.format_meta).toEqual({
+      scheduling_mode: 'ad_hoc',
+      scoring_mode: 'normalized',
+      best_k_games: 2,
+      min_games_to_qualify: 2,
+      allow_repeat_games: true,
+    });
+
+    // Qualified players sort ahead of unqualified Chitra even though Chitra scored 90 > Bala(80) and Dev(40).
+    expect(
+      t.standings.map((s) => ({
+        rank: s.rank,
+        name: s.display_name,
+        total: s.total_score,
+        played: s.rounds_played,
+        qualified: s.qualified,
+        countedRounds: s.counted_round_numbers,
+        label: s.tiebreaker_label,
+      })),
+    ).toEqual([
+      { rank: 1, name: 'Asha', total: 170, played: 3, qualified: true, countedRounds: [2, 3], label: 'Best 2 of 3' },
+      { rank: 2, name: 'Bala', total: 80, played: 2, qualified: true, countedRounds: [1, 2], label: 'Best 2 of 2' },
+      { rank: 3, name: 'Dev', total: 40, played: 2, qualified: true, countedRounds: [3, 4], label: 'Best 2 of 2' },
+      { rank: 4, name: 'Chitra', total: 90, played: 1, qualified: false, countedRounds: [4], label: 'Needs 1 more' },
+    ]);
+
+    // Verify Asha's per-round counted flags: Game 1 dropped, Games 2 & 3 counted
+    const asha = t.standings[0];
+    expect(
+      asha.rounds.map((r) => ({
+        round_number: r.round_number,
+        round_label: r.round_label,
+        score: r.round_score,
+        counted: r.counted,
+      })),
+    ).toEqual([
+      { round_number: 1, round_label: 'Game 1', score: 20, counted: false },
+      { round_number: 2, round_label: 'Game 2', score: 80, counted: true },
+      { round_number: 3, round_label: 'Game 3', score: 90, counted: true },
+    ]);
+
+    assertNoPii(body, ['SECRET_OP_NOTE', '9222222221', '9222222222', '9222222223', '9222222224']);
+  });
+
+  it('computes king_of_the_hill final_table_position standings and exposes Table 1 is_hill + movements meta', async () => {
+    const T_KOTH = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const supabase = createFakeSupabase({
+      events: [
+        {
+          id: 'ev-koth',
+          name: 'King of the Hill Night',
+          date: '2026-08-20T18:00:00+05:30',
+          end_date: null,
+          is_all_day: false,
+          venue_name: 'HSR Cafe',
+        },
+      ],
+      games: [{ id: 'g-catan', title: 'Catan' }],
+      tournaments: [
+        {
+          id: T_KOTH,
+          event_id: 'ev-koth',
+          name: 'Catan Hill Climb',
+          format: 'king_of_the_hill',
+          status: 'completed',
+          config: {
+            rounds: 2,
+            promote_count: 1,
+            relegate_count: 1,
+            ranking_mode: 'final_table_position',
+            seeding: 'manual',
+          },
+          is_public: true,
+          notes: 'SECRET_KOTH_NOTE',
+          created_at: '2026-08-20T10:00:00Z',
+          updated_at: '2026-08-20T22:00:00Z',
+        },
+      ],
+      tournament_games: [
+        { id: 'tg-catan', tournament_id: T_KOTH, game_id: 'g-catan', copies: 2, min_players: 2, max_players: 4, scoring_type: 'individual_vp', display_order: 0 },
+      ],
+      tournament_players: [
+        { id: 'p-asha', tournament_id: T_KOTH, display_name: 'Asha', is_active: true, seed: 1, phone: '9333333331' },
+        { id: 'p-bala', tournament_id: T_KOTH, display_name: 'Bala', is_active: true, seed: 2, phone: '9333333332' },
+        { id: 'p-chitra', tournament_id: T_KOTH, display_name: 'Chitra', is_active: true, seed: 3, phone: '9333333333' },
+        { id: 'p-dev', tournament_id: T_KOTH, display_name: 'Dev', is_active: true, seed: 4, phone: '9333333334' },
+      ],
+      tournament_rounds: [
+        { id: 'r-1', tournament_id: T_KOTH, round_number: 1, status: 'completed', meta: { label: 'Round 1' } },
+        { id: 'r-2', tournament_id: T_KOTH, round_number: 2, status: 'completed', meta: { label: 'Round 2 (Final)', is_final: true } },
+      ],
+      tournament_tables: [
+        {
+          id: 'tb-r1-1',
+          tournament_id: T_KOTH,
+          round_id: 'r-1',
+          tournament_game_id: 'tg-catan',
+          table_number: 1,
+          copy_number: 1,
+          scored_at: '2026-08-20T19:30:00Z',
+          meta: { is_hill: true },
+        },
+        {
+          id: 'tb-r1-2',
+          tournament_id: T_KOTH,
+          round_id: 'r-1',
+          tournament_game_id: 'tg-catan',
+          table_number: 2,
+          copy_number: 2,
+          scored_at: '2026-08-20T19:30:00Z',
+          meta: null,
+        },
+        {
+          id: 'tb-r2-1',
+          tournament_id: T_KOTH,
+          round_id: 'r-2',
+          tournament_game_id: 'tg-catan',
+          table_number: 1,
+          copy_number: 1,
+          scored_at: '2026-08-20T21:00:00Z',
+          meta: { is_hill: true, movements: { 'p-asha': 'stayed', 'p-chitra': 'promoted' } },
+        },
+        {
+          id: 'tb-r2-2',
+          tournament_id: T_KOTH,
+          round_id: 'r-2',
+          tournament_game_id: 'tg-catan',
+          table_number: 2,
+          copy_number: 2,
+          scored_at: '2026-08-20T21:00:00Z',
+          meta: { movements: { 'p-bala': 'relegated', 'p-dev': 'stayed' } },
+        },
+      ],
+      tournament_table_players: [
+        // R1 T1 (Hill): Asha beats Bala
+        { tournament_id: T_KOTH, round_id: 'r-1', table_id: 'tb-r1-1', player_id: 'p-asha', raw_vp: 10, table_rank: 1, round_score: 80, bonus_awarded: false },
+        { tournament_id: T_KOTH, round_id: 'r-1', table_id: 'tb-r1-1', player_id: 'p-bala', raw_vp: 7, table_rank: 2, round_score: 20, bonus_awarded: false },
+        // R1 T2: Chitra beats Dev
+        { tournament_id: T_KOTH, round_id: 'r-1', table_id: 'tb-r1-2', player_id: 'p-chitra', raw_vp: 10, table_rank: 1, round_score: 80, bonus_awarded: false },
+        { tournament_id: T_KOTH, round_id: 'r-1', table_id: 'tb-r1-2', player_id: 'p-dev', raw_vp: 6, table_rank: 2, round_score: 20, bonus_awarded: false },
+        // R2 T1 (Hill): Chitra (promoted) upsets Asha -> Chitra 160, Asha 100
+        { tournament_id: T_KOTH, round_id: 'r-2', table_id: 'tb-r2-1', player_id: 'p-chitra', raw_vp: 10, table_rank: 1, round_score: 80, bonus_awarded: false },
+        { tournament_id: T_KOTH, round_id: 'r-2', table_id: 'tb-r2-1', player_id: 'p-asha', raw_vp: 8, table_rank: 2, round_score: 20, bonus_awarded: false },
+        // R2 T2: Bala wins with bonus (90) -> Bala cumulative 110 > Asha 100, yet Asha finishes 2nd because Table 1 beats Table 2!
+        { tournament_id: T_KOTH, round_id: 'r-2', table_id: 'tb-r2-2', player_id: 'p-bala', raw_vp: 10, table_rank: 1, round_score: 90, bonus_awarded: true },
+        { tournament_id: T_KOTH, round_id: 'r-2', table_id: 'tb-r2-2', player_id: 'p-dev', raw_vp: 4, table_rank: 2, round_score: 20, bonus_awarded: false },
+      ],
+    });
+    vi.mocked(getSupabase).mockReturnValue(supabase as any);
+
+    const res = await handleGetTournamentLeaderboard(T_KOTH, mockEnv());
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { tournament: PublicTournamentLeaderboard };
+    const t = body.tournament;
+
+    expect(t.format).toBe('king_of_the_hill');
+    expect(t.format_meta).toEqual({
+      scheduling_mode: 'round_by_round',
+      rounds_configured: 2,
+      ranking_mode: 'final_table_position',
+      promote_count: 1,
+      relegate_count: 1,
+    });
+
+    expect(
+      t.standings.map((s) => ({
+        rank: s.rank,
+        name: s.display_name,
+        total: s.total_score,
+        table: s.current_table_number,
+        label: s.tiebreaker_label,
+      })),
+    ).toEqual([
+      { rank: 1, name: 'Chitra', total: 160, table: 1, label: 'Table 1 · 1st 👑' },
+      { rank: 2, name: 'Asha', total: 100, table: 1, label: 'Table 1 · 2nd' },
+      { rank: 3, name: 'Bala', total: 110, table: 2, label: 'Table 2 · 1st' },
+      { rank: 4, name: 'Dev', total: 40, table: 2, label: 'Table 2 · 2nd' },
+    ]);
+
+    expect(t.rounds[0].tables[0].meta).toEqual({ is_hill: true });
+    expect(t.rounds[1].tables[0].meta).toEqual({
+      is_hill: true,
+      movements: { 'p-asha': 'stayed', 'p-chitra': 'promoted' },
+    });
+    expect(t.rounds[1].tables[1].meta).toEqual({
+      movements: { 'p-bala': 'relegated', 'p-dev': 'stayed' },
+    });
+
+    assertNoPii(body, ['SECRET_KOTH_NOTE', '9333333331', '9333333332', '9333333333', '9333333334']);
+  });
+
+  it('supports knockout with Round 1 bye player inclusion, unscored slot_order preservation, Champion/Runner-Up statuses, and bracket meta', async () => {
+    const T_KO_LIVE = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1';
+    const T_KO_DONE = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd2';
+
+    // 1. Live Round 1: Zara has a Round 1 bye (and is not seated yet; even if inactive, bye keeps her in standings!),
+    //    and unscored match W-R1-M2 preserves slot_order ['p-yash', 'p-arun'] instead of alphabetical ['Arun', 'Yash'].
+    const liveSupabase = createFakeSupabase({
+      events: [
+        {
+          id: 'ev-ko',
+          name: 'Knockout Cup',
+          date: '2026-08-25T14:00:00+05:30',
+          end_date: null,
+          is_all_day: false,
+          venue_name: 'BGC Arena',
+        },
+      ],
+      games: [{ id: 'g-splendor', title: 'Splendor Duel' }],
+      tournaments: [
+        {
+          id: T_KO_LIVE,
+          event_id: 'ev-ko',
+          name: 'Splendor Duel Bracket',
+          format: 'knockout',
+          status: 'in_progress',
+          config: {
+            bracket_type: 'single_elimination',
+            pod_size: 2,
+            advance_per_table: 1,
+            third_place_match: false,
+            bracket_reset: true,
+            seeding: 'manual',
+          },
+          is_public: true,
+          notes: 'SECRET_KO_LIVE_NOTE',
+          created_at: '2026-08-25T10:00:00Z',
+          updated_at: '2026-08-25T14:30:00Z',
+        },
+      ],
+      tournament_games: [
+        { id: 'tg-sd', tournament_id: T_KO_LIVE, game_id: 'g-splendor', copies: 2, min_players: 2, max_players: 2, scoring_type: 'single_winner', display_order: 0 },
+      ],
+      tournament_players: [
+        { id: 'p-zara', tournament_id: T_KO_LIVE, display_name: 'Zara', is_active: false, seed: 1, phone: '9444444441', user_id: 'u-zara' },
+        { id: 'p-yash', tournament_id: T_KO_LIVE, display_name: 'Yash', is_active: true, seed: 2, phone: '9444444442', user_id: 'u-yash' },
+        { id: 'p-arun', tournament_id: T_KO_LIVE, display_name: 'Arun', is_active: true, seed: 3, phone: '9444444443', user_id: 'u-arun' },
+      ],
+      tournament_rounds: [
+        {
+          id: 'r-1',
+          tournament_id: T_KO_LIVE,
+          round_number: 1,
+          status: 'in_progress',
+          meta: {
+            label: 'Semifinals',
+            is_final: false,
+            bracket_phase: 'se_1',
+            bracket_size: 4,
+            total_wb_rounds: 2,
+            byes: [
+              {
+                player_id: 'p-zara',
+                bracket: 'winners',
+                target_match_id: 'W-R2-M1',
+                target_slot: 0,
+                reason: 'Top seed bye',
+              },
+            ],
+          },
+        },
+      ],
+      tournament_tables: [
+        {
+          id: 'tb-r1-1',
+          tournament_id: T_KO_LIVE,
+          round_id: 'r-1',
+          tournament_game_id: 'tg-sd',
+          table_number: 1,
+          copy_number: 1,
+          scored_at: null,
+          meta: {
+            bracket: 'winners',
+            match_id: 'W-R1-M2',
+            match_index: 1,
+            bracket_round: 1,
+            feeds_winner_to: { match_id: 'W-R2-M1', slot: 1 },
+            feeds_loser_to: null,
+            advances_count: 1,
+            slot_order: ['p-yash', 'p-arun'],
+          },
+        },
+      ],
+      tournament_table_players: [
+        // Deliberately inserted Arun before Yash to verify slot_order wins over insertion AND alphabetical order
+        { tournament_id: T_KO_LIVE, round_id: 'r-1', table_id: 'tb-r1-1', player_id: 'p-arun', is_winner: null, table_rank: null, round_score: null, bonus_awarded: false },
+        { tournament_id: T_KO_LIVE, round_id: 'r-1', table_id: 'tb-r1-1', player_id: 'p-yash', is_winner: null, table_rank: null, round_score: null, bonus_awarded: false },
+      ],
+    });
+    vi.mocked(getSupabase).mockReturnValue(liveSupabase as any);
+
+    const liveRes = await handleGetTournamentLeaderboard(T_KO_LIVE, mockEnv());
+    expect(liveRes.status).toBe(200);
+    const liveBody = (await liveRes.json()) as { tournament: PublicTournamentLeaderboard };
+    const liveT = liveBody.tournament;
+
+    expect(liveT.format).toBe('knockout');
+    expect(liveT.format_meta).toEqual({
+      scheduling_mode: 'round_by_round',
+      bracket_type: 'single_elimination',
+      pod_size: 2,
+      advance_per_table: 1,
+      third_place_match: false,
+      bracket_reset: true,
+    });
+
+    // Bye player Zara is resolved in round.byes AND included in standings as active!
+    expect(liveT.rounds[0].byes).toEqual([
+      {
+        player_id: 'p-zara',
+        display_name: 'Zara',
+        bracket: 'winners',
+        target_match_id: 'W-R2-M1',
+        target_slot: 0,
+        reason: 'Top seed bye',
+      },
+    ]);
+    expect(liveT.standings.map((s) => ({ name: s.display_name, status: s.elimination_status }))).toEqual([
+      { name: 'Zara', status: 'active' },
+      { name: 'Yash', status: 'active' },
+      { name: 'Arun', status: 'active' },
+    ]);
+
+    // Unscored match preserves slot_order ['p-yash', 'p-arun'] (Yash top seed, Arun bottom seed)
+    expect(liveT.rounds[0].tables[0].players.map((p) => p.display_name)).toEqual(['Yash', 'Arun']);
+    expect(liveT.rounds[0].tables[0].meta).toEqual({
+      bracket: 'winners',
+      match_id: 'W-R1-M2',
+      match_index: 1,
+      bracket_round: 1,
+      feeds_winner_to: { match_id: 'W-R2-M1', slot: 1 },
+      feeds_loser_to: null,
+      advances_count: 1,
+      slot_order: ['p-yash', 'p-arun'],
+    });
+    assertNoPii(liveBody, ['SECRET_KO_LIVE_NOTE', '9444444441', '9444444442', '9444444443', 'u-zara', 'u-yash', 'u-arun']);
+
+    // 2. Completed bracket: Arun wins Semifinal, Zara beats Arun in Final -> Champion / Runner-Up / Semifinals
+    const doneSupabase = createFakeSupabase({
+      events: [
+        {
+          id: 'ev-ko',
+          name: 'Knockout Cup',
+          date: '2026-08-25T14:00:00+05:30',
+          end_date: null,
+          is_all_day: false,
+          venue_name: 'BGC Arena',
+        },
+      ],
+      games: [{ id: 'g-splendor', title: 'Splendor Duel' }],
+      tournaments: [
+        {
+          id: T_KO_DONE,
+          event_id: 'ev-ko',
+          name: 'Splendor Duel Bracket',
+          format: 'knockout',
+          status: 'completed',
+          config: {
+            bracket_type: 'single_elimination',
+            pod_size: 2,
+            advance_per_table: 1,
+            third_place_match: false,
+            bracket_reset: true,
+            seeding: 'manual',
+          },
+          is_public: true,
+          created_at: '2026-08-25T10:00:00Z',
+          updated_at: '2026-08-25T17:00:00Z',
+        },
+      ],
+      tournament_games: [
+        { id: 'tg-sd', tournament_id: T_KO_DONE, game_id: 'g-splendor', copies: 2, min_players: 2, max_players: 2, scoring_type: 'single_winner', display_order: 0 },
+      ],
+      tournament_players: [
+        { id: 'p-zara', tournament_id: T_KO_DONE, display_name: 'Zara', is_active: true, seed: 1, phone: '9444444441' },
+        { id: 'p-yash', tournament_id: T_KO_DONE, display_name: 'Yash', is_active: true, seed: 2, phone: '9444444442' },
+        { id: 'p-arun', tournament_id: T_KO_DONE, display_name: 'Arun', is_active: true, seed: 3, phone: '9444444443' },
+      ],
+      tournament_rounds: [
+        {
+          id: 'r-1',
+          tournament_id: T_KO_DONE,
+          round_number: 1,
+          status: 'completed',
+          meta: {
+            label: 'Semifinals',
+            is_final: false,
+            bracket_phase: 'se_1',
+            bracket_size: 4,
+            total_wb_rounds: 2,
+            byes: [{ player_id: 'p-zara', bracket: 'winners', target_match_id: 'W-R2-M1', target_slot: 0 }],
+          },
+        },
+        {
+          id: 'r-2',
+          tournament_id: T_KO_DONE,
+          round_number: 2,
+          status: 'completed',
+          meta: {
+            label: 'Final',
+            is_final: true,
+            bracket_phase: 'se_2',
+            bracket_size: 4,
+            total_wb_rounds: 2,
+            byes: [],
+          },
+        },
+      ],
+      tournament_tables: [
+        {
+          id: 'tb-r1-1',
+          tournament_id: T_KO_DONE,
+          round_id: 'r-1',
+          tournament_game_id: 'tg-sd',
+          table_number: 1,
+          copy_number: 1,
+          scored_at: '2026-08-25T15:00:00Z',
+          meta: {
+            bracket: 'winners',
+            match_id: 'W-R1-M2',
+            match_index: 1,
+            bracket_round: 1,
+            feeds_winner_to: { match_id: 'W-R2-M1', slot: 1 },
+            feeds_loser_to: null,
+            advances_count: 1,
+            slot_order: ['p-yash', 'p-arun'],
+          },
+        },
+        {
+          id: 'tb-r2-1',
+          tournament_id: T_KO_DONE,
+          round_id: 'r-2',
+          tournament_game_id: 'tg-sd',
+          table_number: 1,
+          copy_number: 1,
+          scored_at: '2026-08-25T16:30:00Z',
+          meta: {
+            bracket: 'winners',
+            match_id: 'W-R2-M1',
+            match_index: 0,
+            bracket_round: 2,
+            feeds_winner_to: null,
+            feeds_loser_to: null,
+            advances_count: 1,
+            slot_order: ['p-zara', 'p-arun'],
+          },
+        },
+      ],
+      tournament_table_players: [
+        { tournament_id: T_KO_DONE, round_id: 'r-1', table_id: 'tb-r1-1', player_id: 'p-arun', is_winner: true, table_rank: 1, round_score: 80, bonus_awarded: false },
+        { tournament_id: T_KO_DONE, round_id: 'r-1', table_id: 'tb-r1-1', player_id: 'p-yash', is_winner: false, table_rank: 2, round_score: 20, bonus_awarded: false },
+        { tournament_id: T_KO_DONE, round_id: 'r-2', table_id: 'tb-r2-1', player_id: 'p-zara', is_winner: true, table_rank: 1, round_score: 80, bonus_awarded: false },
+        { tournament_id: T_KO_DONE, round_id: 'r-2', table_id: 'tb-r2-1', player_id: 'p-arun', is_winner: false, table_rank: 2, round_score: 20, bonus_awarded: false },
+      ],
+    });
+    vi.mocked(getSupabase).mockReturnValue(doneSupabase as any);
+
+    const doneRes = await handleGetTournamentLeaderboard(T_KO_DONE, mockEnv());
+    expect(doneRes.status).toBe(200);
+    const doneBody = (await doneRes.json()) as { tournament: PublicTournamentLeaderboard };
+    const doneT = doneBody.tournament;
+
+    expect(
+      doneT.standings.map((s) => ({
+        rank: s.rank,
+        name: s.display_name,
+        status: s.elimination_status,
+        label: s.eliminated_round_label,
+      })),
+    ).toEqual([
+      { rank: 1, name: 'Zara', status: 'champion', label: 'Champion' },
+      { rank: 2, name: 'Arun', status: 'runner_up', label: 'Runner-Up' },
+      { rank: 3, name: 'Yash', status: 'eliminated', label: 'Semifinals' },
+    ]);
+
+    // Scored Final match sorts by table_rank (winner first) and carries bracket meta with feeds_winner_to: null
+    expect(doneT.rounds[1].tables[0].players.map((p) => p.display_name)).toEqual(['Zara', 'Arun']);
+    expect(doneT.rounds[1].tables[0].meta?.feeds_winner_to).toBeNull();
+    assertNoPii(doneBody, ['9444444441', '9444444442', '9444444443']);
+  });
+
+  it('computes single_game_open Final Table ranking priority over cumulative heat scores', async () => {
+    const T_SGO = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const supabase = createFakeSupabase({
+      events: [
+        {
+          id: 'ev-sgo',
+          name: 'Wingspan Open',
+          date: '2026-08-30T11:00:00+05:30',
+          end_date: null,
+          is_all_day: false,
+          venue_name: 'Church Street Social',
+        },
+      ],
+      games: [{ id: 'g-ws', title: 'Wingspan' }],
+      tournaments: [
+        {
+          id: T_SGO,
+          event_id: 'ev-sgo',
+          name: 'Wingspan Open 2026',
+          format: 'single_game_open',
+          status: 'completed',
+          config: {
+            rounds: 2,
+            include_final_table: true,
+            final_table_size: 2,
+          },
+          is_public: true,
+          notes: 'SECRET_SGO_NOTE',
+          created_at: '2026-08-30T09:00:00Z',
+          updated_at: '2026-08-30T17:00:00Z',
+        },
+      ],
+      tournament_games: [
+        { id: 'tg-ws', tournament_id: T_SGO, game_id: 'g-ws', copies: 2, min_players: 2, max_players: 4, scoring_type: 'individual_vp', display_order: 0 },
+      ],
+      tournament_players: [
+        { id: 'p-asha', tournament_id: T_SGO, display_name: 'Asha', is_active: true, phone: '9555555551' },
+        { id: 'p-bala', tournament_id: T_SGO, display_name: 'Bala', is_active: true, phone: '9555555552' },
+        { id: 'p-chitra', tournament_id: T_SGO, display_name: 'Chitra', is_active: true, phone: '9555555553' },
+        { id: 'p-dev', tournament_id: T_SGO, display_name: 'Dev', is_active: true, phone: '9555555554' },
+      ],
+      tournament_rounds: [
+        { id: 'r-1', tournament_id: T_SGO, round_number: 1, status: 'completed', meta: { label: 'Heat 1' } },
+        { id: 'r-2', tournament_id: T_SGO, round_number: 2, status: 'completed', meta: { label: 'Heat 2' } },
+        { id: 'r-3', tournament_id: T_SGO, round_number: 3, status: 'completed', meta: { label: 'Final Table', is_final: true } },
+      ],
+      tournament_tables: [
+        { id: 'tb-h1-1', tournament_id: T_SGO, round_id: 'r-1', tournament_game_id: 'tg-ws', table_number: 1, copy_number: 1, scored_at: '2026-08-30T12:00:00Z' },
+        { id: 'tb-h1-2', tournament_id: T_SGO, round_id: 'r-1', tournament_game_id: 'tg-ws', table_number: 2, copy_number: 2, scored_at: '2026-08-30T12:00:00Z' },
+        { id: 'tb-h2-1', tournament_id: T_SGO, round_id: 'r-2', tournament_game_id: 'tg-ws', table_number: 1, copy_number: 1, scored_at: '2026-08-30T14:00:00Z' },
+        { id: 'tb-h2-2', tournament_id: T_SGO, round_id: 'r-2', tournament_game_id: 'tg-ws', table_number: 2, copy_number: 2, scored_at: '2026-08-30T14:00:00Z' },
+        { id: 'tb-ft-1', tournament_id: T_SGO, round_id: 'r-3', tournament_game_id: 'tg-ws', table_number: 1, copy_number: 1, scored_at: '2026-08-30T16:30:00Z' },
+      ],
+      tournament_table_players: [
+        // Heat 1: Asha dominates with bonus (90) > Bala (20); Chitra (80) > Dev (20)
+        { tournament_id: T_SGO, round_id: 'r-1', table_id: 'tb-h1-1', player_id: 'p-asha', raw_vp: 110, table_rank: 1, round_score: 90, bonus_awarded: true },
+        { tournament_id: T_SGO, round_id: 'r-1', table_id: 'tb-h1-1', player_id: 'p-bala', raw_vp: 50, table_rank: 2, round_score: 20, bonus_awarded: false },
+        { tournament_id: T_SGO, round_id: 'r-1', table_id: 'tb-h1-2', player_id: 'p-chitra', raw_vp: 85, table_rank: 1, round_score: 80, bonus_awarded: false },
+        { tournament_id: T_SGO, round_id: 'r-1', table_id: 'tb-h1-2', player_id: 'p-dev', raw_vp: 55, table_rank: 2, round_score: 20, bonus_awarded: false },
+        // Heat 2: Asha wins with bonus (90) > Dev (20); Bala (80) > Chitra (40)
+        // After heats: Asha 180, Chitra 120, Bala 100, Dev 40 -> Asha & Chitra advance to Final Table
+        { tournament_id: T_SGO, round_id: 'r-2', table_id: 'tb-h2-1', player_id: 'p-asha', raw_vp: 115, table_rank: 1, round_score: 90, bonus_awarded: true },
+        { tournament_id: T_SGO, round_id: 'r-2', table_id: 'tb-h2-1', player_id: 'p-dev', raw_vp: 50, table_rank: 2, round_score: 20, bonus_awarded: false },
+        { tournament_id: T_SGO, round_id: 'r-2', table_id: 'tb-h2-2', player_id: 'p-bala', raw_vp: 88, table_rank: 1, round_score: 80, bonus_awarded: false },
+        { tournament_id: T_SGO, round_id: 'r-2', table_id: 'tb-h2-2', player_id: 'p-chitra', raw_vp: 72, table_rank: 2, round_score: 40, bonus_awarded: false },
+        // Final Table: Chitra upsets Asha! Chitra gets 80 (total 200), Asha gets 40 (total 220).
+        // Final Table finish MUST override cumulative total (220 > 200)!
+        { tournament_id: T_SGO, round_id: 'r-3', table_id: 'tb-ft-1', player_id: 'p-chitra', raw_vp: 98, table_rank: 1, round_score: 80, bonus_awarded: false },
+        { tournament_id: T_SGO, round_id: 'r-3', table_id: 'tb-ft-1', player_id: 'p-asha', raw_vp: 84, table_rank: 2, round_score: 40, bonus_awarded: false },
+      ],
+    });
+    vi.mocked(getSupabase).mockReturnValue(supabase as any);
+
+    const res = await handleGetTournamentLeaderboard(T_SGO, mockEnv());
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { tournament: PublicTournamentLeaderboard };
+    const t = body.tournament;
+
+    expect(t.format).toBe('single_game_open');
+    expect(t.format_meta).toEqual({
+      scheduling_mode: 'upfront',
+      rounds_configured: 2,
+      include_final_table: true,
+    });
+
+    expect(
+      t.standings.map((s) => ({
+        rank: s.rank,
+        name: s.display_name,
+        total: s.total_score,
+        label: s.tiebreaker_label ?? null,
+      })),
+    ).toEqual([
+      { rank: 1, name: 'Chitra', total: 200, label: 'Final Table · 1st' },
+      { rank: 2, name: 'Asha', total: 220, label: 'Final Table · 2nd' },
+      { rank: 3, name: 'Bala', total: 100, label: null },
+      { rank: 4, name: 'Dev', total: 40, label: null },
+    ]);
+
+    expect(t.standings[0].rounds.map((r) => r.round_label)).toEqual(['Heat 1', 'Heat 2', 'Final Table']);
+    expect(t.rounds[2].meta).toEqual({ label: 'Final Table', is_final: true });
+    assertNoPii(body, ['SECRET_SGO_NOTE', '9555555551', '9555555552', '9555555553', '9555555554']);
   });
 });

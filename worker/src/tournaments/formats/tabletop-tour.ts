@@ -1,5 +1,8 @@
 import {
+  computeStandings,
   DEFAULT_TABLETOP_TOUR_CONFIG,
+  normalizeTabletopTourConfig,
+  scoreTable as scoreTableNormalized,
   validateTabletopTourConfig,
 } from '../scoring';
 import type {
@@ -7,11 +10,18 @@ import type {
   FeasibilityResult,
   GeneratedSchedule,
   ScheduleMetrics,
+  ScoreInputEntry,
+  ScoringType,
+  StandingRow,
   TabletopTourConfig,
   TournamentGameInput,
   TournamentPlayerInput,
 } from '../types';
-import type { ScheduleGenerationResult, TournamentFormatPlugin } from './types';
+import type {
+  ScheduleGenerationResult,
+  StandingsComputationInput,
+  TournamentFormatPlugin,
+} from './types';
 
 const INF = 0x3fffffff;
 const MAX_BNB_NODES = 15_000;
@@ -1783,9 +1793,18 @@ export const tabletopTourPlugin: TournamentFormatPlugin<TabletopTourConfig> = {
   label: 'Tabletop Tour',
   description:
     'Every player plays every game once across N rounds, minimizing physical tables, table sessions, table-size spread, and repeat tablemates.',
+  schedulingMode: 'upfront',
+  allowsScheduleGeneration: true,
+  allowsNextRound: false,
+  allowsPlayerSwap: true,
+  supportsSeeding: false,
 
   defaultConfig(): TabletopTourConfig {
     return { ...DEFAULT_TABLETOP_TOUR_CONFIG };
+  },
+
+  normalizeConfig(raw: unknown): TabletopTourConfig {
+    return normalizeTabletopTourConfig(raw);
   },
 
   validateConfig(raw: unknown) {
@@ -1797,6 +1816,18 @@ export const tabletopTourPlugin: TournamentFormatPlugin<TabletopTourConfig> = {
     players: readonly TournamentPlayerInput[],
   ): FeasibilityResult {
     return runFeasibilityAndPhase1(games, players).feasibility;
+  },
+
+  scoreTable(
+    scoringType: ScoringType,
+    entries: readonly ScoreInputEntry[],
+    config: TabletopTourConfig,
+  ) {
+    return scoreTableNormalized(scoringType, entries, config);
+  },
+
+  computeStandings(input: StandingsComputationInput<TabletopTourConfig>): StandingRow[] {
+    return computeStandings(input.players, input.scoreRecords);
   },
 
   generateSchedule(

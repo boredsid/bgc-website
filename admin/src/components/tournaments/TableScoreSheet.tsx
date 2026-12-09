@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Plus, Sparkles, Trash2, Trophy, Users } from 'lucide-react';
+import { AlertTriangle, Check, Plus, Sparkles, Trash2, Trophy, Users } from 'lucide-react';
 import {
   Sheet,
   SheetContent,
@@ -18,10 +18,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
-import { fetchAdmin, showApiError } from '@/lib/api';
+import { ApiError, fetchAdmin, showApiError } from '@/lib/api';
 import {
   formatScore,
   formatTableRank,
+  normalizeConfigForFormat,
   previewTableScores,
   SCORING_TYPE_META,
 } from '@/lib/tournaments';
@@ -30,8 +31,9 @@ import { toast } from 'sonner';
 import type {
   ScoredEntry,
   ScoreInputEntry,
-  TabletopTourConfig,
+  TournamentConfig,
   TournamentDetailPayload,
+  TournamentFormat,
   TournamentTableRecord,
 } from '@/lib/types';
 
@@ -39,7 +41,9 @@ export interface TableScoreSheetProps {
   open: boolean;
   tournamentId: string;
   table: TournamentTableRecord | null;
-  config: TabletopTourConfig;
+  config: TournamentConfig;
+  format?: TournamentFormat;
+  roundLabel?: string | null;
   onOpenChange: (open: boolean) => void;
   onSaved: (detail: TournamentDetailPayload) => void;
 }
@@ -102,12 +106,15 @@ export function TableScoreSheet({
   tournamentId,
   table,
   config,
+  format = 'tabletop_tour',
+  roundLabel,
   onOpenChange,
   onSaved,
 }: TableScoreSheetProps) {
   const [vpText, setVpText] = useState<Record<string, string>>({});
   const [manualRanks, setManualRanks] = useState<Record<string, number | null>>({});
   const [winners, setWinners] = useState<Record<string, boolean>>({});
+  const [tiebreakerWinners, setTiebreakerWinners] = useState<Record<string, boolean>>({});
   const [teamMode, setTeamMode] = useState<'by_team' | 'per_player'>('by_team');
   const [teamNames, setTeamNames] = useState<string[]>(['Team 1', 'Team 2']);
   const [playerTeam, setPlayerTeam] = useState<Record<string, string>>({});
@@ -116,21 +123,26 @@ export function TableScoreSheet({
   const [saving, setSaving] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open || !table) return;
     const nextVp: Record<string, string> = {};
     const nextRank: Record<string, number | null> = {};
     const nextWin: Record<string, boolean> = {};
+    const nextTb: Record<string, boolean> = {};
     for (const p of table.players) {
       nextVp[p.player_id] = p.raw_vp !== null && p.raw_vp !== undefined ? String(p.raw_vp) : '';
       nextRank[p.player_id] = p.manual_rank ?? null;
       nextWin[p.player_id] = p.is_winner === true;
+      if (p.is_winner === true) nextTb[p.player_id] = true;
     }
     setVpText(nextVp);
     setManualRanks(nextRank);
     setWinners(nextWin);
+    setTiebreakerWinners(nextTb);
     setNotes(table.notes ?? '');
+    setServerError(null);
 
     if (table.scoring_type === 'team_vp') {
       const defaults = defaultTeamAssignments(table);
@@ -147,7 +159,7 @@ export function TableScoreSheet({
     setConfirmClearOpen(false);
   }, [open, table]);
 
-  const entries: ScoreInputEntry[] = useMemo(() => {
+  const rawEntries: ScoreInputEntry[] = useMemo(() => {
     if (!table) return [];
     const st = table.scoring_type;
     if (st === 'individual_vp') {
@@ -193,10 +205,44 @@ export function TableScoreSheet({
     }));
   }, [table, vpText, manualRanks, winners, teamMode, playerTeam, teamNames, teamVpText]);
 
+  const rawTieCheck = useMemo(() => {
+    if (
+      !table ||
+      format !== 'knockout' ||
+      (table.scoring_type !== 'individual_vp' && table.scoring_type !== 'team_vp')
+    ) {
+      return null;
+    }
+    const check = previewTableScores(table.scoring_type, rawEntries, config, {
+      format,
+      tableMeta: table.meta,
+    });
+    if (!check.ok && check.code === 'knockout_cutoff_tie' && check.tied_player_ids) {
+      return {
+        tiedPlayerIds: check.tied_player_ids,
+        slotsNeeded: check.slots_needed ?? 1,
+      };
+    }
+    return null;
+  }, [table, format, rawEntries, config]);
+
+  const entries: ScoreInputEntry[] = useMemo(() => {
+    if (!rawTieCheck) return rawEntries;
+    const tiedSet = new Set(rawTieCheck.tiedPlayerIds);
+    return rawEntries.map((entry) =>
+      tiedSet.has(entry.player_id)
+        ? { ...entry, is_winner: tiebreakerWinners[entry.player_id] === true }
+        : entry,
+    );
+  }, [rawEntries, rawTieCheck, tiebreakerWinners]);
+
   const preview = useMemo(() => {
     if (!table) return null;
-    return previewTableScores(table.scoring_type, entries, config);
-  }, [table, entries, config]);
+    return previewTableScores(table.scoring_type, entries, config, {
+      format,
+      tableMeta: table.meta,
+    });
+  }, [table, entries, config, format]);
 
   const previewByPlayer = useMemo(() => {
     const map = new Map<string, ScoredEntry>();
@@ -254,6 +300,7 @@ export function TableScoreSheet({
   async function handleSave() {
     if (!table || !preview?.ok) return;
     setSaving(true);
+    setServerError(null);
     try {
       const updated = await fetchAdmin<TournamentDetailPayload>(
         `/api/admin/tournaments/${tournamentId}/tables/${table.id}/scores`,
@@ -265,10 +312,25 @@ export function TableScoreSheet({
           }),
         },
       );
-      toast.success(`Table ${table.table_number} scores saved`);
+      toast.success(
+        format === 'open_play'
+          ? `Game #${table.round_number} scores updated`
+          : `Table ${table.table_number} scores saved`,
+      );
       onSaved(updated);
       onOpenChange(false);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        const data = err.data as { code?: string; error?: string } | null;
+        if (data?.code === 'downstream_round_exists') {
+          const msg =
+            data.error ||
+            'A later round has already been generated. Undo the latest round first to edit these scores.';
+          setServerError(msg);
+          toast.error(msg);
+          return;
+        }
+      }
       showApiError(err);
     } finally {
       setSaving(false);
@@ -278,6 +340,7 @@ export function TableScoreSheet({
   async function handleClearScores() {
     if (!table) return;
     setClearing(true);
+    setServerError(null);
     try {
       const updated = await fetchAdmin<TournamentDetailPayload>(
         `/api/admin/tournaments/${tournamentId}/tables/${table.id}/scores`,
@@ -288,10 +351,40 @@ export function TableScoreSheet({
       onSaved(updated);
       onOpenChange(false);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        const data = err.data as { code?: string; error?: string } | null;
+        if (data?.code === 'downstream_round_exists') {
+          const msg =
+            data.error ||
+            'A later round has already been generated. Undo the latest round first to clear these scores.';
+          setConfirmClearOpen(false);
+          setServerError(msg);
+          toast.error(msg);
+          return;
+        }
+      }
       showApiError(err);
     } finally {
       setClearing(false);
     }
+  }
+
+  function handleToggleTiebreaker(playerId: string) {
+    if (!rawTieCheck) return;
+    setServerError(null);
+    setTiebreakerWinners((prev) => {
+      if (rawTieCheck.slotsNeeded === 1) {
+        const next: Record<string, boolean> = {};
+        for (const pid of rawTieCheck.tiedPlayerIds) {
+          next[pid] = pid === playerId ? !prev[playerId] : false;
+        }
+        return next;
+      }
+      return {
+        ...prev,
+        [playerId]: !prev[playerId],
+      };
+    });
   }
 
   if (!table) return null;
@@ -301,6 +394,20 @@ export function TableScoreSheet({
   const activeTeamsInUse = teamNames.filter((t) =>
     table.players.some((p) => (playerTeam[p.player_id] ?? teamNames[0]) === t),
   );
+  const rrCfg = format === 'round_robin' ? normalizeConfigForFormat('round_robin', config) : null;
+  const opCfg = format === 'open_play' ? normalizeConfigForFormat('open_play', config) : null;
+  const koCfg = format === 'knockout' ? normalizeConfigForFormat('knockout', config) : null;
+  const isMatchPoints = rrCfg?.scoring_mode === 'match_points';
+  const isWinPoints = opCfg?.scoring_mode === 'win_points';
+  const koAdvances = koCfg
+    ? table.meta?.advances_count ??
+      (koCfg.bracket_type === 'double_elimination' ? 1 : koCfg.advance_per_table)
+    : null;
+  const headerRoundBadge =
+    format === 'open_play'
+      ? `Game #${table.round_number}`
+      : roundLabel?.trim() || `Round ${table.round_number}`;
+  const playerById = new Map(table.players.map((p) => [p.player_id, p]));
 
   return (
     <>
@@ -311,24 +418,71 @@ export function TableScoreSheet({
         >
           <SheetHeader className="px-4 pt-4 md:px-6 md:pt-6 pb-3 border-b">
             <div className="flex items-center gap-2 pr-8 flex-wrap">
-              <Badge variant="outline">Round {table.round_number}</Badge>
-              <Badge variant="outline">Table {table.table_number}</Badge>
+              <Badge variant="outline">{headerRoundBadge}</Badge>
+              {format !== 'open_play' && <Badge variant="outline">Table {table.table_number}</Badge>}
               <Badge variant="secondary">{scoringMeta.label}</Badge>
+              {koAdvances !== null && (
+                <Badge variant="outline" className="border-primary/40 text-primary">
+                  Top {koAdvances} advance{koAdvances === 1 ? 's' : ''}
+                </Badge>
+              )}
             </div>
             <SheetTitle className="text-lg">{table.game_title}</SheetTitle>
             <SheetDescription>{scoringMeta.description}</SheetDescription>
           </SheetHeader>
 
           <div className="flex-1 overflow-y-auto px-4 md:px-6 py-4 space-y-4">
-            {/* Live Average / Bonus Summary Banner for VP & Rank modes */}
-            {(table.scoring_type === 'individual_vp' ||
+            {serverError && (
+              <div
+                role="alert"
+                className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2.5 text-xs text-destructive flex items-start gap-2"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{serverError}</span>
+              </div>
+            )}
+
+            {/* Live Average / Bonus / Mode Summary Banner */}
+            {(isMatchPoints ||
+              isWinPoints ||
+              table.scoring_type === 'individual_vp' ||
               table.scoring_type === 'team_vp' ||
               table.scoring_type === 'individual_rank') && (
               <div
                 className="rounded-md border bg-muted/40 px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
                 data-testid="live-summary-bar"
               >
-                {preview?.ok && preview.average_vp !== null ? (
+                {isMatchPoints && rrCfg ? (
+                  <>
+                    <span>
+                      Match Points:{' '}
+                      <strong className="text-foreground">
+                        Win {formatScore(rrCfg.win_points)} · Draw {formatScore(rrCfg.draw_points)} ·
+                        Loss {formatScore(rrCfg.loss_points)}
+                      </strong>
+                    </span>
+                    {preview?.ok && preview.average_vp !== null && (
+                      <span className="text-muted-foreground">
+                        Avg VP: <strong className="text-foreground">{formatScore(preview.average_vp)}</strong>
+                      </span>
+                    )}
+                  </>
+                ) : isWinPoints && opCfg ? (
+                  <>
+                    <span>
+                      Win Points:{' '}
+                      <strong className="text-foreground">
+                        Winner {formatScore(opCfg.win_points)} · Participant{' '}
+                        {formatScore(opCfg.participation_points)}
+                      </strong>
+                    </span>
+                    {preview?.ok && preview.average_vp !== null && (
+                      <span className="text-muted-foreground">
+                        Avg VP: <strong className="text-foreground">{formatScore(preview.average_vp)}</strong>
+                      </span>
+                    )}
+                  </>
+                ) : preview?.ok && preview.average_vp !== null ? (
                   <>
                     <span>
                       Table average:{' '}
@@ -355,6 +509,67 @@ export function TableScoreSheet({
                       : 'Enter scores to preview table average and points.'}
                   </span>
                 )}
+              </div>
+            )}
+
+            {/* Knockout VP Tiebreaker Inline Picker */}
+            {rawTieCheck && (
+              <div
+                data-testid="knockout-tiebreaker-box"
+                className={cn(
+                  'rounded-lg border p-3 space-y-2.5',
+                  preview?.ok
+                    ? 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
+                    : 'border-amber-300 bg-amber-50 text-amber-950',
+                )}
+              >
+                <div className="flex items-start gap-2 text-xs">
+                  <AlertTriangle
+                    className={cn(
+                      'h-4 w-4 shrink-0 mt-0.5',
+                      preview?.ok ? 'text-emerald-700' : 'text-amber-700',
+                    )}
+                  />
+                  <div>
+                    <div className="font-semibold">
+                      {preview?.ok
+                        ? 'Tiebreaker resolved'
+                        : 'Tie for advancement — pick the tiebreaker winner'}
+                    </div>
+                    <p className="mt-0.5 opacity-90">
+                      {rawTieCheck.slotsNeeded === 1
+                        ? 'Tap the 1 tied player who wins the tiebreaker and advances (their VP stays untouched):'
+                        : `Tap ${rawTieCheck.slotsNeeded} tied players who win the tiebreaker and advance (their VP stays untouched):`}
+                    </p>
+                  </div>
+                </div>
+                <div
+                  className="flex flex-wrap gap-2"
+                  role="group"
+                  aria-label="Pick tiebreaker winner"
+                >
+                  {rawTieCheck.tiedPlayerIds.map((pid) => {
+                    const pl = playerById.get(pid);
+                    const picked = tiebreakerWinners[pid] === true;
+                    return (
+                      <button
+                        key={pid}
+                        type="button"
+                        aria-pressed={picked}
+                        onClick={() => handleToggleTiebreaker(pid)}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border transition-colors',
+                          picked
+                            ? 'bg-primary text-primary-foreground border-primary'
+                            : 'bg-card text-foreground border-border hover:bg-muted',
+                        )}
+                      >
+                        {picked && <Trophy className="h-3.5 w-3.5" />}
+                        <span>{pl?.display_name ?? pid}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -392,9 +607,10 @@ export function TableScoreSheet({
                           placeholder="VP"
                           aria-label={`${p.display_name} VP`}
                           value={vpText[p.player_id] ?? ''}
-                          onChange={(e) =>
-                            setVpText((prev) => ({ ...prev, [p.player_id]: e.target.value }))
-                          }
+                          onChange={(e) => {
+                            setVpText((prev) => ({ ...prev, [p.player_id]: e.target.value }));
+                            setTiebreakerWinners({});
+                          }}
                           className="text-right font-medium"
                         />
                       </div>
@@ -687,12 +903,13 @@ export function TableScoreSheet({
                                 placeholder="Team VP"
                                 aria-label={`${tName} VP`}
                                 value={teamVpText[tName] ?? ''}
-                                onChange={(e) =>
+                                onChange={(e) => {
                                   setTeamVpText((prev) => ({
                                     ...prev,
                                     [tName]: e.target.value,
-                                  }))
-                                }
+                                  }));
+                                  setTiebreakerWinners({});
+                                }}
                                 className="text-right font-medium"
                               />
                             </div>
@@ -732,12 +949,13 @@ export function TableScoreSheet({
                               placeholder="VP"
                               aria-label={`${p.display_name} VP`}
                               value={vpText[p.player_id] ?? ''}
-                              onChange={(e) =>
+                              onChange={(e) => {
                                 setVpText((prev) => ({
                                   ...prev,
                                   [p.player_id]: e.target.value,
-                                }))
-                              }
+                                }));
+                                setTiebreakerWinners({});
+                              }}
                               className="text-right font-medium"
                             />
                           </div>
@@ -842,7 +1060,7 @@ export function TableScoreSheet({
             style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))' }}
           >
             <div>
-              {table.scored_at && (
+              {table.scored_at && format !== 'open_play' && (
                 <Button
                   type="button"
                   variant="ghost"

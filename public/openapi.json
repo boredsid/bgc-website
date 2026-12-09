@@ -313,7 +313,7 @@
         "properties": {
           "id": { "type": "string", "format": "uuid" },
           "name": { "type": "string" },
-          "format": { "enum": ["tabletop_tour"] },
+          "format": { "enum": ["tabletop_tour", "single_game_open", "round_robin", "king_of_the_hill", "open_play", "knockout"] },
           "status": { "enum": ["scheduled", "in_progress", "completed"] },
           "updated_at": { "type": "string", "format": "date-time" },
           "event": {
@@ -342,10 +342,111 @@
           "tables_scored"
         ]
       },
+      "PublicFormatMeta": {
+        "type": "object",
+        "description": "Public, zero-PII format rules summary derived from the tournament's configuration.",
+        "properties": {
+          "scheduling_mode": { "enum": ["upfront", "round_by_round", "ad_hoc"] },
+          "scoring_mode": { "enum": ["normalized", "match_points", "win_points"] },
+          "rounds_configured": { "type": "integer" },
+          "include_final_table": { "type": "boolean" },
+          "double_round_robin": { "type": "boolean" },
+          "ranking_mode": { "enum": ["final_table_position", "cumulative_points"] },
+          "promote_count": { "type": "integer" },
+          "relegate_count": { "type": "integer" },
+          "best_k_games": { "type": ["integer", "null"] },
+          "min_games_to_qualify": { "type": "integer" },
+          "allow_repeat_games": { "type": "boolean" },
+          "bracket_type": { "enum": ["single_elimination", "double_elimination"] },
+          "pod_size": { "type": "integer" },
+          "advance_per_table": { "type": "integer" },
+          "third_place_match": { "type": "boolean" },
+          "bracket_reset": { "type": "boolean" }
+        },
+        "required": ["scheduling_mode"]
+      },
+      "RoundBye": {
+        "type": "object",
+        "properties": {
+          "player_id": { "type": "string", "format": "uuid" },
+          "display_name": { "type": "string" },
+          "bracket": { "enum": ["winners", "losers"] },
+          "target_match_id": { "type": "string" },
+          "target_slot": { "type": "integer" },
+          "reason": { "type": "string" }
+        },
+        "required": ["player_id", "display_name"]
+      },
+      "RoundMeta": {
+        "type": "object",
+        "properties": {
+          "label": { "type": "string" },
+          "is_final": { "type": "boolean" },
+          "logical_round": { "type": "integer" },
+          "wave": { "type": "integer" },
+          "byes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "player_id": { "type": "string", "format": "uuid" },
+                "bracket": { "enum": ["winners", "losers"] },
+                "target_match_id": { "type": "string" },
+                "target_slot": { "type": "integer" },
+                "reason": { "type": "string" }
+              },
+              "required": ["player_id"]
+            }
+          },
+          "bracket_phase": { "type": "string" },
+          "bracket_size": { "type": "integer" },
+          "total_wb_rounds": { "type": "integer" },
+          "played_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "BracketFeedTarget": {
+        "type": "object",
+        "properties": {
+          "match_id": { "type": "string" },
+          "slot": { "type": "integer" }
+        },
+        "required": ["match_id", "slot"]
+      },
+      "TableMeta": {
+        "type": "object",
+        "properties": {
+          "is_hill": { "type": "boolean" },
+          "movements": {
+            "type": "object",
+            "additionalProperties": { "enum": ["promoted", "relegated", "stayed", "new"] }
+          },
+          "bracket": { "enum": ["winners", "losers", "grand_final", "grand_final_reset", "third_place", "pods"] },
+          "match_id": { "type": "string" },
+          "match_index": { "type": "integer" },
+          "bracket_round": { "type": "integer" },
+          "feeds_winner_to": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/BracketFeedTarget" },
+              { "type": "null" }
+            ]
+          },
+          "feeds_loser_to": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/BracketFeedTarget" },
+              { "type": "null" }
+            ]
+          },
+          "advances_count": { "type": "integer" },
+          "physical_table": { "type": "integer" },
+          "wave": { "type": "integer" },
+          "slot_order": { "type": "array", "items": { "type": "string", "format": "uuid" } }
+        }
+      },
       "PlayerRoundSlot": {
         "type": "object",
         "properties": {
           "round_number": { "type": "integer" },
+          "round_label": { "type": ["string", "null"] },
           "table_number": { "type": "integer" },
           "copy_number": { "type": "integer" },
           "game_title": { "type": "string" },
@@ -355,6 +456,7 @@
           "round_score": { "type": ["number", "null"] },
           "bonus_awarded": { "type": "boolean" },
           "is_table_win": { "type": "boolean" },
+          "counted": { "type": "boolean" },
           "raw_vp": { "type": ["number", "null"] },
           "manual_rank": { "type": ["number", "null"] },
           "is_winner": { "type": ["boolean", "null"] },
@@ -390,7 +492,16 @@
           "table_wins": { "type": "integer" },
           "highest_round_score": { "type": "number" },
           "bonus_count": { "type": "integer" },
-          "rounds": { "type": "array", "items": { "$ref": "#/components/schemas/PlayerRoundSlot" } }
+          "rounds": { "type": "array", "items": { "$ref": "#/components/schemas/PlayerRoundSlot" } },
+          "ties": { "type": "integer" },
+          "losses": { "type": "integer" },
+          "tiebreaker_value": { "type": ["number", "null"] },
+          "tiebreaker_label": { "type": ["string", "null"] },
+          "qualified": { "type": "boolean" },
+          "counted_round_numbers": { "type": "array", "items": { "type": "integer" } },
+          "current_table_number": { "type": ["integer", "null"] },
+          "elimination_status": { "enum": ["champion", "runner_up", "active", "losers_bracket", "eliminated"] },
+          "eliminated_round_label": { "type": ["string", "null"] }
         },
         "required": [
           "rank",
@@ -435,25 +546,39 @@
           "game_title": { "type": "string" },
           "scoring_type": { "enum": ["individual_vp", "individual_rank", "single_winner", "team_vp", "team_win_loss"] },
           "scored": { "type": "boolean" },
+          "meta": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/TableMeta" },
+              { "type": "null" }
+            ]
+          },
           "players": { "type": "array", "items": { "$ref": "#/components/schemas/RoundTablePlayer" } }
         },
-        "required": ["table_number", "copy_number", "game_title", "scoring_type", "scored", "players"]
+        "required": ["table_number", "copy_number", "game_title", "scoring_type", "scored", "meta", "players"]
       },
       "RoundOverview": {
         "type": "object",
         "properties": {
           "round_number": { "type": "integer" },
           "status": { "enum": ["pending", "in_progress", "completed"] },
+          "meta": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/RoundMeta" },
+              { "type": "null" }
+            ]
+          },
+          "byes": { "type": "array", "items": { "$ref": "#/components/schemas/RoundBye" } },
           "tables": { "type": "array", "items": { "$ref": "#/components/schemas/RoundTable" } }
         },
-        "required": ["round_number", "status", "tables"]
+        "required": ["round_number", "status", "meta", "byes", "tables"]
       },
       "TournamentLeaderboard": {
         "type": "object",
         "properties": {
           "id": { "type": "string", "format": "uuid" },
           "name": { "type": "string" },
-          "format": { "enum": ["tabletop_tour"] },
+          "format": { "enum": ["tabletop_tour", "single_game_open", "round_robin", "king_of_the_hill", "open_play", "knockout"] },
+          "format_meta": { "$ref": "#/components/schemas/PublicFormatMeta" },
           "status": { "enum": ["scheduled", "in_progress", "completed"] },
           "updated_at": { "type": "string", "format": "date-time" },
           "event": {
@@ -473,6 +598,7 @@
           "id",
           "name",
           "format",
+          "format_meta",
           "status",
           "updated_at",
           "event",

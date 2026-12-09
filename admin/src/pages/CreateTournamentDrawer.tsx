@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ChevronDown, ChevronRight } from 'lucide-react';
 import { FormDrawer } from '@/components/FormDrawer';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -13,15 +12,29 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { NumberInput } from '@/components/NumberInput';
+import { TournamentConfigFields } from '@/components/tournaments/TournamentConfigFields';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import {
-  DEFAULT_TABLETOP_TOUR_CONFIG,
-  formatFourPlayerBreakdown,
+  defaultConfigForFormat,
   TOURNAMENT_FORMAT_META,
+  TOURNAMENT_FORMAT_ORDER,
+  validateConfigForFormat,
 } from '@/lib/tournaments';
+import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
-import type { Event, TabletopTourConfig, TournamentBase, TournamentFormat } from '@/lib/types';
+import type {
+  Event,
+  SchedulingMode,
+  TournamentBase,
+  TournamentConfig,
+  TournamentFormat,
+} from '@/lib/types';
+
+const MODE_TAG: Record<SchedulingMode, string> = {
+  upfront: 'Full schedule',
+  round_by_round: 'Round by round',
+  ad_hoc: 'Log on the fly',
+};
 
 export default function CreateTournamentDrawer() {
   const navigate = useNavigate();
@@ -34,19 +47,12 @@ export default function CreateTournamentDrawer() {
   const [name, setName] = useState('');
   const [nameEditedManually, setNameEditedManually] = useState(false);
   const [format, setFormat] = useState<TournamentFormat>('tabletop_tour');
+  const [config, setConfig] = useState<TournamentConfig>(() =>
+    defaultConfigForFormat('tabletop_tour'),
+  );
   const [notes, setNotes] = useState('');
   const [includeHosts, setIncludeHosts] = useState(false);
   const [includePending, setIncludePending] = useState(false);
-
-  const [rulesOpen, setRulesOpen] = useState(false);
-  const [minScore, setMinScore] = useState<number | null>(DEFAULT_TABLETOP_TOUR_CONFIG.min_score);
-  const [maxScore, setMaxScore] = useState<number | null>(DEFAULT_TABLETOP_TOUR_CONFIG.max_score);
-  const [bonusMultiplier, setBonusMultiplier] = useState<number | null>(
-    DEFAULT_TABLETOP_TOUR_CONFIG.bonus_multiplier,
-  );
-  const [bonusPoints, setBonusPoints] = useState<number | null>(
-    DEFAULT_TABLETOP_TOUR_CONFIG.bonus_points,
-  );
 
   const [saving, setSaving] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
@@ -87,47 +93,46 @@ export default function CreateTournamentDrawer() {
     }
   }
 
-  const configDraft: Partial<TabletopTourConfig> = useMemo(
-    () => ({
-      min_score: minScore ?? DEFAULT_TABLETOP_TOUR_CONFIG.min_score,
-      max_score: maxScore ?? DEFAULT_TABLETOP_TOUR_CONFIG.max_score,
-      bonus_multiplier: bonusMultiplier ?? DEFAULT_TABLETOP_TOUR_CONFIG.bonus_multiplier,
-      bonus_points: bonusPoints ?? DEFAULT_TABLETOP_TOUR_CONFIG.bonus_points,
-    }),
-    [minScore, maxScore, bonusMultiplier, bonusPoints],
+  function handleFormatChange(nextFormat: TournamentFormat) {
+    setFormat(nextFormat);
+    setConfig(defaultConfigForFormat(nextFormat));
+    const chosen = events.find((e) => e.id === eventId);
+    if (chosen && !nameEditedManually) {
+      setName(`${chosen.name} — ${TOURNAMENT_FORMAT_META[nextFormat].label}`);
+    }
+  }
+
+  const configValidation = useMemo(
+    () => validateConfigForFormat(format, config),
+    [format, config],
   );
 
   const errors = useMemo(() => {
     const errs: Record<string, string> = {};
     if (!eventId) errs.event_id = 'Please pick the event this tournament belongs to.';
     if (!name.trim()) errs.name = 'Please enter a tournament name.';
-    const min = minScore ?? DEFAULT_TABLETOP_TOUR_CONFIG.min_score;
-    const max = maxScore ?? DEFAULT_TABLETOP_TOUR_CONFIG.max_score;
-    const mult = bonusMultiplier ?? DEFAULT_TABLETOP_TOUR_CONFIG.bonus_multiplier;
-    const bonus = bonusPoints ?? DEFAULT_TABLETOP_TOUR_CONFIG.bonus_points;
-    if (!(max > min)) errs.scoring = 'Max score must be greater than min score.';
-    else if (!(mult > 0)) errs.scoring = 'Bonus multiplier must be greater than 0.';
-    else if (bonus < 0) errs.scoring = 'Bonus points cannot be negative.';
+    if (!configValidation.ok) errs.config = configValidation.error;
     return errs;
-  }, [eventId, name, minScore, maxScore, bonusMultiplier, bonusPoints]);
+  }, [eventId, name, configValidation]);
 
   const errorCount = Object.keys(errors).length;
 
-  const dirty =
-    Boolean(eventId && eventId !== prefillEventId) ||
-    nameEditedManually ||
-    notes.trim().length > 0 ||
-    includeHosts ||
-    includePending ||
-    minScore !== DEFAULT_TABLETOP_TOUR_CONFIG.min_score ||
-    maxScore !== DEFAULT_TABLETOP_TOUR_CONFIG.max_score ||
-    bonusMultiplier !== DEFAULT_TABLETOP_TOUR_CONFIG.bonus_multiplier ||
-    bonusPoints !== DEFAULT_TABLETOP_TOUR_CONFIG.bonus_points;
+  const dirty = useMemo(() => {
+    const defaultCfg = defaultConfigForFormat(format);
+    return (
+      Boolean(eventId && eventId !== prefillEventId) ||
+      nameEditedManually ||
+      format !== 'tabletop_tour' ||
+      notes.trim().length > 0 ||
+      includeHosts ||
+      includePending ||
+      JSON.stringify(config) !== JSON.stringify(defaultCfg)
+    );
+  }, [eventId, prefillEventId, nameEditedManually, format, notes, includeHosts, includePending, config]);
 
   async function save() {
     setShowErrors(true);
-    if (errorCount > 0) {
-      if (errors.scoring) setRulesOpen(true);
+    if (errorCount > 0 || !configValidation.ok) {
       return;
     }
 
@@ -143,12 +148,7 @@ export default function CreateTournamentDrawer() {
           event_id: eventId,
           name: name.trim(),
           format,
-          config: {
-            min_score: minScore ?? DEFAULT_TABLETOP_TOUR_CONFIG.min_score,
-            max_score: maxScore ?? DEFAULT_TABLETOP_TOUR_CONFIG.max_score,
-            bonus_multiplier: bonusMultiplier ?? DEFAULT_TABLETOP_TOUR_CONFIG.bonus_multiplier,
-            bonus_points: bonusPoints ?? DEFAULT_TABLETOP_TOUR_CONFIG.bonus_points,
-          },
+          config: configValidation.config,
           notes: notes.trim() || null,
           include_hosts: includeHosts,
           include_pending: includePending,
@@ -226,7 +226,7 @@ export default function CreateTournamentDrawer() {
             setName(e.target.value);
             setNameEditedManually(true);
           }}
-          placeholder="e.g. Sunday Meetup — Tabletop Tour"
+          placeholder={`e.g. Sunday Meetup — ${TOURNAMENT_FORMAT_META[format].label}`}
           className="mt-1"
         />
         {showErrors && errors.name && (
@@ -234,106 +234,51 @@ export default function CreateTournamentDrawer() {
         )}
       </div>
 
-      <div>
+      <div className="space-y-2">
         <Label>Format</Label>
-        <Select
-          value={format}
-          onValueChange={(v) => setFormat(v as TournamentFormat)}
+        <div
+          role="radiogroup"
+          aria-label="Tournament format"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-2"
         >
-          <SelectTrigger className="w-full mt-1">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {(Object.keys(TOURNAMENT_FORMAT_META) as TournamentFormat[]).map((key) => (
-              <SelectItem key={key} value={key}>
-                {TOURNAMENT_FORMAT_META[key].label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <p className="text-xs text-muted-foreground mt-1">
+          {TOURNAMENT_FORMAT_ORDER.map((key) => {
+            const meta = TOURNAMENT_FORMAT_META[key];
+            const selected = format === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => handleFormatChange(key)}
+                className={cn(
+                  'text-left rounded-lg border p-2.5 transition-all',
+                  selected
+                    ? 'border-primary bg-primary/8 ring-1 ring-primary'
+                    : 'bg-card hover:bg-muted/50 border-border',
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium">{meta.label}</span>
+                  <span className="text-[10px] rounded-full bg-muted px-2 py-0.5 text-muted-foreground shrink-0">
+                    {MODE_TAG[meta.schedulingMode]}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-xs text-muted-foreground">
           {TOURNAMENT_FORMAT_META[format].description}
         </p>
       </div>
 
-      <div className="rounded-md border bg-card">
-        <button
-          type="button"
-          onClick={() => setRulesOpen((o) => !o)}
-          className="w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium text-left hover:bg-muted/40 rounded-md"
-          aria-expanded={rulesOpen}
-        >
-          <span className="flex items-center gap-1.5">
-            {rulesOpen ? (
-              <ChevronDown className="h-4 w-4 text-muted-foreground" />
-            ) : (
-              <ChevronRight className="h-4 w-4 text-muted-foreground" />
-            )}
-            Scoring rules
-          </span>
-          <span className="text-xs font-normal text-muted-foreground">
-            {minScore ?? 20}–{maxScore ?? 80} pts · +{bonusPoints ?? 10} at {bonusMultiplier ?? 1.5}×
-          </span>
-        </button>
-
-        <div className="px-3 pb-2.5 text-xs text-muted-foreground border-t pt-2 bg-muted/20">
-          4-player table preview: <span className="text-foreground font-medium">{formatFourPlayerBreakdown(configDraft)}</span>
-        </div>
-
-        {rulesOpen && (
-          <div className="px-3 pb-3 pt-2 border-t space-y-3">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <Label htmlFor="cfg-max-score" className="text-xs">
-                  1st place points (max)
-                </Label>
-                <NumberInput
-                  id="cfg-max-score"
-                  value={maxScore}
-                  onChange={setMaxScore}
-                  className="mt-1"
-                />
-              </div>
-              <div>
-                <Label htmlFor="cfg-min-score" className="text-xs">
-                  Last place points (min)
-                </Label>
-                <NumberInput
-                  id="cfg-min-score"
-                  value={minScore}
-                  onChange={setMinScore}
-                  className="mt-1"
-                />
-              </div>
-              <div>
-                <Label htmlFor="cfg-bonus-mult" className="text-xs">
-                  Bonus threshold (× table avg)
-                </Label>
-                <NumberInput
-                  id="cfg-bonus-mult"
-                  value={bonusMultiplier}
-                  onChange={setBonusMultiplier}
-                  className="mt-1"
-                />
-              </div>
-              <div>
-                <Label htmlFor="cfg-bonus-pts" className="text-xs">
-                  Bonus points (+)
-                </Label>
-                <NumberInput
-                  id="cfg-bonus-pts"
-                  value={bonusPoints}
-                  onChange={setBonusPoints}
-                  className="mt-1"
-                />
-              </div>
-            </div>
-            {showErrors && errors.scoring && (
-              <p className="text-xs text-destructive">{errors.scoring}</p>
-            )}
-          </div>
-        )}
-      </div>
+      <TournamentConfigFields
+        format={format}
+        value={config}
+        onChange={setConfig}
+        error={showErrors ? errors.config ?? null : null}
+      />
 
       <div className="rounded-md border p-3 space-y-2.5">
         <div className="text-sm font-medium">Initial roster import</div>

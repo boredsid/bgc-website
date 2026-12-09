@@ -85,10 +85,15 @@ import {
   handleAddTournamentPlayer,
   handleUpdateTournamentPlayer,
   handleDeleteTournamentPlayer,
+  handleSetTournamentPlayerSeeds,
   handleGenerateTournamentSchedule,
+  handleGenerateNextRound,
+  handleDeleteLastRound,
   handleSwapTournamentPlayers,
   handleSaveTableScores,
   handleClearTableScores,
+  handleLogOpenPlayTable,
+  handleDeleteOpenPlayTable,
   handleExportTournament,
 } from './admin/tournaments';
 import { resolveRole } from './guest/auth';
@@ -520,6 +525,21 @@ export default {
           }
 
           if (!adminResponse) {
+            const tournamentPlayerSeedsMatch = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/players\/seeds$/);
+            if (tournamentPlayerSeedsMatch) {
+              const tournamentId = tournamentPlayerSeedsMatch[1];
+              if (request.method === 'POST') {
+                adminResponse = await handleSetTournamentPlayerSeeds(tournamentId, request, env, gate.admin.email);
+              } else {
+                adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), {
+                  status: 405,
+                  headers: { 'Content-Type': 'application/json' },
+                });
+              }
+            }
+          }
+
+          if (!adminResponse) {
             const tournamentPlayerMatch = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/players\/([^/]+)$/);
             if (tournamentPlayerMatch) {
               const [, tournamentId, tpId] = tournamentPlayerMatch;
@@ -567,11 +587,41 @@ export default {
           }
 
           if (!adminResponse) {
+            const tournamentNextRoundMatch = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/rounds\/next$/);
+            if (tournamentNextRoundMatch) {
+              const tournamentId = tournamentNextRoundMatch[1];
+              if (request.method === 'POST') {
+                adminResponse = await handleGenerateNextRound(tournamentId, request, env, gate.admin.email);
+              } else {
+                adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), {
+                  status: 405,
+                  headers: { 'Content-Type': 'application/json' },
+                });
+              }
+            }
+          }
+
+          if (!adminResponse) {
             const tournamentSwapMatch = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/rounds\/([^/]+)\/swap$/);
             if (tournamentSwapMatch) {
               const [, tournamentId, roundId] = tournamentSwapMatch;
               if (request.method === 'POST') {
                 adminResponse = await handleSwapTournamentPlayers(tournamentId, roundId, request, env, gate.admin.email);
+              } else {
+                adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), {
+                  status: 405,
+                  headers: { 'Content-Type': 'application/json' },
+                });
+              }
+            }
+          }
+
+          if (!adminResponse) {
+            const tournamentRoundMatch = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/rounds\/([^/]+)$/);
+            if (tournamentRoundMatch) {
+              const [, tournamentId, roundId] = tournamentRoundMatch;
+              if (request.method === 'DELETE') {
+                adminResponse = await handleDeleteLastRound(tournamentId, roundId, url, env, gate.admin.email);
               } else {
                 adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), {
                   status: 405,
@@ -589,6 +639,36 @@ export default {
                 adminResponse = await handleSaveTableScores(tournamentId, tableId, request, env, gate.admin.email);
               } else if (request.method === 'DELETE') {
                 adminResponse = await handleClearTableScores(tournamentId, tableId, env, gate.admin.email);
+              } else {
+                adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), {
+                  status: 405,
+                  headers: { 'Content-Type': 'application/json' },
+                });
+              }
+            }
+          }
+
+          if (!adminResponse) {
+            const openPlayTableMatch = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/open-play\/tables\/([^/]+)$/);
+            if (openPlayTableMatch) {
+              const [, tournamentId, tableId] = openPlayTableMatch;
+              if (request.method === 'DELETE') {
+                adminResponse = await handleDeleteOpenPlayTable(tournamentId, tableId, env, gate.admin.email);
+              } else {
+                adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), {
+                  status: 405,
+                  headers: { 'Content-Type': 'application/json' },
+                });
+              }
+            }
+          }
+
+          if (!adminResponse) {
+            const openPlayTablesMatch = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/open-play\/tables$/);
+            if (openPlayTablesMatch) {
+              const tournamentId = openPlayTablesMatch[1];
+              if (request.method === 'POST') {
+                adminResponse = await handleLogOpenPlayTable(tournamentId, request, env, gate.admin.email);
               } else {
                 adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), {
                   status: 405,

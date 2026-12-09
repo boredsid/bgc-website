@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  AlertTriangle,
   ArrowLeft,
   ExternalLink,
   Globe,
@@ -29,30 +28,42 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { NumberInput } from '@/components/NumberInput';
 import { EventWhen } from '@/components/EventWhen';
 import { TournamentStatusBadge } from '@/components/tournaments/TournamentStatusBadge';
 import { TournamentSetupTab } from '@/components/tournaments/TournamentSetupTab';
 import { TournamentRoundsTab } from '@/components/tournaments/TournamentRoundsTab';
 import { TournamentLeaderboardTab } from '@/components/tournaments/TournamentLeaderboardTab';
+import { TournamentConfigFields } from '@/components/tournaments/TournamentConfigFields';
 import { ApiError, fetchAdmin, showApiError } from '@/lib/api';
 import { useRevalidate } from '@/lib/revalidate';
 import {
-  DEFAULT_TABLETOP_TOUR_CONFIG,
-  formatFourPlayerBreakdown,
+  defaultConfigForFormat,
+  normalizeConfigForFormat,
   TOURNAMENT_FORMAT_META,
   TOURNAMENT_STATUS_META,
+  validateConfigForFormat,
 } from '@/lib/tournaments';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
-import type { TournamentDetailPayload, TournamentStatus } from '@/lib/types';
+import type {
+  TournamentConfig,
+  TournamentDetailPayload,
+  TournamentFormat,
+  TournamentStatus,
+} from '@/lib/types';
 
 type TabKey = 'setup' | 'rounds' | 'leaderboard';
 
-function defaultTabForStatus(status: TournamentStatus): TabKey {
+function defaultTabForStatus(status: TournamentStatus, _format: TournamentFormat): TabKey {
   if (status === 'completed') return 'leaderboard';
   if (status === 'scheduled' || status === 'in_progress') return 'rounds';
   return 'setup';
+}
+
+function roundsTabLabel(format: TournamentFormat): string {
+  if (format === 'open_play') return 'Games Log';
+  if (format === 'knockout') return 'Bracket & Matches';
+  return 'Rounds & Tables';
 }
 
 export default function TournamentDetail() {
@@ -70,18 +81,10 @@ export default function TournamentDetail() {
   const [editNotes, setEditNotes] = useState('');
   const [editStatus, setEditStatus] = useState<TournamentStatus>('draft');
   const [editPublic, setEditPublic] = useState(false);
-  const [editMinScore, setEditMinScore] = useState<number | null>(
-    DEFAULT_TABLETOP_TOUR_CONFIG.min_score,
+  const [editConfig, setEditConfig] = useState<TournamentConfig>(() =>
+    defaultConfigForFormat('tabletop_tour'),
   );
-  const [editMaxScore, setEditMaxScore] = useState<number | null>(
-    DEFAULT_TABLETOP_TOUR_CONFIG.max_score,
-  );
-  const [editBonusMult, setEditBonusMult] = useState<number | null>(
-    DEFAULT_TABLETOP_TOUR_CONFIG.bonus_multiplier,
-  );
-  const [editBonusPts, setEditBonusPts] = useState<number | null>(
-    DEFAULT_TABLETOP_TOUR_CONFIG.bonus_points,
-  );
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
 
   // Delete confirmation dialog state
@@ -120,7 +123,9 @@ export default function TournamentDetail() {
     if (urlTab === 'setup' || urlTab === 'rounds' || urlTab === 'leaderboard') {
       return urlTab;
     }
-    return detail ? defaultTabForStatus(detail.tournament.status) : 'setup';
+    return detail
+      ? defaultTabForStatus(detail.tournament.status, detail.tournament.format)
+      : 'setup';
   }, [urlTab, detail]);
 
   function setTab(next: TabKey) {
@@ -136,10 +141,8 @@ export default function TournamentDetail() {
     setEditNotes(t.notes ?? '');
     setEditStatus(t.status);
     setEditPublic(t.is_public);
-    setEditMinScore(t.config.min_score);
-    setEditMaxScore(t.config.max_score);
-    setEditBonusMult(t.config.bonus_multiplier);
-    setEditBonusPts(t.config.bonus_points);
+    setEditConfig(normalizeConfigForFormat(t.format, t.config));
+    setSettingsError(null);
     setSettingsOpen(true);
   }
 
@@ -148,16 +151,12 @@ export default function TournamentDetail() {
     [detail],
   );
 
-  const scoringConfigChanged = useMemo(() => {
+  const configChanged = useMemo(() => {
     if (!detail) return false;
-    const c = detail.tournament.config;
-    return (
-      editMinScore !== c.min_score ||
-      editMaxScore !== c.max_score ||
-      editBonusMult !== c.bonus_multiplier ||
-      editBonusPts !== c.bonus_points
-    );
-  }, [detail, editMinScore, editMaxScore, editBonusMult, editBonusPts]);
+    const orig = normalizeConfigForFormat(detail.tournament.format, detail.tournament.config);
+    const curr = normalizeConfigForFormat(detail.tournament.format, editConfig);
+    return JSON.stringify(orig) !== JSON.stringify(curr);
+  }, [detail, editConfig]);
 
   async function saveSettings() {
     if (!detail) return;
@@ -165,23 +164,14 @@ export default function TournamentDetail() {
       toast.error('Please enter a tournament name.');
       return;
     }
-    const min = editMinScore ?? DEFAULT_TABLETOP_TOUR_CONFIG.min_score;
-    const max = editMaxScore ?? DEFAULT_TABLETOP_TOUR_CONFIG.max_score;
-    const mult = editBonusMult ?? DEFAULT_TABLETOP_TOUR_CONFIG.bonus_multiplier;
-    const pts = editBonusPts ?? DEFAULT_TABLETOP_TOUR_CONFIG.bonus_points;
-    if (!(max > min)) {
-      toast.error('Max score must be greater than min score.');
-      return;
-    }
-    if (!(mult > 0)) {
-      toast.error('Bonus multiplier must be greater than 0.');
-      return;
-    }
-    if (pts < 0) {
-      toast.error('Bonus points cannot be negative.');
+    const validated = validateConfigForFormat(detail.tournament.format, editConfig);
+    if (!validated.ok) {
+      setSettingsError(validated.error);
+      toast.error(validated.error);
       return;
     }
 
+    setSettingsError(null);
     setSavingSettings(true);
     try {
       const updated = await fetchAdmin<TournamentDetailPayload>(
@@ -193,19 +183,14 @@ export default function TournamentDetail() {
             notes: editNotes.trim() || null,
             status: editStatus,
             is_public: editPublic,
-            config: {
-              min_score: min,
-              max_score: max,
-              bonus_multiplier: mult,
-              bonus_points: pts,
-            },
+            config: validated.config,
           }),
         },
       );
       setDetail(updated);
       setSettingsOpen(false);
       toast.success(
-        scoringConfigChanged && hasScoredTables
+        configChanged && hasScoredTables
           ? 'Settings saved and scores recomputed'
           : 'Tournament settings saved',
       );
@@ -280,6 +265,7 @@ export default function TournamentDetail() {
   const totalTablesScored = detail.rounds.reduce((sum, r) => sum + r.tables_scored, 0);
   const totalTables = detail.rounds.reduce((sum, r) => sum + r.tables_total, 0);
   const publicUrl = `https://boardgamecompany.in/leaderboard?tournament=${tournament.id}`;
+  const isOpenPlay = tournament.format === 'open_play';
 
   async function handleCopyPublicLink() {
     try {
@@ -376,11 +362,19 @@ export default function TournamentDetail() {
               : 'border-transparent text-muted-foreground hover:text-foreground',
           )}
         >
-          <span>Rounds &amp; Tables</span>
-          {totalTables > 0 && (
-            <span className="text-[11px] rounded-full bg-muted px-1.5 py-0.25 text-muted-foreground">
-              {totalTablesScored}/{totalTables}
-            </span>
+          <span>{roundsTabLabel(tournament.format)}</span>
+          {isOpenPlay ? (
+            totalTablesScored > 0 && (
+              <span className="text-[11px] rounded-full bg-muted px-1.5 py-0.25 text-muted-foreground">
+                {totalTablesScored}
+              </span>
+            )
+          ) : (
+            totalTables > 0 && (
+              <span className="text-[11px] rounded-full bg-muted px-1.5 py-0.25 text-muted-foreground">
+                {totalTablesScored}/{totalTables}
+              </span>
+            )
           )}
         </button>
         <button
@@ -454,7 +448,9 @@ export default function TournamentDetail() {
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground mt-1">
-                Mark Completed when all rounds finish, or switch back to In Progress to reopen scoring.
+                {isOpenPlay
+                  ? 'Mark Completed when the ladder wraps up, or keep In Progress while logging games.'
+                  : 'Mark Completed when all rounds finish, or switch back to In Progress to reopen scoring.'}
               </p>
             </div>
 
@@ -491,76 +487,18 @@ export default function TournamentDetail() {
               )}
             </div>
 
-            <div className="rounded-md border p-3 space-y-3">
-              <div className="text-sm font-medium">Scoring rules</div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <Label htmlFor="settings-max" className="text-xs">
-                    1st place (max)
-                  </Label>
-                  <NumberInput
-                    id="settings-max"
-                    value={editMaxScore}
-                    onChange={setEditMaxScore}
-                    className="mt-1"
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="settings-min" className="text-xs">
-                    Last place (min)
-                  </Label>
-                  <NumberInput
-                    id="settings-min"
-                    value={editMinScore}
-                    onChange={setEditMinScore}
-                    className="mt-1"
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="settings-mult" className="text-xs">
-                    Bonus threshold (× avg)
-                  </Label>
-                  <NumberInput
-                    id="settings-mult"
-                    value={editBonusMult}
-                    onChange={setEditBonusMult}
-                    className="mt-1"
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="settings-bonus" className="text-xs">
-                    Bonus points (+)
-                  </Label>
-                  <NumberInput
-                    id="settings-bonus"
-                    value={editBonusPts}
-                    onChange={setEditBonusPts}
-                    className="mt-1"
-                  />
-                </div>
-              </div>
-              <div className="text-xs text-muted-foreground">
-                4-player preview:{' '}
-                <span className="text-foreground font-medium">
-                  {formatFourPlayerBreakdown({
-                    min_score: editMinScore ?? DEFAULT_TABLETOP_TOUR_CONFIG.min_score,
-                    max_score: editMaxScore ?? DEFAULT_TABLETOP_TOUR_CONFIG.max_score,
-                    bonus_multiplier:
-                      editBonusMult ?? DEFAULT_TABLETOP_TOUR_CONFIG.bonus_multiplier,
-                    bonus_points: editBonusPts ?? DEFAULT_TABLETOP_TOUR_CONFIG.bonus_points,
-                  })}
-                </span>
-              </div>
-              {hasScoredTables && scoringConfigChanged && (
-                <div className="rounded-md bg-amber-50 border border-amber-200 p-2 text-xs text-amber-950 flex items-start gap-2">
-                  <AlertTriangle className="h-3.5 w-3.5 text-amber-700 shrink-0 mt-0.5" />
-                  <span>
-                    Saving new scoring rules will automatically recompute scores for all{' '}
-                    {totalTablesScored} already-scored tables and update the leaderboard.
-                  </span>
-                </div>
-              )}
-            </div>
+            <TournamentConfigFields
+              format={tournament.format}
+              value={editConfig}
+              onChange={(next) => {
+                setEditConfig(next);
+                setSettingsError(null);
+              }}
+              error={settingsError}
+              defaultRulesOpen={tournament.format === 'tabletop_tour'}
+              showRecomputeWarning={hasScoredTables && configChanged}
+              scoredTablesCount={totalTablesScored}
+            />
 
             <div>
               <Label htmlFor="settings-notes">Notes (optional)</Label>
@@ -578,8 +516,8 @@ export default function TournamentDetail() {
               <div className="text-sm font-medium text-destructive">Delete tournament</div>
               <p className="text-xs text-muted-foreground">
                 Permanently deletes this tournament, its {detail.games.length} selected games,{' '}
-                {detail.players.length} roster entries, and all {detail.rounds.length} rounds.
-                Event registrations are never touched.
+                {detail.players.length} roster entries, and all {detail.rounds.length}{' '}
+                {isOpenPlay ? 'logged games' : 'rounds'}. Event registrations are never touched.
               </p>
               <Button
                 type="button"
@@ -628,7 +566,7 @@ export default function TournamentDetail() {
               <p className="text-destructive font-medium">
                 This tournament is {TOURNAMENT_STATUS_META[tournament.status].label.toLowerCase()}
                 {totalTablesScored > 0
-                  ? ` and has ${totalTablesScored} scored table${totalTablesScored === 1 ? '' : 's'}`
+                  ? ` and has ${totalTablesScored} scored ${isOpenPlay ? 'game' : 'table'}${totalTablesScored === 1 ? '' : 's'}`
                   : ''}
                 . All scores and standings will be permanently lost.
               </p>
@@ -636,7 +574,8 @@ export default function TournamentDetail() {
               <p>
                 This removes the tournament, {detail.games.length} selected game
                 {detail.games.length === 1 ? '' : 's'}, {detail.players.length} roster entr
-                {detail.players.length === 1 ? 'y' : 'ies'}, and {detail.rounds.length} round
+                {detail.players.length === 1 ? 'y' : 'ies'}, and {detail.rounds.length}{' '}
+                {isOpenPlay ? 'logged game' : 'round'}
                 {detail.rounds.length === 1 ? '' : 's'}.
               </p>
             )}
