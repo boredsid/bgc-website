@@ -158,6 +158,7 @@ export interface SummaryCard {
   event: Event;
   totals: { pending: number; confirmed: number; cancelled: number };
   guild_member_count: number;
+  host_count?: number; // confirmed community host seats; missing from workers deployed before it existed
   capacity_used: number;
   custom_question_summary: Record<string, QuestionSummary>;
 }

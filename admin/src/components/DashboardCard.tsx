@@ -9,7 +9,7 @@ import type { SummaryCard, CustomQuestion, QuestionSummary } from '@/lib/types';
 interface Props { summary: SummaryCard }
 
 export default function DashboardCard({ summary }: Props) {
-  const { event, totals, guild_member_count, capacity_used, custom_question_summary } = summary;
+  const { event, totals, guild_member_count, host_count, capacity_used, custom_question_summary } = summary;
   const fillPct = event.capacity > 0 ? Math.min(100, Math.round((capacity_used / event.capacity) * 100)) : 0;
   const questions: CustomQuestion[] = (event.custom_questions || []) as CustomQuestion[];
   const [breakdownOpen, setBreakdownOpen] = useState(false);
@@ -50,11 +50,15 @@ export default function DashboardCard({ summary }: Props) {
       </CardHeader>
       <CardContent className="space-y-3">
         <div className="text-sm text-muted-foreground">{event.venue_name || ''}</div>
-        <div className="flex gap-4 text-sm">
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
           <span><strong>{totals.confirmed}</strong> confirmed</span>
           <span><strong>{totals.pending}</strong> pending</span>
           <span><strong>{totals.cancelled}</strong> cancelled</span>
           <span><strong>{guild_member_count}</strong> guild</span>
+          {/* Absent until the worker that sends it is deployed; hide rather than show a false 0. */}
+          {typeof host_count === 'number' && (
+            <span><strong>{host_count}</strong> {host_count === 1 ? 'host' : 'hosts'}</span>
+          )}
         </div>
         <div className="space-y-1">
           <div className="text-xs text-muted-foreground">{capacity_used} / {event.capacity} seats</div>

@@ -17,6 +17,7 @@ export interface RegRow {
   seats: number;
   payment_status: 'pending' | 'confirmed' | 'cancelled';
   custom_answers: Record<string, string | boolean> | null;
+  is_community_host?: boolean;
 }
 
 export type QuestionSummary =
@@ -28,6 +29,7 @@ export interface SummaryCard {
   event: EventRow;
   totals: { pending: number; confirmed: number; cancelled: number };
   guild_member_count: number;
+  host_count: number;
   capacity_used: number;
   custom_question_summary: Record<string, QuestionSummary>;
 }
@@ -36,6 +38,7 @@ export function aggregateRegistrations(event: EventRow, regs: RegRow[], guildUse
   const totals = { pending: 0, confirmed: 0, cancelled: 0 };
   let capacity_used = 0;
   let guild_member_count = 0;
+  let host_count = 0;
   const cqs: Record<string, QuestionSummary> = {};
 
   for (const q of event.custom_questions || []) {
@@ -51,13 +54,17 @@ export function aggregateRegistrations(event: EventRow, regs: RegRow[], guildUse
   for (const r of regs) {
     // totals = seats per status (not row count). capacity_used and
     // custom-question aggregation count every non-cancelled seat — pending
-    // seats are real holds. guild_member_count stays confirmed-only.
+    // seats are real holds. guild_member_count and host_count stay
+    // confirmed-only.
     totals[r.payment_status] += r.seats;
     if (r.payment_status === 'cancelled') continue;
     capacity_used += r.seats;
 
     if (r.payment_status === 'confirmed' && r.user_id && guildUserIds.has(r.user_id)) {
       guild_member_count += r.seats;
+    }
+    if (r.payment_status === 'confirmed' && r.is_community_host) {
+      host_count += r.seats;
     }
 
     for (const q of event.custom_questions || []) {
@@ -78,7 +85,7 @@ export function aggregateRegistrations(event: EventRow, regs: RegRow[], guildUse
     }
   }
 
-  return { event, totals, guild_member_count, capacity_used, custom_question_summary: cqs };
+  return { event, totals, guild_member_count, host_count, capacity_used, custom_question_summary: cqs };
 }
 
 export async function handleSummary(env: Env): Promise<Response> {
@@ -101,7 +108,7 @@ export async function handleSummary(env: Env): Promise<Response> {
   const eventIds = allEvents.map((e: any) => e.id);
   const { data: regs, error: rErr } = await supabase
     .from('registrations')
-    .select('id, event_id, user_id, seats, payment_status, custom_answers')
+    .select('id, event_id, user_id, seats, payment_status, custom_answers, is_community_host')
     .in('event_id', eventIds);
   if (rErr) return jsonResponse({ error: 'Failed to load registrations' }, 500);
 

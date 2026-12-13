@@ -36,6 +36,18 @@ describe('aggregateRegistrations', () => {
     expect(summary.guild_member_count).toBe(2); // r1 has 2 seats, user u1 in guild
   });
 
+  it('host_count sums seats of confirmed community host registrations only', () => {
+    const withHosts: RegRow[] = [
+      ...regs,
+      { id: 'r5', user_id: 'u5', seats: 1, payment_status: 'confirmed', custom_answers: null, is_community_host: true },
+      { id: 'r6', user_id: 'u6', seats: 2, payment_status: 'confirmed', custom_answers: null, is_community_host: true },
+      { id: 'r7', user_id: 'u7', seats: 1, payment_status: 'cancelled', custom_answers: null, is_community_host: true },
+      { id: 'r8', user_id: 'u8', seats: 1, payment_status: 'pending', custom_answers: null, is_community_host: true },
+    ];
+    expect(aggregateRegistrations(event, withHosts, guildUserIds).host_count).toBe(3); // r5 + r6
+    expect(aggregateRegistrations(event, regs, guildUserIds).host_count).toBe(0);
+  });
+
   it('aggregates select answers by seats from confirmed and pending (excludes cancelled)', () => {
     const summary = aggregateRegistrations(event, regs, guildUserIds);
     const meal = summary.custom_question_summary.meal;
