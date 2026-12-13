@@ -14,9 +14,13 @@ export function classifyQuery(raw: string): Query | null {
 
 export interface SearchResults {
   registrations: Array<{
-    id: string; name: string; phone: string;
+    id: string; name: string; phone: string; email: string | null;
     event_id: string; event_name: string | null;
     payment_status: 'pending' | 'confirmed' | 'cancelled';
+    email_status: 'sending' | 'sent' | 'failed' | null;
+    email_sent_at: string | null;
+    email_error: string | null;
+    created_at: string;
   }>;
   guild_members: Array<{
     id: string; user_id: string;
@@ -60,7 +64,7 @@ export async function handleSearch(request: Request, env: Env): Promise<Response
   const [regsRes, usersRes] = await Promise.all([
     supabase
       .from('registrations')
-      .select('id, name, phone, event_id, payment_status, events(name)')
+      .select('id, name, phone, email, event_id, payment_status, email_status, email_sent_at, email_error, created_at, events(name)')
       .or(filter)
       .limit(10),
     supabase
@@ -76,10 +80,14 @@ export async function handleSearch(request: Request, env: Env): Promise<Response
   }
 
   const regs: SearchResults['registrations'] = (regsRes.data || []).map((r: any) => ({
-    id: r.id, name: r.name, phone: r.phone,
+    id: r.id, name: r.name, phone: r.phone, email: r.email ?? null,
     event_id: r.event_id,
     event_name: r.events?.name ?? null,
     payment_status: r.payment_status,
+    email_status: r.email_status ?? null,
+    email_sent_at: r.email_sent_at ?? null,
+    email_error: r.email_error ?? null,
+    created_at: r.created_at,
   }));
 
   const users: SearchResults['users'] = (usersRes.data || []) as SearchResults['users'];

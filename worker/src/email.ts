@@ -1,3 +1,4 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Env } from './index';
 import {
   renderDdSubmissionEmail,
@@ -11,6 +12,12 @@ import {
   type WaitlistEmailPayload,
 } from './email-templates';
 import { redactEmails, sendViaResend } from './resend';
+
+export interface EmailDeliveryResult {
+  ok: boolean;
+  provider?: 'resend' | 'apps_script';
+  error?: string;
+}
 
 export type {
   DdSubmissionEmailPayload,
@@ -62,33 +69,37 @@ async function deliver(
   payload: object,
   render: () => RenderedEmail,
   env: Env,
-): Promise<void> {
+): Promise<EmailDeliveryResult> {
   const apiKey = resendKey(env);
   if (!apiKey) {
-    await postToAppsScript({ type, ...payload }, env);
-    return;
+    const res = await postToAppsScript({ type, ...payload }, env);
+    return res.ok ? { ok: true, provider: 'apps_script' } : { ok: false, error: res.error };
   }
 
   let ambiguous = false;
   let rendered: RenderedEmail | null = null;
+  let primaryError: string | undefined;
   try {
     rendered = render();
   } catch (err) {
-    console.error(`[email] could not render ${type}: ${err instanceof Error ? err.message : String(err)}`);
+    const msg = err instanceof Error ? err.message : String(err);
+    primaryError = `Could not render email: ${msg}`;
+    console.error(`[email] could not render ${type}: ${msg}`);
   }
   if (rendered) {
     const result = await sendViaResend(apiKey, rendered, type);
     if (result.ok) {
       console.log(`[email] sent via resend type=${type} id=${result.id ?? 'unknown'}`);
-      return;
+      return { ok: true, provider: 'resend' };
     }
     ambiguous = Boolean(result.ambiguous);
+    primaryError = result.error || (result.status ? `Resend HTTP ${result.status}` : 'Resend request failed');
     console.error(`[email] resend failed type=${type} status=${result.status ?? 'no response'} ${result.error ?? ''}`.trim());
   }
 
   if (!appsScriptConfigured(env)) {
     console.error(`[email] no apps script fallback configured; email not sent type=${type}`);
-    return;
+    return { ok: false, error: primaryError || 'Email delivery failed' };
   }
   // When Resend may already have accepted the email, sending it again risks a
   // duplicate; a duplicate is better than a customer getting nothing.
@@ -99,14 +110,17 @@ async function deliver(
   );
   try {
     const sent = await postToAppsScript({ type, ...payload }, env, FALLBACK_TIMEOUT_MS);
-    if (sent) {
+    if (sent.ok) {
       console.log(`[email] sent via apps script fallback type=${type}`);
-    } else {
-      console.error(`[email] email not sent type=${type}: apps script fallback refused it`);
+      return { ok: true, provider: 'apps_script' };
     }
+    console.error(`[email] email not sent type=${type}: apps script fallback refused it`);
+    return { ok: false, error: sent.error || primaryError || 'Email delivery failed' };
   } catch (err) {
     const reason = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-    console.error(`[email] email not sent type=${type}: apps script fallback failed: ${redactEmails(reason)}`);
+    const redacted = redactEmails(reason);
+    console.error(`[email] email not sent type=${type}: apps script fallback failed: ${redacted}`);
+    return { ok: false, error: redacted };
   }
 }
 
@@ -117,10 +131,10 @@ async function postToAppsScript(
   body: Record<string, unknown>,
   env: Env,
   timeoutMs?: number,
-): Promise<boolean> {
+): Promise<{ ok: boolean; error?: string }> {
   if (!env.APPS_SCRIPT_URL || !env.APPS_SCRIPT_SECRET) {
     console.error('[email] APPS_SCRIPT_URL or APPS_SCRIPT_SECRET not configured; skipping');
-    return false;
+    return { ok: false, error: 'Email service not configured' };
   }
 
   const controller = timeoutMs === undefined ? null : new AbortController();
@@ -136,8 +150,9 @@ async function postToAppsScript(
 
     if (!res.ok) {
       const text = await res.text().catch(() => '<unreadable>');
-      console.error(`[email] non-OK response: ${res.status} ${redactEmails(text)}`);
-      return false;
+      const redacted = redactEmails(text);
+      console.error(`[email] non-OK response: ${res.status} ${redacted}`);
+      return { ok: false, error: `HTTP ${res.status}: ${redacted}`.trim() };
     }
 
     // The script's errors (e.g. MailApp rejecting an address) can quote the
@@ -145,9 +160,12 @@ async function postToAppsScript(
     const result = await res.json<{ success?: boolean; error?: string }>().catch(() => null);
     if (!result?.success) {
       console.error(`[email] non-success body: ${redactEmails(JSON.stringify(result))}`);
-      return false;
+      return {
+        ok: false,
+        error: result?.error ? redactEmails(result.error) : 'Email service rejected the request',
+      };
     }
-    return true;
+    return { ok: true };
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -158,6 +176,45 @@ export async function sendEventRegistrationEmail(
   env: Env
 ): Promise<void> {
   await deliver('event_registration', payload, () => renderEventRegistrationEmail(payload), env);
+}
+
+/**
+ * Sends a registration confirmation email and records the outcome
+ * (`sent` / `failed`, timestamp, and redacted error) on the registration row.
+ * Never throws so it is safe inside `ctx.waitUntil`.
+ */
+export async function sendEventRegistrationEmailTracked(
+  supabase: SupabaseClient,
+  registrationId: string,
+  payload: EventEmailPayload,
+  env: Env,
+): Promise<EmailDeliveryResult> {
+  let result: EmailDeliveryResult;
+  try {
+    result = await deliver('event_registration', payload, () => renderEventRegistrationEmail(payload), env);
+  } catch (err) {
+    console.error('[email] send error', err);
+    const reason = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    result = { ok: false, error: redactEmails(reason) };
+  }
+
+  const update = result.ok
+    ? { email_status: 'sent', email_sent_at: new Date().toISOString(), email_error: null }
+    : { email_status: 'failed', email_error: redactEmails(result.error || 'Email delivery failed') };
+
+  try {
+    const { error } = await supabase
+      .from('registrations')
+      .update(update)
+      .eq('id', registrationId);
+    if (error) {
+      console.error('[email] failed to update registration email status', error);
+    }
+  } catch (err) {
+    console.error('[email] failed to update registration email status', err);
+  }
+
+  return result;
 }
 
 export async function sendGuildPurchaseEmail(

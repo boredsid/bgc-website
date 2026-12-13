@@ -13,6 +13,7 @@ import { Plus, ChevronDown, MoreVertical } from 'lucide-react';
 import DataTable, { Column } from '@/components/DataTable';
 import MobileCardList, { CardField } from '@/components/MobileCardList';
 import { StatusBadge } from '@/components/StatusBadge';
+import { EmailStatusIcon, resolveEmailStatus } from '@/components/EmailStatusIcon';
 import { PhoneCell } from '@/components/PhoneCell';
 import { RelativeDate } from '@/components/RelativeDate';
 import { ActionSheet, type ActionItem } from '@/components/ActionSheet';
@@ -70,18 +71,27 @@ export default function RegistrationsList() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isGuest, guestEvents.length]);
 
-  const refresh = useCallback(() => {
-    setLoading(true);
+  const loadRegistrations = useCallback((silent: boolean) => {
+    if (!silent) setLoading(true);
     const qs = new URLSearchParams();
     if (eventFilter) qs.set('event_id', eventFilter);
     if (statusFilter) qs.set('status', statusFilter);
     fetchAdmin<{ registrations: Registration[] }>(`/api/admin/registrations?${qs}`)
       .then((r) => setRegs(r.registrations))
-      .catch(showApiError)
-      .finally(() => setLoading(false));
+      .catch((err) => { if (!silent) showApiError(err); })
+      .finally(() => { if (!silent) setLoading(false); });
   }, [eventFilter, statusFilter]);
 
+  const refresh = useCallback(() => loadRegistrations(false), [loadRegistrations]);
+
   useEffect(() => { refresh(); }, [refresh]);
+
+  const hasSendingEmails = regs.some((r) => resolveEmailStatus(r).state === 'sending');
+  useEffect(() => {
+    if (!hasSendingEmails) return;
+    const timer = window.setInterval(() => loadRegistrations(true), 3000);
+    return () => window.clearInterval(timer);
+  }, [hasSendingEmails, loadRegistrations]);
 
   const reloadAll = useCallback(() => { loadEvents(); refresh(); }, [loadEvents, refresh]);
   useRevalidate(reloadAll);
@@ -317,6 +327,21 @@ export default function RegistrationsList() {
       sortable: true, sortValue: (r) => r.payment_status,
     },
     {
+      key: 'email_status', header: 'Email', className: 'w-16 text-center',
+      render: (r) => (
+        <div className="flex justify-center">
+          <EmailStatusIcon
+            status={r.email_status}
+            email={r.email}
+            sentAt={r.email_sent_at}
+            error={r.email_error}
+            createdAt={r.created_at}
+          />
+        </div>
+      ),
+      sortable: true, sortValue: (r) => resolveEmailStatus(r).sortRank,
+    },
+    {
       key: 'created', header: 'Created', render: (r) => <RelativeDate iso={r.created_at} />,
       sortable: true, sortValue: (r) => r.created_at,
     },
@@ -471,7 +496,18 @@ export default function RegistrationsList() {
               rowKey={(r) => r.id}
               onRowClick={(r) => setActionTarget(r)}
               emptyMessage="No registrations match these filters."
-              trailing={(r) => <StatusBadge status={r.payment_status} />}
+              trailing={(r) => (
+                <div className="flex items-center gap-1.5">
+                  <EmailStatusIcon
+                    status={r.email_status}
+                    email={r.email}
+                    sentAt={r.email_sent_at}
+                    error={r.email_error}
+                    createdAt={r.created_at}
+                  />
+                  <StatusBadge status={r.payment_status} />
+                </div>
+              )}
             />
           </div>
           <div className="hidden md:block">

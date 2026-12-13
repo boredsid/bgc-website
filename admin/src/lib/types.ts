@@ -74,6 +74,8 @@ export interface CorporateEvent {
   created_at: string;
 }
 
+export type EmailStatus = 'sending' | 'sent' | 'failed';
+
 export interface Registration {
   id: string;
   event_id: string;
@@ -94,6 +96,9 @@ export interface Registration {
   paid_at: string | null;
   payment_method: FinancePaymentMethod | null;
   payment_recorded_by: string | null;
+  email_status?: EmailStatus | null;
+  email_sent_at?: string | null;
+  email_error?: string | null;
   created_at: string;
 }
 

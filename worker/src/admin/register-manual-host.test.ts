@@ -13,7 +13,10 @@ vi.mock('../event-clash', () => ({
   findEventClash: vi.fn(async () => null),
   clashMessage: vi.fn(() => ''),
 }));
-vi.mock('../email', () => ({ sendEventRegistrationEmail: vi.fn(async () => undefined) }));
+vi.mock('../email', () => ({
+  sendEventRegistrationEmail: vi.fn(async () => undefined),
+  sendEventRegistrationEmailTracked: vi.fn(async () => ({ ok: true })),
+}));
 
 const getApplicablePromo = vi.fn(async () => null);
 const consumePromoUses = vi.fn(async () => true);

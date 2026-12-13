@@ -18,6 +18,7 @@ vi.mock('../event-clash', () => ({
 }));
 vi.mock('../email', () => ({
   sendEventRegistrationEmail: vi.fn(async () => undefined),
+  sendEventRegistrationEmailTracked: vi.fn(async () => ({ ok: true })),
 }));
 
 vi.mock('../promos', () => ({
@@ -28,6 +29,7 @@ vi.mock('../promos', () => ({
 
 import { getSupabase } from '../supabase';
 import { findEventClash } from '../event-clash';
+import { sendEventRegistrationEmailTracked } from '../email';
 import { handleManualRegister } from './register-manual';
 
 const paymentDetails = {
@@ -462,5 +464,25 @@ describe('handleManualRegister differential pricing', () => {
     const ctx = { waitUntil: () => {} } as any;
     await handleManualRegister(req, mockEnv(), ctx);
     expect(capture.insert.total_amount).toBe(500);
+    expect(capture.insert.email_status).toBe('sending');
+  });
+
+  it('leaves email_status null and skips sending when no email is provided', async () => {
+    vi.mocked(sendEventRegistrationEmailTracked).mockClear();
+    const capture = { insert: null as any };
+    (getSupabase as any).mockReturnValue(buildPricingMock(capture));
+    const req = new Request('http://localhost/api/admin/registrations/manual', {
+      method: 'POST',
+      body: JSON.stringify({
+        event_id: 'e1', name: 'A', phone: '9999999999',
+        seats: 1, payment_status: 'pending', custom_answers: {},
+      }),
+    });
+    const waitUntil = vi.fn();
+    const res = await handleManualRegister(req, mockEnv(), { waitUntil } as any);
+    expect(res.status).toBe(200);
+    expect(capture.insert.email_status).toBeNull();
+    expect(sendEventRegistrationEmailTracked).not.toHaveBeenCalled();
+    expect(waitUntil).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,7 @@
 import type { Env } from './index';
 import { getSupabase } from './supabase';
 import { sanitizePhone, sanitizeEmail, sanitizeName, sanitizeSource, jsonResponse } from './validation';
-import { sendEventRegistrationEmail } from './email';
+import { sendEventRegistrationEmailTracked } from './email';
 import { applyCreditsToTotal, recordCreditEvent } from './credits';
 import { consumePromoUses, getApplicablePromo } from './promos';
 import { effectiveSeatPrice, applyReplayPassSeats, countPaidSeats } from './pricing';
@@ -329,6 +329,7 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
       credits_applied: creditsApplied,
       promo_id: promoIdUsed,
       promo_uses_consumed: promoSeatsConsumed,
+      email_status: 'sending',
       source,
     })
     .select('id')
@@ -394,7 +395,9 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
     : '';
 
   ctx.waitUntil(
-    sendEventRegistrationEmail(
+    sendEventRegistrationEmailTracked(
+      supabase,
+      registration.id,
       {
         to: email,
         name,
@@ -418,7 +421,7 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
         payment_url,
       },
       env
-    ).catch((err) => console.error('[email] send error', err))
+    )
   );
 
   return jsonResponse({ success: true, registration_id: registration.id });

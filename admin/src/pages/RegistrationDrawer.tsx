@@ -7,6 +7,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { FormDrawer } from '@/components/FormDrawer';
 import { PaymentDetailsFields } from '@/components/PaymentDetailsFields';
 import { NumberInput } from '@/components/NumberInput';
+import { EmailStatusIcon, resolveEmailStatus } from '@/components/EmailStatusIcon';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { validateRegistration, type ValidationErrors } from '@/lib/validation';
 import { toast } from 'sonner';
@@ -46,6 +47,35 @@ export default function RegistrationDrawer() {
       .then((data) => setFinanceAccounts(data.accounts))
       .catch(showApiError);
   }, []);
+
+  const emailInfo = useMemo(
+    () => (reg ? resolveEmailStatus({
+      email_status: reg.email_status,
+      email: initial?.email ?? reg.email,
+      email_sent_at: reg.email_sent_at,
+      email_error: reg.email_error,
+      created_at: reg.created_at,
+    }) : null),
+    [reg, initial?.email],
+  );
+
+  useEffect(() => {
+    if (!id || emailInfo?.state !== 'sending') return;
+    const timer = window.setInterval(() => {
+      fetchAdmin<{ registration: Registration }>(`/api/admin/registrations/${id}`)
+        .then((r) => {
+          const patch = {
+            email_status: r.registration.email_status ?? null,
+            email_sent_at: r.registration.email_sent_at ?? null,
+            email_error: r.registration.email_error ?? null,
+          };
+          setReg((curr) => (curr ? { ...curr, ...patch } : curr));
+          setInitial((curr) => (curr ? { ...curr, ...patch } : curr));
+        })
+        .catch(() => {});
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [id, emailInfo?.state]);
 
   const errors: ValidationErrors = useMemo(() => {
     if (!reg) return {};
@@ -139,6 +169,25 @@ export default function RegistrationDrawer() {
           {field('email', 'Email', (
             <Input value={reg.email || ''} onChange={(e) => set('email', e.target.value)} />
           ))}
+          {emailInfo && (
+            <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
+              <EmailStatusIcon
+                status={reg.email_status}
+                email={initial?.email ?? reg.email}
+                sentAt={reg.email_sent_at}
+                error={reg.email_error}
+                createdAt={reg.created_at}
+              />
+              <div className="min-w-0 pt-0.5">
+                <div className="font-medium text-foreground">{emailInfo.label}</div>
+                {emailInfo.detail && (
+                  <div className={emailInfo.state === 'failed' ? 'text-destructive break-words' : 'text-muted-foreground'}>
+                    {emailInfo.detail}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
           {field('seats', 'Seats', (
             <NumberInput
               value={reg.seats}

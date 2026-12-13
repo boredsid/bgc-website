@@ -6,7 +6,10 @@ vi.mock('./event-clash', () => ({
   clashMessage: vi.fn(() => ''),
 }));
 
-vi.mock('./email', () => ({ sendEventRegistrationEmail: vi.fn(async () => undefined) }));
+vi.mock('./email', () => ({
+  sendEventRegistrationEmail: vi.fn(async () => undefined),
+  sendEventRegistrationEmailTracked: vi.fn(async () => ({ ok: true })),
+}));
 vi.mock('./credits', () => ({
   applyCreditsToTotal: vi.fn(async (_s: any, _u: string, total: number) => ({ creditsApplied: 0, finalAmount: total })),
   recordCreditEvent: vi.fn(async () => undefined),

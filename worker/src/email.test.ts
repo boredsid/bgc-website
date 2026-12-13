@@ -3,6 +3,7 @@ import {
   FALLBACK_TIMEOUT_MS,
   sendDdSubmissionEmail,
   sendEventRegistrationEmail,
+  sendEventRegistrationEmailTracked,
   type EventEmailPayload,
 } from './email';
 import type { Env } from './index';
@@ -354,5 +355,115 @@ describe('resend (EMAIL_PROVIDER=resend)', () => {
     expect(body.text).toContain('Submission ID: abc');
     expect(body.attachments[0].filename).toBe('script-abc.json');
     expect(body.tags).toEqual([{ name: 'type', value: 'dd_submission' }]);
+  });
+});
+
+describe('sendEventRegistrationEmailTracked', () => {
+  const RESEND_ENV = { EMAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_key' };
+
+  function mockSupabase(updateError: unknown = null) {
+    const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
+    const supabase = {
+      from: (table: string) => {
+        expect(table).toBe('registrations');
+        return {
+          update: (patch: Record<string, unknown>) => ({
+            eq: async (_col: string, id: string) => {
+              updates.push({ id, patch });
+              return { error: updateError };
+            },
+          }),
+        };
+      },
+    } as any;
+    return { supabase, updates };
+  }
+
+  it('records sent status and timestamp when Resend succeeds', async () => {
+    vi.setSystemTime(new Date('2026-12-13T09:00:00.000Z'));
+    vi.stubGlobal('fetch', routedFetch({ resend: async () => json(200, { id: 're_123' }) }));
+    const { supabase, updates } = mockSupabase();
+
+    const result = await sendEventRegistrationEmailTracked(supabase, 'reg-1', PAYLOAD, env(RESEND_ENV));
+
+    expect(result).toEqual({ ok: true, provider: 'resend' });
+    expect(updates).toEqual([{
+      id: 'reg-1',
+      patch: {
+        email_status: 'sent',
+        email_sent_at: '2026-12-13T09:00:00.000Z',
+        email_error: null,
+      },
+    }]);
+  });
+
+  it('records sent status when Resend fails and apps script fallback succeeds', async () => {
+    vi.setSystemTime(new Date('2026-12-13T09:05:00.000Z'));
+    vi.stubGlobal('fetch', routedFetch({
+      resend: async () => json(403, { name: 'validation_error', message: 'domain not verified' }),
+      appsScript: async () => json(200, { success: true }),
+    }));
+    const { supabase, updates } = mockSupabase();
+
+    const result = await sendEventRegistrationEmailTracked(supabase, 'reg-2', PAYLOAD, env(RESEND_ENV));
+
+    expect(result).toEqual({ ok: true, provider: 'apps_script' });
+    expect(updates).toEqual([{
+      id: 'reg-2',
+      patch: {
+        email_status: 'sent',
+        email_sent_at: '2026-12-13T09:05:00.000Z',
+        email_error: null,
+      },
+    }]);
+  });
+
+  it('records failed status with redacted error when delivery fails', async () => {
+    vi.stubGlobal('fetch', routedFetch({
+      resend: async () => json(422, { name: 'validation_error', message: 'Invalid to: asha@example.com' }),
+    }));
+    const { supabase, updates } = mockSupabase();
+
+    const result = await sendEventRegistrationEmailTracked(
+      supabase,
+      'reg-3',
+      PAYLOAD,
+      env({ ...RESEND_ENV, APPS_SCRIPT_URL: '', APPS_SCRIPT_SECRET: '' }),
+    );
+
+    expect(result.ok).toBe(false);
+    expect(updates).toHaveLength(1);
+    expect(updates[0].id).toBe('reg-3');
+    expect(updates[0].patch.email_status).toBe('failed');
+    expect(String(updates[0].patch.email_error)).toContain('validation_error');
+    expect(String(updates[0].patch.email_error)).not.toContain('asha@example.com');
+  });
+
+  it('records failed status without throwing when primary apps script network fails', async () => {
+    vi.stubGlobal('fetch', routedFetch({
+      appsScript: () => Promise.reject(new TypeError('network down')),
+    }));
+    const { supabase, updates } = mockSupabase();
+
+    const result = await sendEventRegistrationEmailTracked(supabase, 'reg-4', PAYLOAD, env());
+
+    expect(result).toEqual({ ok: false, error: 'TypeError: network down' });
+    expect(updates).toEqual([{
+      id: 'reg-4',
+      patch: {
+        email_status: 'failed',
+        email_error: 'TypeError: network down',
+      },
+    }]);
+  });
+
+  it('does not throw if updating the registration row fails', async () => {
+    vi.stubGlobal('fetch', routedFetch({ resend: async () => json(200, { id: 're_ok' }) }));
+    const { supabase } = mockSupabase({ message: 'db temporarily unavailable' });
+
+    const result = await sendEventRegistrationEmailTracked(supabase, 'reg-5', PAYLOAD, env(RESEND_ENV));
+
+    expect(result).toEqual({ ok: true, provider: 'resend' });
+    expect(logs.join('\n')).toContain('failed to update registration email status');
   });
 });

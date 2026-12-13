@@ -1,7 +1,7 @@
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { sanitizePhone, sanitizeEmail, sanitizeName, jsonResponse, missingRequiredAnswers } from '../validation';
-import { sendEventRegistrationEmail } from '../email';
+import { sendEventRegistrationEmailTracked } from '../email';
 import { applyCreditsToTotal, recordCreditEvent } from '../credits';
 import { consumePromoUses, getApplicablePromo } from '../promos';
 import { effectiveSeatPrice, applyReplayPassSeats, countPaidSeats, type PricingQuestion } from '../pricing';
@@ -340,6 +340,7 @@ export async function handleManualRegister(
       promo_id: promoIdUsed,
       promo_uses_consumed: promoSeatsConsumed,
       is_community_host: asCommunityHost,
+      email_status: email ? 'sending' : null,
       source: asCommunityHost ? 'community_host' : 'admin',
       payment_account_id: body.payment_status === 'confirmed' && totalAmount > 0 ? body.payment_account_id : null,
       paid_at: body.payment_status === 'confirmed' && totalAmount > 0 ? body.paid_at : null,
@@ -400,7 +401,9 @@ export async function handleManualRegister(
       : '';
 
     ctx.waitUntil(
-      sendEventRegistrationEmail(
+      sendEventRegistrationEmailTracked(
+        supabase,
+        reg.id,
         {
           to: email, name,
           event: {
@@ -415,7 +418,7 @@ export async function handleManualRegister(
           payment_url,
         },
         env,
-      ).catch((err) => console.error('[email] send error', err))
+      )
     );
   }
 

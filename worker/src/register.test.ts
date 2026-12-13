@@ -14,7 +14,10 @@ vi.mock('./event-clash', () => ({
   clashMessage: vi.fn(() => ''),
 }));
 
-vi.mock('./email', () => ({ sendEventRegistrationEmail: vi.fn(async () => undefined) }));
+vi.mock('./email', () => ({
+  sendEventRegistrationEmail: vi.fn(async () => undefined),
+  sendEventRegistrationEmailTracked: vi.fn(async () => ({ ok: true })),
+}));
 vi.mock('./credits', () => ({
   applyCreditsToTotal: vi.fn(async (_s: any, _u: string, total: number) => ({ creditsApplied: 0, finalAmount: total })),
   recordCreditEvent: vi.fn(async () => undefined),
@@ -27,6 +30,7 @@ vi.mock('./promos', () => ({
 
 import { getSupabase } from './supabase';
 import { findEventClash } from './event-clash';
+import { sendEventRegistrationEmailTracked } from './email';
 import { handleRegister } from './register';
 
 function buildSupabaseMock(capture: { leadUpdate: any }) {
@@ -509,6 +513,13 @@ describe('handleRegister option capacity', () => {
     const res = await register(3, 1, capture);
     expect(res.status).toBe(200);
     expect(capture.insert.seats).toBe(1);
+    expect(capture.insert.email_status).toBe('sending');
+    expect(sendEventRegistrationEmailTracked).toHaveBeenCalledWith(
+      expect.anything(),
+      'R1',
+      expect.objectContaining({ to: 'a@b.com', name: 'Asha' }),
+      expect.anything(),
+    );
   });
 
   it('calls a full option full', async () => {

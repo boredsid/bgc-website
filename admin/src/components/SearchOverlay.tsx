@@ -5,9 +5,23 @@ import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { Input } from '@/components/ui/input';
 import { fetchAdmin } from '@/lib/api';
 import { StatusBadge } from './StatusBadge';
+import { EmailStatusIcon } from './EmailStatusIcon';
+import type { EmailStatus } from '@/lib/types';
 
 interface SearchResults {
-  registrations: Array<{ id: string; name: string; phone: string; event_id: string; event_name: string | null; payment_status: 'pending' | 'confirmed' | 'cancelled' }>;
+  registrations: Array<{
+    id: string;
+    name: string;
+    phone: string;
+    email?: string | null;
+    event_id: string;
+    event_name: string | null;
+    payment_status: 'pending' | 'confirmed' | 'cancelled';
+    email_status?: EmailStatus | null;
+    email_sent_at?: string | null;
+    email_error?: string | null;
+    created_at?: string | null;
+  }>;
   guild_members: Array<{ id: string; user_id: string; name: string | null; phone: string; tier: string; status: string; expires_at: string }>;
   users: Array<{ id: string; name: string | null; phone: string; email: string | null; last_registered_at: string }>;
 }
@@ -99,7 +113,18 @@ export function SearchOverlay({ open, onClose }: { open: boolean; onClose: () =>
                   <ResultRow key={r.id} icon={<Calendar className="h-4 w-4" />} onClick={() => go(`/registrations/${r.id}`)}>
                     <div className="font-medium truncate">{r.name}</div>
                     <div className="text-xs text-muted-foreground truncate">{r.event_name || '—'} · {r.phone}</div>
-                    <StatusBadge status={r.payment_status} />
+                    <div className="flex items-center gap-1.5 mt-1">
+                      <StatusBadge status={r.payment_status} />
+                      {r.email_status != null && (
+                        <EmailStatusIcon
+                          status={r.email_status}
+                          email={r.email}
+                          sentAt={r.email_sent_at}
+                          error={r.email_error}
+                          createdAt={r.created_at}
+                        />
+                      )}
+                    </div>
                   </ResultRow>
                 ))}
               </Section>
