@@ -134,20 +134,36 @@ Rollback is clearing the secret, with no code deploy.
 - [x] **C1–C5.** Templates, Resend client, router, `Env`, `wrangler.toml`, and parity checks. Tests and typecheck pass.
 - [x] **C6.** Docs: AGENTS.md (Email, env/secrets, gotchas); `docs/*-apps-script-snippet.md` marked as legacy, with the store-link doc's wrong "live on save" advice corrected; the copy plan marked as superseded.
 - [x] **C7a.** Independent review of the code diff; findings fixed and re-verified.
-- [ ] **C7b.** Commit on a branch and open a PR **when Siddhant says so**. Don't merge or deploy until Part D.
+- [x] **C7b.** Commit on a branch and open a PR **when Siddhant says so**. Don't merge or deploy until Part D. *(PR boredsid/bgc-website#17, merged 2026-10-25 as `76f5b20`.)*
 
 ### Part D — Deploy and cut over (Siddhant runs; Claude guides and checks)
-- [ ] **D0. Preconditions.**
+
+> **Cutover record (2026-10-25, run by Claude at Siddhant's request).**
+>
+> **Versions**
+> - **`V_PRE`** = `ba2be757`, the last version before this change, and the code-rollback target.
+> - **`V_CODE`** = `edd55742`, deployed with the switch unset.
+> - `ffa33e23`: `RESEND_API_KEY` set, but **empty** (the paste didn't register at wrangler's hidden prompt).
+> - **`V_FLIP`** = `b624600d`: `EMAIL_PROVIDER=resend`, **`T_FLIP` = 23:47:07 IST**.
+> - `a5d68430`: the key re-entered correctly at 23:50:49 IST.
+>
+> **The empty-key gap, 23:47–23:50.** The router logged `RESEND_API_KEY is not set; using the apps script` and sent through the Apps Script as designed, so no email was lost.
+>
+> **D4 passed at 23:52 IST.** Siddhant's Lunch and Play booking was confirmed by email from `hello@`; the log showed `[email] sent via resend type=event_registration id=01a1744c…`; and the Gmail Sent folder had no copy, so there was no duplicate. The first test booking (23:48) was cancelled; the second (23:52) still needs cancelling.
+>
+> **Lesson:** after `wrangler secret put`, check that the prompt showed masked characters (`****`). A bare `…` means an empty value was saved.
+
+- [x] **D0. Preconditions.**
   - R5 passed.
   - **Someone reads `hello@`.** Replies to "Questions? Reply to this email…" land there from D4 on; until now they reached the Gmail inbox. Use the Gmail app on your phone, or set forwarding. Staff also lose the Gmail Sent folder as a record of what went out; the Resend dashboard keeps 30 days.
   - From `worker/`: `npx wrangler deployments status` shows one version at 100%. Record it as **`V_PRE`**. `git log -- worker/` on `main` shows no worker commit after its Created time apart from this PR.
-- [ ] **D1. Deploy the code with the switch unset.** Merge the PR, then from up-to-date `main` run `cd worker && npx wrangler deploy`. **Emails still go through the Apps Script.** Record **`V_CODE`**.
+- [x] **D1. Deploy the code with the switch unset.** Merge the PR, then from up-to-date `main` run `cd worker && npx wrangler deploy`. **Emails still go through the Apps Script.** Record **`V_CODE`**.
   - Check: the next real confirmation (or a free-event booking of your own) still comes from the Gmail address.
   - Workers Logs show `console` lines but no per-request invocation entries.
   - No `[email]` errors.
-- [ ] **D2.** `cd worker && npx wrangler secret put RESEND_API_KEY` (paste the R4 key).
-- [ ] **D3. Flip.** `cd worker && npx wrangler secret put EMAIL_PROVIDER`, entering `resend`. Record **`V_FLIP`** and **`T_FLIP`** (IST).
-- [ ] **D4. End-to-end.** Book a **free** event on the site with your own phone, name and email; it must have spare seats and not clash with another booking. Then cancel it in the admin tool. Pass:
+- [x] **D2.** `cd worker && npx wrangler secret put RESEND_API_KEY` (paste the R4 key).
+- [x] **D3. Flip.** `cd worker && npx wrangler secret put EMAIL_PROVIDER`, entering `resend`. Record **`V_FLIP`** and **`T_FLIP`** (IST).
+- [x] **D4. End-to-end.** Book a **free** event on the site with your own phone, name and email; it must have spare seats and not clash with another booking. Then cancel it in the admin tool. Pass:
   - The email arrives from `hello@` within a minute.
   - Logs show `[email] sent via resend type=event_registration id=…` and no `falling back`.
   - The Resend dashboard shows it *Delivered*.
