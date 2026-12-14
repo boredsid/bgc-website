@@ -25,8 +25,14 @@ export default function Layout() {
       .catch(() => {});
   }, []);
 
+  // Pinned to the screen so the page itself never scrolls (only <main> does),
+  // and pushed below the iPhone status bar. Otherwise, as a Home Screen app,
+  // content slides up under the clock and iOS 26 blurs it.
   return (
-    <div className="flex h-full">
+    <div
+      className="fixed inset-0 flex bg-background"
+      style={{ paddingTop: 'env(safe-area-inset-top)' }}
+    >
       <div className="hidden md:flex">
         <Sidebar counts={counts} />
       </div>

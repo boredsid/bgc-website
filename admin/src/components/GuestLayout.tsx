@@ -16,7 +16,11 @@ export default function GuestLayout() {
   const title = events.length === 1 ? events[0].name : 'Collaboration access';
 
   return (
-    <div className="flex flex-col h-full">
+    // Same status-bar handling as Layout: pinned, and kept below the clock.
+    <div
+      className="fixed inset-0 flex flex-col bg-background"
+      style={{ paddingTop: 'env(safe-area-inset-top)' }}
+    >
       <OfflineBanner />
       <header className="border-b px-4 py-3 flex items-center justify-between">
         <div className="min-w-0">
