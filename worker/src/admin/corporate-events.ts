@@ -2,6 +2,8 @@
 // CRUD for corporate (B2B) events shown on the public /corporate page, plus
 // logo upload into the public `corporate-logos` storage bucket. Display-only
 // records — no registration or capacity logic attaches to these rows.
+// Each event lists one or more companies (each with an optional logo); the
+// database derives company_name / logo_url from that list (migration 029).
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
@@ -15,21 +17,62 @@ const LOGO_TYPES: Record<string, string> = {
   'image/svg+xml': 'svg',
 };
 
+export interface CorporateEventCompany {
+  name: string;
+  logo_url: string | null;
+}
+
 interface CorporateEventInput {
+  // `companies` is the source of truth (migration 029). A database trigger
+  // derives company_name ("A × B × C") and logo_url (first logo) from it.
+  companies?: unknown;
+  // Legacy single-company fields, still accepted from older admin builds.
   company_name?: string;
+  logo_url?: string | null;
   title?: string | null;
   event_date?: string;
   headcount?: number | null;
   description?: string | null;
-  logo_url?: string | null;
   testimonial?: string | null;
   is_published?: boolean;
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const MAX_COMPANIES = 8;
+const MAX_COMPANY_NAME = 80;
+
+// Returns the cleaned list, or a plain-English error.
+export function parseCompanies(raw: unknown): CorporateEventCompany[] | string {
+  if (!Array.isArray(raw) || raw.length === 0) return 'Add at least one company';
+  if (raw.length > MAX_COMPANIES) return `An event can list at most ${MAX_COMPANIES} companies`;
+  const seen = new Set<string>();
+  const out: CorporateEventCompany[] = [];
+  for (const [i, item] of raw.entries()) {
+    const entry = (item && typeof item === 'object' ? item : {}) as { name?: unknown; logo_url?: unknown };
+    const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+    if (!name) return `Company ${i + 1} needs a name`;
+    if (name.length > MAX_COMPANY_NAME) return `"${name.slice(0, 30)}…" is too long — keep company names under ${MAX_COMPANY_NAME} characters`;
+    if (name.includes('×')) return `Put each company in its own row instead of joining them with "×"`;
+    const key = name.toLowerCase();
+    if (seen.has(key)) return `${name} is listed twice — remove one of them`;
+    seen.add(key);
+    let logo: string | null = null;
+    if (entry.logo_url != null && entry.logo_url !== '') {
+      if (typeof entry.logo_url !== 'string' || !/^https:\/\/\S+$/.test(entry.logo_url.trim())) {
+        return `The logo for ${name} must be an uploaded image link`;
+      }
+      logo = entry.logo_url.trim();
+    }
+    out.push({ name, logo_url: logo });
+  }
+  return out;
+}
 
 function validate(body: CorporateEventInput, isCreate: boolean): string | null {
-  if (isCreate || 'company_name' in body) {
+  if ('companies' in body) {
+    const parsed = parseCompanies(body.companies);
+    if (typeof parsed === 'string') return parsed;
+  } else if (isCreate || 'company_name' in body) {
     if (typeof body.company_name !== 'string' || !body.company_name.trim()) {
       return 'Company name is required';
     }
@@ -52,12 +95,16 @@ function validate(body: CorporateEventInput, isCreate: boolean): string | null {
 
 function toRow(body: CorporateEventInput): Record<string, unknown> {
   const row: Record<string, unknown> = {};
-  if ('company_name' in body) row.company_name = body.company_name!.trim();
+  if ('companies' in body) {
+    row.companies = parseCompanies(body.companies) as CorporateEventCompany[];
+  } else if ('company_name' in body) {
+    // Older admin builds send one company as flat fields.
+    row.companies = [{ name: body.company_name!.trim(), logo_url: body.logo_url?.trim() || null }];
+  }
   if ('title' in body) row.title = body.title?.trim() || null;
   if ('event_date' in body) row.event_date = body.event_date;
   if ('headcount' in body) row.headcount = body.headcount ?? null;
   if ('description' in body) row.description = body.description?.trim() || null;
-  if ('logo_url' in body) row.logo_url = body.logo_url?.trim() || null;
   if ('testimonial' in body) row.testimonial = body.testimonial?.trim() || null;
   if ('is_published' in body) row.is_published = body.is_published;
   return row;

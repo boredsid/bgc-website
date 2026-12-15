@@ -48,13 +48,22 @@ export interface CustomQuestionOption {
   price?: number;
 }
 
+export interface CorporateEventCompany {
+  name: string;
+  logo_url: string | null;
+}
+
 export interface CorporateEvent {
   id: string;
+  /** Every company involved, each with an optional logo (migration 029). */
+  companies: CorporateEventCompany[];
+  /** Derived by the database: company names joined with " × ". */
   company_name: string;
   title: string | null;
   event_date: string;
   headcount: number | null;
   description: string | null;
+  /** Derived by the database: the first company's logo. */
   logo_url: string | null;
   testimonial: string | null;
   is_published: boolean;

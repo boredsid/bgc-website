@@ -18,6 +18,7 @@ import {
   handleUpdateCorporateEvent,
   handleDeleteCorporateEvent,
   handleUploadCorporateLogo,
+  parseCompanies,
 } from './corporate-events';
 
 function postJson(body: unknown): Request {
@@ -69,11 +70,62 @@ describe('handleCreateCorporateEvent', () => {
     );
     expect(res.status).toBe(200);
     expect(capture.row).toEqual({
-      company_name: 'Acme Corp',
+      companies: [{ name: 'Acme Corp', logo_url: null }],
       title: null,
       event_date: '2026-08-01',
       description: 'Offsite',
     });
+  });
+
+  it('stores several companies in order, trimmed, with optional logos', async () => {
+    const capture: { row?: any } = {};
+    (getSupabase as any).mockReturnValue(buildInsertMock(capture));
+    const res = await handleCreateCorporateEvent(
+      postJson({
+        companies: [
+          { name: ' Basecamp ', logo_url: 'https://boardgamecompany.in/corporate-logos/basecamp.svg' },
+          { name: 'Wispr Flow', logo_url: '' },
+        ],
+        event_date: '2026-08-08',
+      }),
+      mockEnv(),
+    );
+    expect(res.status).toBe(200);
+    expect(capture.row.companies).toEqual([
+      { name: 'Basecamp', logo_url: 'https://boardgamecompany.in/corporate-logos/basecamp.svg' },
+      { name: 'Wispr Flow', logo_url: null },
+    ]);
+    expect(capture.row).not.toHaveProperty('company_name');
+  });
+
+  it('keeps accepting the legacy single-company fields', async () => {
+    const capture: { row?: any } = {};
+    (getSupabase as any).mockReturnValue(buildInsertMock(capture));
+    await handleCreateCorporateEvent(
+      postJson({ company_name: 'Acme', logo_url: 'https://x.test/a.png', event_date: '2026-08-01' }),
+      mockEnv(),
+    );
+    expect(capture.row.companies).toEqual([{ name: 'Acme', logo_url: 'https://x.test/a.png' }]);
+  });
+});
+
+describe('parseCompanies', () => {
+  it.each([
+    [[], 'Add at least one company'],
+    ['Acme', 'Add at least one company'],
+    [[{ name: '  ' }], 'Company 1 needs a name'],
+    [[{ name: 'Acme' }, { name: 'acme' }], 'acme is listed twice — remove one of them'],
+    [[{ name: 'A × B' }], 'Put each company in its own row instead of joining them with "×"'],
+    [[{ name: 'Acme', logo_url: 'javascript:alert(1)' }], 'The logo for Acme must be an uploaded image link'],
+    [Array.from({ length: 9 }, (_, i) => ({ name: `Co ${i}` })), 'An event can list at most 8 companies'],
+  ])('rejects %j', (input, message) => {
+    expect(parseCompanies(input)).toBe(message);
+  });
+
+  it('rejects an empty company list on update', async () => {
+    const res = await handleUpdateCorporateEvent('CE1', postJson({ companies: [] }), mockEnv());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Add at least one company' });
   });
 });
 

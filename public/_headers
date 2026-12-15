@@ -22,6 +22,7 @@
 
 # Client logos on /corporate, downloaded from each company's own site.
 # They are SVGs, so forbid scripts in case one is ever opened directly.
+# img-src data: lets an SVG wrap an inline raster (basecamp.svg does).
 /corporate-logos/*
-  Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'
+  Content-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline'
   Cache-Control: public, max-age=86400

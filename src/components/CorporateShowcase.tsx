@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
-import type { CorporateEvent } from '../lib/types';
+import type { CorporateEvent, CorporateEventCompany } from '../lib/types';
 
 // One fetch shared by both island placements on /corporate (module-level
 // cache — both islands hydrate from the same bundle).
@@ -24,23 +24,30 @@ function todayLocal(): string {
   return new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD
 }
 
-function LogoTile({ event }: { event: CorporateEvent }) {
+// Rows written before multi-company support may have an empty list; fall
+// back to the single legacy company.
+function companiesOf(e: CorporateEvent): CorporateEventCompany[] {
+  if (Array.isArray(e.companies) && e.companies.length > 0) return e.companies;
+  return [{ name: e.company_name, logo_url: e.logo_url }];
+}
+
+function LogoTile({ company }: { company: CorporateEventCompany }) {
   return (
     <div
       className="logo-tile flex items-center justify-center bg-white px-5 py-4"
       style={{ border: 'var(--border)', borderRadius: 'var(--radius-md)', boxShadow: 'var(--shadow-sm)', minHeight: '84px' }}
-      title={event.company_name}
+      title={company.name}
     >
-      {event.logo_url ? (
+      {company.logo_url ? (
         <img
-          src={event.logo_url}
-          alt={event.company_name}
+          src={company.logo_url}
+          alt={company.name}
           loading="lazy"
           className="max-h-12 max-w-full object-contain"
         />
       ) : (
         <span className="font-heading font-bold text-lg text-center leading-tight">
-          {event.company_name}
+          {company.name}
         </span>
       )}
     </div>
@@ -48,14 +55,18 @@ function LogoTile({ event }: { event: CorporateEvent }) {
 }
 
 function LogoWall({ events }: { events: CorporateEvent[] }) {
-  // One tile per company, newest first.
-  const seen = new Set<string>();
-  const companies = events.filter((e) => {
-    const key = e.company_name.trim().toLowerCase();
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  // One tile per company across every event, newest event first. A company
+  // that appears on several events shows once, with a logo if any has one.
+  const byName = new Map<string, CorporateEventCompany>();
+  for (const e of events) {
+    for (const c of companiesOf(e)) {
+      const key = c.name.trim().toLowerCase();
+      const existing = byName.get(key);
+      if (!existing) byName.set(key, c);
+      else if (!existing.logo_url && c.logo_url) byName.set(key, { ...existing, logo_url: c.logo_url });
+    }
+  }
+  const companies = [...byName.values()];
   if (companies.length === 0) return null;
 
   return (
@@ -66,8 +77,8 @@ function LogoWall({ events }: { events: CorporateEvent[] }) {
           Companies we've played with
         </h2>
         <div className="mt-8 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-          {companies.map((e) => (
-            <LogoTile key={e.id} event={e} />
+          {companies.map((c) => (
+            <LogoTile key={c.name.trim().toLowerCase()} company={c} />
           ))}
         </div>
       </div>
@@ -89,14 +100,6 @@ function PastEventCard({ event }: { event: CorporateEvent }) {
       style={{ border: 'var(--border-thick)', borderRadius: 'var(--radius-lg)', boxShadow: 'var(--shadow-md)' }}
     >
       <div className="flex items-center gap-3">
-        {event.logo_url && (
-          <img
-            src={event.logo_url}
-            alt=""
-            loading="lazy"
-            className="h-8 w-auto max-w-[120px] object-contain shrink-0"
-          />
-        )}
         <div>
           <h3 className="font-heading font-bold text-xl leading-tight">{event.company_name}</h3>
           <div className="text-sm text-[#1A1A1A]/60 font-semibold">

@@ -61,13 +61,22 @@ export interface Game {
   currently_with: string | null;
 }
 
+export interface CorporateEventCompany {
+  name: string;
+  logo_url: string | null;
+}
+
 export interface CorporateEvent {
   id: string;
+  /** Source of truth since migration 029; one entry per company involved. */
+  companies: CorporateEventCompany[];
+  /** Derived by the database: company names joined with " × ". */
   company_name: string;
   title: string | null;
   event_date: string;
   headcount: number | null;
   description: string | null;
+  /** Derived by the database: the first company's logo. */
   logo_url: string | null;
   testimonial: string | null;
   is_published: boolean;
