@@ -35,7 +35,7 @@ export interface EventEmailPayload {
 export interface GuildPurchaseEmailPayload {
   to: string;
   name: string;
-  tier_key: 'initiate' | 'adventurer' | 'guildmaster';
+  tier_key: 'initiate' | 'adventurer' | 'pathfinder' | 'guildmaster';
   tier_name: string;
   period_months: number;
   starts_at: string;

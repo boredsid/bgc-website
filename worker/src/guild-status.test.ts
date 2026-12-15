@@ -21,10 +21,13 @@ vi.mock('./supabase', () => ({ getSupabase: vi.fn() }));
 
 import { getSupabase } from './supabase';
 import { handleGuildStatus } from './guild-status';
+import { HOST_PERK, V2 } from './guild-plans.test-fixtures';
 
 interface MemberRow {
-  tier: 'initiate' | 'adventurer' | 'guildmaster';
+  tier: 'initiate' | 'adventurer' | 'pathfinder' | 'guildmaster';
   expires_at: string;
+  source?: string;
+  plan?: unknown;
 }
 
 function buildSupabaseMock(opts: {
@@ -143,7 +146,39 @@ describe('handleGuildStatus', () => {
     });
     const res = await handleGuildStatus(req, mockEnv());
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ tier: 'adventurer', active: true });
+    // No embedded plan in this fixture, so it is priced on the original
+    // Adventurer terms: 100% off a first REPLAY ticket, up to ₹1,000.
+    expect(await res.json()).toEqual({
+      tier: 'adventurer',
+      active: true,
+      label: 'Adventurer',
+      replay_discount: { percent: 100, max_inr: 1000 },
+    });
+  });
+
+  async function statusFor(member: MemberRow) {
+    (getSupabase as any).mockReturnValue(buildSupabaseMock({ user: { id: 'u1' }, member }));
+    const req = new Request('http://localhost/api/guild-status', {
+      method: 'POST',
+      headers: bearer('test-secret'),
+      body: JSON.stringify({ phone: '9876543210' }),
+    });
+    return (await handleGuildStatus(req, mockEnv())).json();
+  }
+
+  it("sends what a Guild Path v2 plan is worth at REPLAY, from the member's own plan", async () => {
+    expect(await statusFor({ tier: 'pathfinder', expires_at: '2099-01-01', plan: V2.pathfinder })).toEqual({
+      tier: 'pathfinder', active: true, label: 'Pathfinder', replay_discount: { percent: 50, max_inr: null },
+    });
+    expect(await statusFor({ tier: 'initiate', expires_at: '2099-01-01', plan: V2.initiate })).toEqual({
+      tier: 'initiate', active: true, label: 'Initiate', replay_discount: { percent: 0, max_inr: null },
+    });
+  });
+
+  it('keeps community hosts on 20% at REPLAY', async () => {
+    expect(await statusFor({ tier: 'initiate', expires_at: '2999-12-31', source: 'community_host', plan: HOST_PERK })).toEqual({
+      tier: 'initiate', active: true, label: 'Community host perk', replay_discount: { percent: 20, max_inr: null },
+    });
   });
 
   it('returns {tier:null, active:false} for malformed phone with valid auth', async () => {

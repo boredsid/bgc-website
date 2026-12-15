@@ -7,6 +7,7 @@ import { handleLead } from './lead';
 import { handleDdSubmit } from './dd-submit';
 import { handleWaitlist } from './waitlist';
 import { handleGuildStatus } from './guild-status';
+import { handleGuildPlans } from './guild-plans-public';
 import {
   handleEventPhotos,
   handleEventPhotosFolder,
@@ -30,6 +31,7 @@ import { handleExportGames } from './admin/export-games';
 import { handleAdminLookupPhone } from './admin/lookup-phone';
 import { handleManualRegister } from './admin/register-manual';
 import { handleListGuildMembers, handleGetGuildMember, handleUpdateGuildMember } from './admin/guild-members';
+import { handleListGuildPlans, handleUpdateGuildPlan, handleSetGuildPlanOnSale, handleDeleteGuildPlan } from './admin/guild-plans';
 import { handleListLeads, handleUpdateLead, handleExportLeads } from './admin/leads';
 import {
   handleListPromos,
@@ -195,6 +197,8 @@ export default {
       } else if (url.pathname.startsWith('/api/event-spots/') && request.method === 'GET') {
         const eventId = url.pathname.split('/api/event-spots/')[1];
         response = await handleEventSpots(eventId, env);
+      } else if (url.pathname === '/api/guild-plans' && request.method === 'GET') {
+        response = await handleGuildPlans(env);
       } else if (url.pathname === '/api/guild-purchase' && request.method === 'POST') {
         response = await handleGuildPurchase(request, env, ctx);
       } else if (url.pathname === '/api/lead' && request.method === 'POST') {
@@ -383,6 +387,20 @@ export default {
               else if (regId && regId !== 'manual' && request.method === 'GET') adminResponse = await handleGetRegistration(regId, env);
               else if (regId && regId !== 'manual' && request.method === 'PATCH') adminResponse = await handleUpdateRegistration(regId, request, env, gate.admin.email);
               else if (regId !== 'manual') adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
+            }
+          }
+
+          if (!adminResponse) {
+            const planOnSaleMatch = url.pathname.match(/^\/api\/admin\/guild-plans\/([^/]+)\/on-sale$/);
+            const planMatch = url.pathname.match(/^\/api\/admin\/guild-plans(?:\/([^/]+))?$/);
+            if (planOnSaleMatch && request.method === 'POST') {
+              adminResponse = await handleSetGuildPlanOnSale(planOnSaleMatch[1], request, env, gate.admin.email);
+            } else if (planMatch) {
+              const planId = planMatch[1];
+              if (!planId && request.method === 'GET') adminResponse = await handleListGuildPlans(env);
+              else if (planId && request.method === 'PATCH') adminResponse = await handleUpdateGuildPlan(planId, request, env, gate.admin.email);
+              else if (planId && request.method === 'DELETE') adminResponse = await handleDeleteGuildPlan(planId, env);
+              else adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
             }
           }
 

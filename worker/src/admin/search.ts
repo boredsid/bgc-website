@@ -1,6 +1,7 @@
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
+import { adminPlanLabel, PLAN_COLUMNS } from '../guild-plans';
 
 export type Query = { kind: 'phone' | 'text'; value: string };
 
@@ -25,7 +26,7 @@ export interface SearchResults {
   guild_members: Array<{
     id: string; user_id: string;
     name: string | null; phone: string;
-    tier: string; status: string; expires_at: string;
+    tier: string; label: string; status: string; expires_at: string; never_expires: boolean;
   }>;
   users: Array<{
     id: string; name: string | null; phone: string; email: string | null;
@@ -98,7 +99,7 @@ export async function handleSearch(request: Request, env: Env): Promise<Response
   if (userIds.length > 0) {
     const { data, error } = await supabase
       .from('guild_path_members')
-      .select('id, user_id, tier, status, expires_at, users(name, phone)')
+      .select(`id, user_id, tier, status, expires_at, never_expires, users(name, phone), plan:guild_plans(${PLAN_COLUMNS})`)
       .in('user_id', userIds)
       .limit(10);
     if (error) return jsonResponse({ error: 'Search failed' }, 500);
@@ -108,8 +109,10 @@ export async function handleSearch(request: Request, env: Env): Promise<Response
       name: g.users?.name ?? null,
       phone: g.users?.phone ?? '',
       tier: g.tier,
+      label: g.plan ? adminPlanLabel(g.plan) : g.tier,
       status: g.status,
       expires_at: g.expires_at,
+      never_expires: !!g.never_expires,
     }));
   }
 

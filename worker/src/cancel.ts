@@ -15,7 +15,7 @@ export async function handleCancelRegistration(request: Request, env: Env): Prom
 
   const { data: reg, error: fetchError } = await supabase
     .from('registrations')
-    .select('id, user_id, payment_status, plus_ones_consumed, discount_applied, total_amount, credits_applied, promo_id, promo_uses_consumed')
+    .select('id, user_id, payment_status, plus_ones_consumed, discount_applied, guild_member_id, total_amount, credits_applied, promo_id, promo_uses_consumed')
     .eq('id', body.registration_id)
     .maybeSingle();
 
@@ -63,24 +63,30 @@ export async function handleCancelRegistration(request: Request, env: Env): Prom
   }
 
   let plusOnesRefunded = 0;
-  if (
-    reg.plus_ones_consumed > 0 &&
-    reg.user_id &&
-    (reg.discount_applied === 'adventurer' || reg.discount_applied === 'guildmaster')
-  ) {
-    // Refund to the most recent paid membership of the tier that granted the
-    // discount. Matching on tier matters now that a user can hold more than one
-    // membership at once: a community host's free Initiate row sits alongside
-    // any upgrade they bought, and must not swallow the upgrade's plus-ones.
-    const { data: member } = await supabase
-      .from('guild_path_members')
-      .select('id, plus_ones_used')
-      .eq('user_id', reg.user_id)
-      .eq('status', 'paid')
-      .eq('tier', reg.discount_applied)
-      .order('starts_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+  if (reg.plus_ones_consumed > 0 && reg.user_id) {
+    // Bookings since Guild Path v2 record the exact membership that gave the
+    // tag-alongs, which matters now that someone can hold an original and a
+    // new version of the same plan at once. Older bookings fall back to the
+    // most recent paid membership of the tier that granted the discount —
+    // matching on tier so a community host's free perk row never swallows a
+    // paid plan's tag-alongs.
+    const { data: member } = reg.guild_member_id
+      ? await supabase
+        .from('guild_path_members')
+        .select('id, plus_ones_used')
+        .eq('id', reg.guild_member_id)
+        .maybeSingle()
+      : ['adventurer', 'pathfinder', 'guildmaster'].includes(reg.discount_applied)
+        ? await supabase
+          .from('guild_path_members')
+          .select('id, plus_ones_used')
+          .eq('user_id', reg.user_id)
+          .eq('status', 'paid')
+          .eq('tier', reg.discount_applied)
+          .order('starts_at', { ascending: false })
+          .limit(1)
+          .maybeSingle()
+        : { data: null };
 
     if (member) {
       const newUsed = Math.max(0, member.plus_ones_used - reg.plus_ones_consumed);

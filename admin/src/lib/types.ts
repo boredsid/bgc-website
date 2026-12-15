@@ -114,7 +114,12 @@ export interface Registration {
 export interface GuildMember {
   id: string;
   user_id: string;
-  tier: 'initiate' | 'adventurer' | 'guildmaster';
+  tier: 'initiate' | 'adventurer' | 'pathfinder' | 'guildmaster';
+  /** The plan version this membership was sold under (Guild Path v2). */
+  plan_id: string | null;
+  plan: import('./guildPlan').GuildPlan | null;
+  /** Free tag-along seats left; null for plans without a counter. */
+  tag_alongs_remaining: number | null;
   amount: number;
   status: 'pending' | 'paid' | 'cancelled';
   starts_at: string;
@@ -155,6 +160,8 @@ export interface CommunityHost {
   community_host_notes: string | null;
   sessions_hosted: number;
   membership_tier: string | null;
+  /** The plan in force as shown: "Community host perk", "Pathfinder", … */
+  membership_label?: string | null;
   membership_never_expires: boolean;
 }
 

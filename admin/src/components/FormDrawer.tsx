@@ -14,10 +14,12 @@ interface Props {
   onSave: () => void;
   errorCount?: number;
   errorMessage?: string | null;
+  /** Wording for the save button when there's nothing wrong, e.g. "Save as new version". */
+  saveLabel?: string;
 }
 
 export function FormDrawer({
-  open, title, children, dirty, saving, onCancel, onSave, errorCount, errorMessage,
+  open, title, children, dirty, saving, onCancel, onSave, errorCount, errorMessage, saveLabel: idleSaveLabel,
 }: Props) {
   const [askDiscard, setAskDiscard] = useState(false);
 
@@ -30,7 +32,7 @@ export function FormDrawer({
     ? 'Saving…'
     : errorCount && errorCount > 0
       ? `Save (${errorCount} issue${errorCount === 1 ? '' : 's'})`
-      : 'Save';
+      : idleSaveLabel ?? 'Save';
 
   return (
     <>

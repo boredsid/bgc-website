@@ -71,6 +71,31 @@
         }
       }
     },
+    "/api/guild-plans": {
+      "get": {
+        "operationId": "listGuildPlans",
+        "summary": "Guild Path membership plans on sale now",
+        "description": "The plans BGC sells right now, with prices and benefits. Prices are set in BGC's admin tool and can change, so read them fresh rather than restating old ones. To buy, use the MCP `join_guild_path` tool or https://boardgamecompany.in/guild-path.",
+        "responses": {
+          "200": {
+            "description": "Plans on sale, in tier order",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/GuildPlans" }
+              }
+            }
+          },
+          "502": {
+            "description": "The plans couldn't be loaded",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/event-photos": {
       "get": {
         "operationId": "listPhotoAlbums",
@@ -258,6 +283,34 @@
           }
         },
         "required": ["capacity", "registered", "remaining", "option_counts"]
+      },
+      "GuildPlans": {
+        "type": "object",
+        "properties": {
+          "plans": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "tier": { "enum": ["initiate", "adventurer", "pathfinder", "guildmaster"] },
+                "name": { "type": "string" },
+                "price_inr": { "type": "integer" },
+                "price_label": { "type": "string", "examples": ["₹4,999"] },
+                "term_months": { "type": "integer" },
+                "period_label": { "type": "string", "examples": ["6 months"] },
+                "color": { "type": "string" },
+                "badge": { "type": ["string", "null"] },
+                "benefits": { "type": "array", "items": { "type": "string" } },
+                "replay_discount_percent": { "type": "integer", "description": "Off the member's first REPLAY convention ticket, bought on replaycon.in." },
+                "seat_discount_cap_inr": { "type": ["integer", "null"], "description": "The most the plan takes off any one event ticket; null means no limit." }
+              },
+              "required": ["id", "tier", "name", "price_inr", "term_months", "benefits"]
+            }
+          },
+          "footnote": { "type": ["string", "null"] }
+        },
+        "required": ["plans", "footnote"]
       },
       "Album": {
         "oneOf": [

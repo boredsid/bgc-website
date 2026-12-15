@@ -84,6 +84,10 @@ export interface PhoneLookupResponse {
     tier: string | null;
     discount: string | null;
     plus_ones_remaining: number;
+    /** The plan's name: "Pathfinder", "Community host perk", … (Guild Path v2). */
+    label?: string | null;
+    /** What the membership in force gives, for the price preview (Guild Path v2). */
+    benefits?: import('./guild-pricing').GuildBenefits | null;
   };
   existing_seats_for_event: number;
   // The other event this number is already booked for at this one's start time.

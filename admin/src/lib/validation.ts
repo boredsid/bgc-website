@@ -106,7 +106,7 @@ interface GuildMemberInput {
 }
 export function validateGuildMember(m: GuildMemberInput): ValidationErrors {
   const errs: ValidationErrors = {};
-  if (!m.tier) errs.tier = 'Please pick a tier.';
+  if (!m.tier) errs.tier = 'Please pick a plan.';
   if (!m.status) errs.status = 'Please pick a status.';
   if (!m.starts_at) errs.starts_at = 'Please pick a start date.';
   if (!m.expires_at) errs.expires_at = 'Please pick an expiry date.';
@@ -114,7 +114,7 @@ export function validateGuildMember(m: GuildMemberInput): ValidationErrors {
     errs.expires_at = 'Expiry must be after the start date.';
   }
   if (m.amount != null && m.amount < 0) errs.amount = 'Amount cannot be negative.';
-  if (m.plus_ones_used != null && m.plus_ones_used < 0) errs.plus_ones_used = 'Plus-ones used cannot be negative.';
+  if (m.plus_ones_used != null && m.plus_ones_used < 0) errs.plus_ones_used = 'Tag-alongs used cannot be negative.';
   return errs;
 }
 

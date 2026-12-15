@@ -99,7 +99,8 @@ describe('validateGuildMember', () => {
     expect(errs.expires_at).toBe('Expiry must be after the start date.');
   });
   it('rejects negative plus_ones_used', () => {
-    expect(validateGuildMember({ ...valid, plus_ones_used: -1 }).plus_ones_used).toBe('Plus-ones used cannot be negative.');
+    expect(validateGuildMember({ ...valid, plus_ones_used: -1 }).plus_ones_used).toBe('Tag-alongs used cannot be negative.');
+    expect(validateGuildMember({ ...valid, tier: 'pathfinder' })).toEqual({});
   });
 });
 

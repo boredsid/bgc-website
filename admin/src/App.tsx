@@ -13,6 +13,8 @@ import RegistrationDrawer from './pages/RegistrationDrawer';
 import ManualRegistrationDrawer from './pages/ManualRegistrationDrawer';
 import GuildList from './pages/GuildList';
 import GuildDrawer from './pages/GuildDrawer';
+import GuildPlans from './pages/GuildPlans';
+import GuildPlanDrawer from './pages/GuildPlanDrawer';
 import UsersList from './pages/UsersList';
 import CommunityHosts from './pages/CommunityHosts';
 import UserDrawer from './pages/UserDrawer';
@@ -50,6 +52,8 @@ function AdminRoutes() {
         <Route path="/finance/new" element={<><Finance /><FinanceTransactionDrawer /></>} />
         <Route path="/finance/:id" element={<><Finance /><FinanceTransactionDrawer /></>} />
         <Route path="/guild" element={<GuildList />} />
+        <Route path="/guild/plans" element={<GuildPlans />} />
+        <Route path="/guild/plans/:planId" element={<><GuildPlans /><GuildPlanDrawer /></>} />
         <Route path="/guild/:id" element={<><GuildList /><GuildDrawer /></>} />
         <Route path="/guild/:id/user" element={<><GuildList /><GuildDrawer /><UserDrawer /></>} />
         <Route path="/hosts" element={<CommunityHosts />} />

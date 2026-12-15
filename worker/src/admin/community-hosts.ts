@@ -5,8 +5,11 @@ import {
   COMMUNITY_HOST_SOURCE,
   getActiveMembership,
   grantCommunityHostMembership,
+  pickBestMembership,
   revokeCommunityHostMembership,
+  type MembershipRow,
 } from '../guild';
+import { PLAN_COLUMNS } from '../guild-plans';
 
 export interface CommunityHost {
   id: string;
@@ -17,6 +20,8 @@ export interface CommunityHost {
   community_host_notes: string | null;
   sessions_hosted: number;
   membership_tier: string | null;
+  /** The plan in force, as shown: "Community host perk", "Pathfinder", … */
+  membership_label: string | null;
   membership_never_expires: boolean;
 }
 
@@ -48,7 +53,7 @@ export async function handleListCommunityHosts(env: Env): Promise<Response> {
       .neq('payment_status', 'cancelled'),
     supabase
       .from('guild_path_members')
-      .select('user_id, tier, expires_at, never_expires')
+      .select(`id, user_id, tier, expires_at, never_expires, source, plus_ones_used, plan_id, plan:guild_plans(${PLAN_COLUMNS})`)
       .in('user_id', ids)
       .eq('status', 'paid')
       .gte('expires_at', new Date().toISOString().split('T')[0]),
@@ -59,13 +64,16 @@ export async function handleListCommunityHosts(env: Env): Promise<Response> {
     sessionCounts.set(row.user_id, (sessionCounts.get(row.user_id) || 0) + 1);
   }
 
-  const bestByUser = new Map<string, { tier: string; never_expires: boolean }>();
-  const rank: Record<string, number> = { initiate: 1, adventurer: 2, guildmaster: 3 };
-  for (const row of memberships || []) {
-    const current = bestByUser.get(row.user_id);
-    if (!current || (rank[row.tier] ?? 0) > (rank[current.tier] ?? 0)) {
-      bestByUser.set(row.user_id, { tier: row.tier, never_expires: !!row.never_expires });
-    }
+  // The same "which membership applies" rule as pricing, so the roster shows
+  // the plan a host is actually charged on.
+  const rowsByUser = new Map<string, MembershipRow[]>();
+  for (const row of (memberships || []) as unknown as Array<MembershipRow & { user_id: string }>) {
+    rowsByUser.set(row.user_id, [...(rowsByUser.get(row.user_id) || []), row]);
+  }
+  const bestByUser = new Map<string, { tier: string; never_expires: boolean; label: string }>();
+  for (const [userId, rows] of rowsByUser) {
+    const best = pickBestMembership(rows);
+    if (best) bestByUser.set(userId, { tier: best.tier, never_expires: !!best.never_expires, label: best.plan.name });
   }
 
   const hosts: CommunityHost[] = (users || []).map((u: any) => ({
@@ -77,6 +85,7 @@ export async function handleListCommunityHosts(env: Env): Promise<Response> {
     community_host_notes: u.community_host_notes,
     sessions_hosted: sessionCounts.get(u.id) || 0,
     membership_tier: bestByUser.get(u.id)?.tier ?? null,
+    membership_label: bestByUser.get(u.id)?.label ?? null,
     membership_never_expires: bestByUser.get(u.id)?.never_expires ?? false,
   }));
 
@@ -149,6 +158,7 @@ export async function handleSetCommunityHost(
       membership_id: membership.membership_id,
       membership_created: membership.created,
       active_tier: active?.tier ?? null,
+      active_label: active?.plan.name ?? null,
       active_never_expires: !!active?.never_expires,
     });
   }
@@ -165,6 +175,7 @@ export async function handleSetCommunityHost(
     is_community_host: false,
     memberships_cancelled: cancelled,
     active_tier: active?.tier ?? null,
+    active_label: active?.plan.name ?? null,
     active_never_expires: !!active?.never_expires,
   });
 }
@@ -246,6 +257,7 @@ export async function handleCreateCommunityHost(request: Request, env: Env): Pro
     user_id: userId,
     is_community_host: true,
     active_tier: active?.tier ?? null,
+    active_label: active?.plan.name ?? null,
   });
 }
 

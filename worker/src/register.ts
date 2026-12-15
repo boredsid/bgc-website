@@ -4,7 +4,7 @@ import { sanitizePhone, sanitizeEmail, sanitizeName, sanitizeSource, jsonRespons
 import { sendEventRegistrationEmailTracked } from './email';
 import { applyCreditsToTotal, recordCreditEvent } from './credits';
 import { consumePromoUses, getApplicablePromo } from './promos';
-import { effectiveSeatPrice, applyReplayPassSeats, countPaidSeats } from './pricing';
+import { effectiveSeatPrice, applyReplayPassSeats, applyGuildPathSeats, countPaidSeats } from './pricing';
 import {
   attachClaims,
   claimReplayPasses,
@@ -14,6 +14,7 @@ import {
   type ClaimedPass,
 } from './replay-pass-claims';
 import { getActiveMembership } from './guild';
+import { benefitsFromPlan } from './guild-plans';
 import { clashMessage, findEventClash } from './event-clash';
 
 export async function handleRegister(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -184,6 +185,9 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
   let plusOnesToConsume = 0;
   let membershipIdToUpdate: string | null = null;
   let membershipNewPlusOnesUsed = 0;
+  // The membership that gave this booking its Guild discount, so a cancellation
+  // refunds tag-alongs to exactly that membership.
+  let guildMemberId: string | null = null;
   let promoIdUsed: string | null = null;
   let promoSeatsConsumed = 0;
   // Whether the Guild Path already covered the purchaser's own seat. Their
@@ -205,36 +209,22 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
     existingSeats = (priorRegs || []).reduce((sum, r) => sum + r.seats, 0);
   }
 
+  // The Guild Path discount comes from the plan this membership was sold
+  // under, never from its tier alone (Guild Path v2: plans are versioned rows).
   if (member) {
-    if (member.tier === 'initiate') {
-      const firstSeats = existingSeats === 0 ? Math.min(1, seats) : 0;
-      const afterFirst = seats - firstSeats;
-      const secondSeats = existingSeats + firstSeats < 2 ? Math.min(1, afterFirst) : 0;
-      const fullSeats = afterFirst - secondSeats;
-      seatCosts = [
-        ...Array(fullSeats).fill(seatPrice),
-        ...Array(secondSeats).fill(seatPrice * 0.9),
-        ...Array(firstSeats).fill(seatPrice * 0.8),
-      ];
-      totalAmount = Math.round(seatCosts.reduce((s, c) => s + c, 0));
-      discountApplied = 'initiate';
-    } else if (member.tier === 'adventurer' || member.tier === 'guildmaster') {
-      const cap = member.tier === 'adventurer' ? 1 : 5;
-      const remainingCap = Math.max(0, cap - member.plus_ones_used);
-
-      const selfSeats = existingSeats === 0 ? Math.min(1, seats) : 0;
-      selfSeatFreeFromGuild = selfSeats > 0;
-      const plusOneCandidates = seats - selfSeats;
-      plusOnesToConsume = Math.min(plusOneCandidates, remainingCap);
-      const paidSeats = plusOneCandidates - plusOnesToConsume;
-
-      // Free seats from guild are 0, paid seats are at full seatPrice.
-      seatCosts = [
-        ...Array(paidSeats).fill(seatPrice),
-        ...Array(selfSeats + plusOnesToConsume).fill(0),
-      ];
-      totalAmount = paidSeats * seatPrice;
-      discountApplied = member.tier;
+    const guild = applyGuildPathSeats({
+      seatPrice,
+      seats,
+      existingSeats,
+      ...benefitsFromPlan(member.plan, member.plus_ones_used),
+    });
+    seatCosts = guild.seatCosts;
+    totalAmount = Math.round(seatCosts.reduce((s, c) => s + c, 0));
+    selfSeatFreeFromGuild = guild.selfSeatFree;
+    discountApplied = member.tier;
+    guildMemberId = member.id;
+    plusOnesToConsume = guild.tagAlongsUsed;
+    if (plusOnesToConsume > 0) {
       membershipIdToUpdate = member.id;
       membershipNewPlusOnesUsed = member.plus_ones_used + plusOnesToConsume;
     }
@@ -326,6 +316,7 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
       custom_answers: customAnswers,
       payment_status: paymentStatus,
       plus_ones_consumed: plusOnesToConsume,
+      guild_member_id: guildMemberId,
       credits_applied: creditsApplied,
       promo_id: promoIdUsed,
       promo_uses_consumed: promoSeatsConsumed,

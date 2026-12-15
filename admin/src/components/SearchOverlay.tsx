@@ -22,7 +22,7 @@ interface SearchResults {
     email_error?: string | null;
     created_at?: string | null;
   }>;
-  guild_members: Array<{ id: string; user_id: string; name: string | null; phone: string; tier: string; status: string; expires_at: string }>;
+  guild_members: Array<{ id: string; user_id: string; name: string | null; phone: string; tier: string; label?: string; never_expires?: boolean; status: string; expires_at: string }>;
   users: Array<{ id: string; name: string | null; phone: string; email: string | null; last_registered_at: string }>;
 }
 
@@ -132,7 +132,7 @@ export function SearchOverlay({ open, onClose }: { open: boolean; onClose: () =>
                 {results.guild_members.map((g) => (
                   <ResultRow key={g.id} icon={<ShieldCheck className="h-4 w-4" />} onClick={() => go(`/guild/${g.id}`)}>
                     <div className="font-medium truncate">{g.name || '—'}</div>
-                    <div className="text-xs text-muted-foreground truncate">{g.tier} · expires {g.expires_at} · {g.phone}</div>
+                    <div className="text-xs text-muted-foreground truncate">{g.label ?? g.tier} · {g.never_expires ? 'never expires' : `expires ${g.expires_at}`} · {g.phone}</div>
                   </ResultRow>
                 ))}
               </Section>

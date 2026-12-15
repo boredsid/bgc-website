@@ -1,0 +1,360 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Minus, Plus } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { FormDrawer } from '@/components/FormDrawer';
+import { NumberInput } from '@/components/NumberInput';
+import { GuildPlanCard } from '@/components/GuildPlanCard';
+import { fetchAdmin, showApiError } from '@/lib/api';
+import { PLAN_COLORS, formatInr, planBenefitLines, type AdminGuildPlan, type GuildPlan } from '@/lib/guildPlan';
+import { toast } from 'sonner';
+
+/** The numbers and display an admin may change. Name, family and the tag-along rule stay put. */
+interface PlanForm {
+  price_inr: number | null;
+  term_months: number | null;
+  event_discount_percent: number | null;
+  tag_along_seats: number;
+  replay_discount_percent: number | null;
+  replay_discount_max_inr: number | null;
+  seat_discount_cap_inr: number | null;
+  badge: string;
+  color: string;
+  extra_benefit: string;
+}
+
+const TERMS: (keyof PlanForm)[] = [
+  'price_inr', 'term_months', 'event_discount_percent', 'tag_along_seats',
+  'replay_discount_percent', 'replay_discount_max_inr', 'seat_discount_cap_inr',
+];
+
+function formOf(plan: GuildPlan): PlanForm {
+  return {
+    price_inr: plan.price_inr,
+    term_months: plan.term_months,
+    event_discount_percent: plan.event_discount_percent,
+    tag_along_seats: plan.tag_along_seats,
+    replay_discount_percent: plan.replay_discount_percent,
+    replay_discount_max_inr: plan.replay_discount_max_inr,
+    seat_discount_cap_inr: plan.seat_discount_cap_inr,
+    badge: plan.badge ?? '',
+    color: plan.color,
+    extra_benefit: plan.extra_benefit ?? '',
+  };
+}
+
+const whole = (n: number | null, min: number, max: number) =>
+  n !== null && Number.isInteger(n) && n >= min && n <= max;
+
+/** The same checks the Worker makes, worded as fixes. */
+export function planFormErrors(f: PlanForm): Partial<Record<keyof PlanForm, string>> {
+  const e: Partial<Record<keyof PlanForm, string>> = {};
+  if (!whole(f.price_inr, 0, 100000)) e.price_inr = 'Enter a price in whole rupees, up to ₹1,00,000.';
+  if (!whole(f.term_months, 1, 24)) e.term_months = 'A plan has to last between 1 and 24 months.';
+  if (!whole(f.event_discount_percent, 0, 100)) e.event_discount_percent = 'Pick a discount from 0% to 100%.';
+  if (!whole(f.tag_along_seats, 0, 20)) e.tag_along_seats = 'Free tag-along seats go from 0 to 20.';
+  if (!whole(f.replay_discount_percent, 0, 100)) e.replay_discount_percent = 'Pick a REPLAY discount from 0% to 100%.';
+  if (f.replay_discount_max_inr !== null && !whole(f.replay_discount_max_inr, 0, 100000)) {
+    e.replay_discount_max_inr = 'Enter whole rupees, or switch the limit off.';
+  }
+  if (f.seat_discount_cap_inr !== null && !whole(f.seat_discount_cap_inr, 0, 100000)) {
+    e.seat_discount_cap_inr = 'Enter whole rupees per ticket, or switch on "No limit".';
+  }
+  if (f.badge.trim().length > 20) e.badge = 'Keep the badge to 20 characters, like "Recommended".';
+  if (f.extra_benefit.trim().length > 80) e.extra_benefit = 'Keep the extra line to 80 characters.';
+  return e;
+}
+
+/** Soft warnings: allowed, but worth a second look. */
+export function planFormWarnings(f: PlanForm): string[] {
+  const w: string[] = [];
+  if ((f.price_inr ?? 0) > 20000) w.push("That price is well above any plan so far — did you add an extra zero?");
+  if (f.event_discount_percent === 100 && f.seat_discount_cap_inr === null) {
+    w.push('With no limit, a ₹3,000 event would be completely free. Most plans cover up to ₹1,000.');
+  }
+  return w;
+}
+
+function Chips<T extends number>({ value, options, onPick, suffix, label }: {
+  value: T | null; options: T[]; onPick: (v: T) => void; suffix: string; label: string;
+}) {
+  return (
+    <div className="flex gap-2 flex-wrap" role="group" aria-label={label}>
+      {options.map((o) => (
+        <Button
+          key={o}
+          type="button"
+          size="sm"
+          variant={value === o ? 'default' : 'outline'}
+          aria-pressed={value === o}
+          onClick={() => onPick(o)}
+        >
+          {o === 0 && suffix === '%' ? 'None' : `${o}${suffix}`}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
+export default function GuildPlanDrawer() {
+  const navigate = useNavigate();
+  const { planId } = useParams();
+  const [plan, setPlan] = useState<AdminGuildPlan | null>(null);
+  const [form, setForm] = useState<PlanForm | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [showErrors, setShowErrors] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [askVersion, setAskVersion] = useState(false);
+
+  useEffect(() => {
+    fetchAdmin<{ plans: AdminGuildPlan[] }>('/api/admin/guild-plans')
+      .then((r) => {
+        const found = r.plans.find((p) => p.id === planId) ?? null;
+        if (!found || found.kind !== 'member') {
+          toast.error("That plan can't be edited here.");
+          navigate('/guild/plans');
+          return;
+        }
+        setPlan(found);
+        setForm(formOf(found));
+      })
+      .catch(showApiError);
+  }, [planId, navigate]);
+
+  const initial = useMemo(() => (plan ? formOf(plan) : null), [plan]);
+  const dirty = !!form && !!initial && JSON.stringify(form) !== JSON.stringify(initial);
+  const termsChanged = !!form && !!initial && TERMS.some((k) => form[k] !== initial[k]);
+  const makesNewVersion = !!plan?.sold && termsChanged;
+  const errors = form ? planFormErrors(form) : {};
+  const errorCount = Object.keys(errors).length;
+  const warnings = form ? planFormWarnings(form) : [];
+
+  const preview: GuildPlan | null = plan && form ? {
+    ...plan,
+    price_inr: form.price_inr ?? 0,
+    term_months: form.term_months ?? 1,
+    event_discount_percent: form.event_discount_percent ?? 0,
+    tag_along_seats: form.tag_along_seats,
+    replay_discount_percent: form.replay_discount_percent ?? 0,
+    replay_discount_max_inr: form.replay_discount_max_inr,
+    seat_discount_cap_inr: form.seat_discount_cap_inr,
+    badge: form.badge.trim() || null,
+    color: form.color,
+    extra_benefit: form.extra_benefit.trim() || null,
+  } : null;
+
+  function set<K extends keyof PlanForm>(k: K, v: PlanForm[K]) {
+    setForm((f) => (f ? { ...f, [k]: v } : f));
+  }
+
+  function close() { navigate('/guild/plans'); }
+
+  function attemptSave() {
+    setShowErrors(true);
+    if (errorCount > 0 || !form || !plan) return;
+    if (makesNewVersion) setAskVersion(true);
+    else void save(false);
+  }
+
+  async function save(putOnSale: boolean) {
+    if (!form || !plan || !initial) return;
+    setSaving(true);
+    setServerError(null);
+    const changed: Record<string, unknown> = {};
+    for (const k of Object.keys(form) as (keyof PlanForm)[]) {
+      if (form[k] !== initial[k]) changed[k] = typeof form[k] === 'string' ? (form[k] as string).trim() || null : form[k];
+    }
+    try {
+      const r = await fetchAdmin<{ plan: AdminGuildPlan; created_new_version: boolean }>(
+        `/api/admin/guild-plans/${plan.id}`,
+        { method: 'PATCH', body: JSON.stringify({ ...changed, put_on_sale: putOnSale }) },
+      );
+      if (r.created_new_version) {
+        toast.success(putOnSale
+          ? `New ${plan.name} version is on sale — live on the site within a minute`
+          : `Saved as a new ${plan.name} draft`);
+      } else {
+        toast.success(r.plan.on_sale ? 'Saved — live on the site within a minute' : 'Saved');
+      }
+      setAskVersion(false);
+      close();
+    } catch (err) {
+      setAskVersion(false);
+      setServerError(err instanceof Error ? err.message : 'Something went wrong.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function field(key: keyof PlanForm, label: string, control: React.ReactNode, hint?: string) {
+    const err = showErrors ? errors[key] : undefined;
+    return (
+      <div id={`field-${key}`} className="space-y-1.5">
+        <Label className={err ? 'text-destructive' : undefined}>{label}</Label>
+        {control}
+        {hint && !err && <div className="text-xs text-muted-foreground">{hint}</div>}
+        {err && <div className="text-xs text-destructive">{err}</div>}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <FormDrawer
+        open
+        title={plan ? `Edit ${plan.name}` : 'Edit plan'}
+        dirty={dirty}
+        saving={saving}
+        onCancel={close}
+        onSave={attemptSave}
+        errorCount={showErrors ? errorCount : 0}
+        errorMessage={serverError}
+        saveLabel={makesNewVersion ? 'Save as new version' : 'Save'}
+      >
+        {!plan || !form || !preview ? <p>Loading…</p> : (
+          <div className="space-y-5">
+            <GuildPlanCard plan={preview} />
+            {plan.sold && (
+              <div className="text-xs rounded-md bg-muted/50 border p-2">
+                {plan.active_members > 0 ? `${plan.active_members} people hold this version. ` : 'Someone has bought this version. '}
+                Changing its price, length or benefits saves a new version; they keep what they bought.
+              </div>
+            )}
+            {warnings.map((w) => (
+              <div key={w} className="text-xs rounded-md bg-amber-50 text-amber-900 border border-amber-200 p-2">{w}</div>
+            ))}
+
+            {field('price_inr', 'Price', (
+              <NumberInput value={form.price_inr} onChange={(n) => set('price_inr', n)} allowRupees aria-label="Price" />
+            ))}
+
+            {field('term_months', 'Lasts', (
+              <div className="space-y-2">
+                <Chips label="Lasts" value={form.term_months} options={[1, 2, 3, 6, 12]} suffix=" mo" onPick={(v) => set('term_months', v)} />
+                {![1, 2, 3, 6, 12].includes(form.term_months ?? -1) && (
+                  <NumberInput value={form.term_months} onChange={(n) => set('term_months', n)} aria-label="Months" />
+                )}
+              </div>
+            ), 'Months from the day it starts.')}
+
+            {field('event_discount_percent', 'Discount on their own seat at every event', (
+              <div className="space-y-2">
+                <Chips label="Event discount" value={form.event_discount_percent} options={[100, 50, 25, 20]} suffix="%" onPick={(v) => set('event_discount_percent', v)} />
+                <NumberInput value={form.event_discount_percent} onChange={(n) => set('event_discount_percent', n)} aria-label="Event discount percent" />
+              </div>
+            ), 'Excludes REPLAY. Once per event.')}
+
+            {plan.tag_along_kind === 'allowance' && field('tag_along_seats', 'Free tag-along seats', (
+              <div className="flex items-center gap-3">
+                <Button type="button" size="icon" variant="outline" aria-label="One fewer tag-along"
+                  onClick={() => set('tag_along_seats', Math.max(0, form.tag_along_seats - 1))}>
+                  <Minus className="h-4 w-4" />
+                </Button>
+                <span className="text-lg font-semibold w-8 text-center" aria-live="polite">{form.tag_along_seats}</span>
+                <Button type="button" size="icon" variant="outline" aria-label="One more tag-along"
+                  onClick={() => set('tag_along_seats', Math.min(20, form.tag_along_seats + 1))}>
+                  <Plus className="h-4 w-4" />
+                </Button>
+              </div>
+            ), 'Over the whole membership, usable at one event or spread out.')}
+
+            {field('replay_discount_percent', 'REPLAY pass discount', (
+              <div className="space-y-2">
+                <Chips label="REPLAY discount" value={form.replay_discount_percent} options={[0, 25, 50, 100]} suffix="%" onPick={(v) => set('replay_discount_percent', v)} />
+                <NumberInput value={form.replay_discount_percent} onChange={(n) => set('replay_discount_percent', n)} aria-label="REPLAY discount percent" />
+                <div className="flex items-center gap-2">
+                  <Switch
+                    id="replay-max"
+                    checked={form.replay_discount_max_inr !== null}
+                    onCheckedChange={(on) => set('replay_discount_max_inr', on ? 1000 : null)}
+                  />
+                  <Label htmlFor="replay-max" className="font-normal">Limit it to a rupee amount</Label>
+                </div>
+                {form.replay_discount_max_inr !== null && (
+                  <NumberInput value={form.replay_discount_max_inr} onChange={(n) => set('replay_discount_max_inr', n)} allowRupees aria-label="REPLAY discount limit" />
+                )}
+              </div>
+            ), "Off the member's first REPLAY ticket, bought on replaycon.in.")}
+
+            {field('seat_discount_cap_inr', 'Covers up to, per event ticket', (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <Switch
+                    id="no-cap"
+                    checked={form.seat_discount_cap_inr === null}
+                    onCheckedChange={(none) => set('seat_discount_cap_inr', none ? null : 1000)}
+                  />
+                  <Label htmlFor="no-cap" className="font-normal">No limit</Label>
+                </div>
+                {form.seat_discount_cap_inr !== null && (
+                  <NumberInput value={form.seat_discount_cap_inr} onChange={(n) => set('seat_discount_cap_inr', n)} allowRupees aria-label="Covers up to" />
+                )}
+              </div>
+            ), 'Cover charges included. Above this, the member pays the difference.')}
+
+            {field('badge', 'Badge (optional)', (
+              <div className="space-y-2">
+                <Input value={form.badge} onChange={(e) => set('badge', e.target.value)} maxLength={20} aria-label="Badge" />
+                <div className="flex gap-2 flex-wrap">
+                  {['Recommended', 'Best Value', 'New'].map((b) => (
+                    <Button key={b} type="button" size="sm" variant="ghost" onClick={() => set('badge', b)}>{b}</Button>
+                  ))}
+                  {form.badge && <Button type="button" size="sm" variant="ghost" onClick={() => set('badge', '')}>No badge</Button>}
+                </div>
+              </div>
+            ))}
+
+            {field('color', 'Card colour', (
+              <div className="flex gap-2 flex-wrap" role="radiogroup" aria-label="Card colour">
+                {PLAN_COLORS.map((c) => (
+                  <button
+                    key={c.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={form.color === c.value}
+                    aria-label={c.name}
+                    title={c.name}
+                    onClick={() => set('color', c.value)}
+                    className={`h-10 w-10 rounded-full border-2 ${form.color === c.value ? 'border-foreground ring-2 ring-offset-2 ring-foreground' : 'border-foreground/30'}`}
+                    style={{ background: c.value }}
+                  />
+                ))}
+              </div>
+            ))}
+
+            {field('extra_benefit', 'Extra benefit line (optional)', (
+              <Input value={form.extra_benefit} onChange={(e) => set('extra_benefit', e.target.value)} maxLength={80} aria-label="Extra benefit line" />
+            ), 'Shown as one more bullet on the card.')}
+          </div>
+        )}
+      </FormDrawer>
+
+      <Dialog open={askVersion} onOpenChange={(o) => { if (!o && !saving) setAskVersion(false); }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Save as a new version of {plan?.name}?</DialogTitle></DialogHeader>
+          {plan && preview && (
+            <div className="text-sm space-y-2">
+              <p>
+                {plan.active_members > 0
+                  ? `${plan.active_members} ${plan.active_members === 1 ? 'person holds' : 'people hold'} ${plan.name} at ${formatInr(plan.price_inr)}. They keep those terms until their membership ends.`
+                  : `Someone has already bought this version, so it stays as it is.`}
+              </p>
+              <p>New buyers would pay {formatInr(preview.price_inr)} for:</p>
+              <ul className="list-disc pl-5">
+                {planBenefitLines(preview).map((line, i) => <li key={i}>{line}</li>)}
+              </ul>
+            </div>
+          )}
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => save(false)} disabled={saving}>Save as draft</Button>
+            <Button onClick={() => save(true)} disabled={saving}>{saving ? 'Saving…' : 'Save and put on sale'}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
