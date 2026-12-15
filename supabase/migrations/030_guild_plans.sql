@@ -91,6 +91,9 @@ create unique index guild_plans_one_host_perk
 -- audit columns hold admin emails. RLS on with no policies: Worker only.
 alter table guild_plans enable row level security;
 grant all on public.guild_plans to authenticated, service_role;
+-- Supabase's default privileges still hand anon a grant on new tables (seen
+-- 2026-12-15); RLS already hides every row, but take it away explicitly.
+revoke all on public.guild_plans from anon;
 
 -- Seeds. The original plans' first sale is the Guild purchase flow's launch.
 insert into guild_plans (
