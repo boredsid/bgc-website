@@ -279,38 +279,44 @@ export async function createRazorpayPaymentLink(
     amountPaise: number;
     description: string;
     referenceId: string;
-    expireByUnix: number;
-    customer: { name?: string; email?: string | null; contact?: string };
+    expireByUnix?: number | null;
+    customer?: { name?: string | null; email?: string | null; contact?: string | null };
     callbackUrl?: string;
     notes: Record<string, string>;
     notifySms?: boolean;
     notifyEmail?: boolean;
   },
 ): Promise<RazorpayPaymentLinkResponse> {
-  // Razorpay requires expire_by to be at least 15 minutes (900s) in the future.
-  const minExpireBy = Math.floor(Date.now() / 1000) + 960;
-  const expireBy = Math.max(params.expireByUnix, minExpireBy);
+  // Razorpay requires expire_by (when provided) to be at least 15 minutes (900s) in the future.
+  let expireBy: number | undefined;
+  if (typeof params.expireByUnix === 'number' && Number.isFinite(params.expireByUnix)) {
+    const minExpireBy = Math.floor(Date.now() / 1000) + 960;
+    expireBy = Math.max(Math.floor(params.expireByUnix), minExpireBy);
+  }
 
   const customer: Record<string, string> = {};
-  if (params.customer.name) customer.name = params.customer.name.slice(0, 100);
-  if (params.customer.email) customer.email = params.customer.email.slice(0, 100);
-  if (params.customer.contact) {
+  if (params.customer?.name?.trim()) customer.name = params.customer.name.trim().slice(0, 100);
+  if (params.customer?.email?.trim()) customer.email = params.customer.email.trim().slice(0, 100);
+  if (params.customer?.contact?.trim()) {
     const digits = params.customer.contact.replace(/\D/g, '');
-    customer.contact = digits.length === 10 ? `+91${digits}` : `+${digits}`;
+    if (digits.length > 0) {
+      customer.contact = digits.length === 10 ? `+91${digits}` : `+${digits}`;
+    }
   }
+  const hasCustomer = Object.keys(customer).length > 0;
 
   return razorpayRequest<RazorpayPaymentLinkResponse>(env, 'POST', '/payment_links', {
     amount: params.amountPaise,
     currency: 'INR',
     accept_partial: false,
     upi_link: false, // Standard Payment Link supports UPI + Cards + Netbanking in both Test and Live modes.
-    expire_by: expireBy,
+    ...(expireBy !== undefined ? { expire_by: expireBy } : {}),
     reference_id: params.referenceId.slice(0, 40),
     description: params.description.slice(0, 200),
-    customer,
+    ...(hasCustomer ? { customer } : {}),
     notify: {
-      sms: params.notifySms ?? false,
-      email: params.notifyEmail ?? false,
+      sms: Boolean(params.notifySms && customer.contact),
+      email: Boolean(params.notifyEmail && customer.email),
     },
     reminder_enable: false,
     notes: sanitizeNotes(params.notes),
@@ -503,7 +509,7 @@ export function sanitizeNotes(notes: Record<string, string>): Record<string, str
   return out;
 }
 
-export function buildReceipt(prefix: 'reg' | 'gld' | 'ref', entityId: string): string {
+export function buildReceipt(prefix: 'reg' | 'gld' | 'ref' | 'lnk', entityId: string): string {
   const compact = entityId.replace(/-/g, '').slice(0, 24);
   const suffix = Math.floor(Date.now() / 1000).toString(36).slice(-6);
   return `${prefix}_${compact}_${suffix}`.slice(0, 40);

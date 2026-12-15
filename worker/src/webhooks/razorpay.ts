@@ -39,9 +39,10 @@ interface RazorpayWebhookEnvelope {
 
 interface ResolvedPaymentOrder {
   id: string;
-  entity_type?: 'registration' | 'guild' | null;
+  entity_type?: 'registration' | 'guild' | 'manual' | null;
   registration_id?: string | null;
   guild_member_id?: string | null;
+  manual_link_id?: string | null;
 }
 
 async function resolvePaymentOrder(
@@ -51,7 +52,7 @@ async function resolvePaymentOrder(
   if (opts.razorpayOrderId) {
     const { data } = await supabase
       .from('payment_orders')
-      .select('id, entity_type, registration_id, guild_member_id')
+      .select('id, entity_type, registration_id, guild_member_id, manual_link_id')
       .eq('razorpay_order_id', opts.razorpayOrderId)
       .maybeSingle();
     if (data?.id) return data as ResolvedPaymentOrder;
@@ -59,7 +60,7 @@ async function resolvePaymentOrder(
   if (opts.paymentLinkId) {
     const { data } = await supabase
       .from('payment_orders')
-      .select('id, entity_type, registration_id, guild_member_id')
+      .select('id, entity_type, registration_id, guild_member_id, manual_link_id')
       .eq('razorpay_payment_link_id', opts.paymentLinkId)
       .maybeSingle();
     if (data?.id) return data as ResolvedPaymentOrder;
@@ -69,7 +70,7 @@ async function resolvePaymentOrder(
     if (notes.payment_order_id) {
       const { data } = await supabase
         .from('payment_orders')
-        .select('id, entity_type, registration_id, guild_member_id')
+        .select('id, entity_type, registration_id, guild_member_id, manual_link_id')
         .eq('id', notes.payment_order_id)
         .maybeSingle();
       if (data?.id) return data as ResolvedPaymentOrder;
@@ -78,7 +79,7 @@ async function resolvePaymentOrder(
     if (notes.entity_type === 'registration' && notes.entity_id) {
       const { data } = await supabase
         .from('payment_orders')
-        .select('id, entity_type, registration_id, guild_member_id')
+        .select('id, entity_type, registration_id, guild_member_id, manual_link_id')
         .eq('registration_id', notes.entity_id)
         .order('created_at', { ascending: false })
         .limit(1)
@@ -88,8 +89,18 @@ async function resolvePaymentOrder(
     if (notes.entity_type === 'guild' && notes.entity_id) {
       const { data } = await supabase
         .from('payment_orders')
-        .select('id, entity_type, registration_id, guild_member_id')
+        .select('id, entity_type, registration_id, guild_member_id, manual_link_id')
         .eq('guild_member_id', notes.entity_id)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (data?.id) return data as ResolvedPaymentOrder;
+    }
+    if (notes.entity_type === 'manual' && notes.entity_id) {
+      const { data } = await supabase
+        .from('payment_orders')
+        .select('id, entity_type, registration_id, guild_member_id, manual_link_id')
+        .eq('manual_link_id', notes.entity_id)
         .order('created_at', { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -235,6 +246,7 @@ export async function handleRazorpayWebhook(
                   entity_type: resolvedOrder.entity_type ?? null,
                   registration_id: resolvedOrder.registration_id ?? null,
                   guild_member_id: resolvedOrder.guild_member_id ?? null,
+                  manual_link_id: resolvedOrder.manual_link_id ?? null,
                   razorpay_payment_id: fields.razorpayPaymentId,
                   razorpay_order_id: fields.razorpayOrderId,
                   amount_paise: fields.amountPaise,
@@ -285,6 +297,7 @@ export async function handleRazorpayWebhook(
                   entity_type: resolvedOrder?.entity_type ?? null,
                   registration_id: resolvedOrder?.registration_id ?? null,
                   guild_member_id: resolvedOrder?.guild_member_id ?? null,
+                  manual_link_id: resolvedOrder?.manual_link_id ?? null,
                   razorpay_payment_id: fields.razorpayPaymentId,
                   razorpay_order_id: fields.razorpayOrderId,
                   amount_paise: fields.amountPaise,
@@ -347,11 +360,15 @@ export async function handleRazorpayWebhook(
         if (plink?.id) {
           const { data: order } = await supabase
             .from('payment_orders')
-            .select('id, entity_type, registration_id, guild_member_id, status')
+            .select('id, entity_type, registration_id, guild_member_id, manual_link_id, status')
             .eq('razorpay_payment_link_id', plink.id)
             .maybeSingle();
           if (order && order.status !== 'paid') {
-            const entityId = order.entity_type === 'registration' ? order.registration_id : order.guild_member_id;
+            const entityId = order.entity_type === 'registration'
+              ? order.registration_id
+              : order.entity_type === 'guild'
+                ? order.guild_member_id
+                : order.manual_link_id;
             if (entityId) {
               const reason = eventType === 'payment_link.expired' ? 'payment_expired' : 'admin';
               await releaseUnpaidHold(supabase, order.entity_type, entityId, reason);
@@ -374,7 +391,7 @@ export async function handleRazorpayWebhook(
 
         const { data: payRow } = await supabase
           .from('razorpay_payments')
-          .select('razorpay_payment_id, registration_id, guild_member_id')
+          .select('razorpay_payment_id, registration_id, guild_member_id, manual_link_id')
           .eq('razorpay_payment_id', refund.payment_id)
           .maybeSingle();
 
@@ -401,6 +418,7 @@ export async function handleRazorpayWebhook(
               razorpay_payment_id: refund.payment_id,
               registration_id: payRow.registration_id,
               guild_member_id: payRow.guild_member_id,
+              manual_link_id: payRow.manual_link_id ?? null,
               amount_paise: refund.amount,
               speed_requested: refund.speed_requested || 'normal',
               speed_processed: refund.speed_processed ?? null,
@@ -474,7 +492,7 @@ export async function handleRazorpayWebhook(
 
         const { data: payRow } = await supabase
           .from('razorpay_payments')
-          .select('registration_id, guild_member_id')
+          .select('registration_id, guild_member_id, manual_link_id')
           .eq('razorpay_payment_id', dispute.payment_id)
           .maybeSingle();
 
@@ -486,6 +504,7 @@ export async function handleRazorpayWebhook(
               razorpay_payment_id: dispute.payment_id,
               registration_id: payRow?.registration_id ?? null,
               guild_member_id: payRow?.guild_member_id ?? null,
+              manual_link_id: payRow?.manual_link_id ?? null,
               amount_paise: dispute.amount || 0,
               currency: dispute.currency || 'INR',
               status: dispute.status,

@@ -36,6 +36,12 @@ import {
   handleAdminSyncSettlements,
 } from './admin/payments';
 import {
+  handleCancelManualPaymentLink,
+  handleCreateManualPaymentLink,
+  handleListManualPaymentLinks,
+  handleReconcileManualPaymentLink,
+} from './admin/payment-links';
+import {
   reconcileStaleOrders,
   releaseExpiredPaymentHolds,
   syncRecentSettlements,
@@ -417,6 +423,26 @@ export default {
 
           if (!adminResponse && url.pathname === '/api/admin/finance/razorpay/sync-settlements' && request.method === 'POST') {
             adminResponse = await handleAdminSyncSettlements(env);
+          }
+
+          if (!adminResponse && url.pathname === '/api/admin/finance/payment-links') {
+            if (request.method === 'GET') adminResponse = await handleListManualPaymentLinks(url, env);
+            else if (request.method === 'POST') adminResponse = await handleCreateManualPaymentLink(request, env, gate.admin.email);
+            else adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
+          }
+
+          if (!adminResponse) {
+            const cancelManualLinkMatch = url.pathname.match(/^\/api\/admin\/finance\/payment-links\/([^/]+)\/cancel$/);
+            if (cancelManualLinkMatch && request.method === 'POST') {
+              adminResponse = await handleCancelManualPaymentLink(decodeURIComponent(cancelManualLinkMatch[1]), env);
+            }
+          }
+
+          if (!adminResponse) {
+            const reconcileManualLinkMatch = url.pathname.match(/^\/api\/admin\/finance\/payment-links\/([^/]+)\/reconcile$/);
+            if (reconcileManualLinkMatch && request.method === 'POST') {
+              adminResponse = await handleReconcileManualPaymentLink(decodeURIComponent(reconcileManualLinkMatch[1]), env, ctx);
+            }
           }
 
           if (!adminResponse) {

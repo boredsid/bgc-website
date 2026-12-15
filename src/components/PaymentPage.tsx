@@ -11,7 +11,7 @@ const RECIPIENT_NAME = 'Board Game Company';
 
 interface OrderSummary {
   id: string;
-  entity_type: 'registration' | 'guild';
+  entity_type: 'registration' | 'guild' | 'manual';
   title: string;
   subtitle: string;
   first_name: string;
@@ -20,7 +20,7 @@ interface OrderSummary {
   amount_paise: number;
   currency: string;
   status: 'pending' | 'confirmed' | 'under_review' | 'expired' | 'cancelled';
-  expires_at: string;
+  expires_at: string | null;
   receipt: {
     payment_id: string;
     amount_paid_display: string;
@@ -100,11 +100,12 @@ export default function PaymentPage() {
   }, [mode, loadOrder]);
 
   useEffect(() => {
-    if (!order || order.status !== 'pending') {
+    if (!order || order.status !== 'pending' || !order.expires_at) {
       setCountdown(null);
       return;
     }
-    const tick = () => setCountdown(formatCountdown(order.expires_at));
+    const expiresAt = order.expires_at;
+    const tick = () => setCountdown(formatCountdown(expiresAt));
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);

@@ -211,6 +211,12 @@ export interface RazorpayPaymentSummary {
     status: string;
     users?: { name: string | null; phone: string } | null;
   } | null;
+  manual_payment_links?: {
+    id: string;
+    title: string;
+    customer_name: string | null;
+    customer_phone: string | null;
+  } | null;
 }
 
 export interface RazorpayRefundSummary {
@@ -407,6 +413,7 @@ export interface FinanceTransaction {
     | 'manual'
     | 'registration'
     | 'guild'
+    | 'payment_link'
     | 'import'
     | 'adjustment'
     | 'refund'
@@ -435,6 +442,7 @@ export interface FinanceSummary {
     income: number;
     expenses: number;
     surplus: number;
+    total_funds_held?: number;
     outstanding_credits: number | null;
   };
   account_balances: Array<FinanceAccount & { balance: number }>;
@@ -825,6 +833,54 @@ export interface TournamentRoundRecord {
   tables_total: number;
   tables_scored: number;
   tables: TournamentTableRecord[];
+}
+
+export interface ManualPaymentLink {
+  id: string;
+  title: string;
+  amount_paise: number;
+  currency: string;
+  category_id: string;
+  event_id: string | null;
+  corporate_event_id: string | null;
+  customer_name: string | null;
+  customer_phone: string | null;
+  customer_email: string | null;
+  notes: string | null;
+  status: 'pending' | 'paid' | 'expired' | 'cancelled';
+  expires_at: string | null;
+  razorpay_payment_link_id: string | null;
+  razorpay_payment_link_url: string | null;
+  razorpay_payment_id: string | null;
+  convenience_fee_paise: number;
+  paid_at: string | null;
+  payment_method: FinancePaymentMethod | null;
+  refund_status: 'refund_pending' | 'partial_refund' | 'full_refund' | null;
+  refunded_amount_paise: number;
+  finance_transaction_id: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  category?: { id: string; name: string; transaction_type: 'income' | 'expense' } | null;
+  event?: { id: string; name: string } | null;
+  corporate_event?: { id: string; company_name: string; title: string | null } | null;
+  payment?: Pick<
+    RazorpayPaymentSummary,
+    | 'id'
+    | 'razorpay_payment_id'
+    | 'amount_paise'
+    | 'convenience_fee_paise'
+    | 'amount_refunded_paise'
+    | 'status'
+    | 'refund_status'
+    | 'method'
+    | 'vpa'
+    | 'bank'
+    | 'card_network'
+    | 'card_last4'
+    | 'acquirer_rrn'
+    | 'captured_at'
+  > | null;
 }
 
 export interface TournamentDetailPayload {

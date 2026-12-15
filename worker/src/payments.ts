@@ -255,6 +255,9 @@ export async function handleCancelPaymentHold(request: Request, env: Env): Promi
   if (order.status === 'paid') {
     return jsonResponse({ error: 'This payment has already been completed' }, 409);
   }
+  if (order.entity_type === 'manual') {
+    return jsonResponse({ error: 'Admin payment links can only be cancelled from the admin tool' }, 403);
+  }
 
   const entityId = order.entity_type === 'registration' ? order.registration_id : order.guild_member_id;
   if (!entityId) return jsonResponse({ error: 'Order entity missing' }, 400);
@@ -285,7 +288,7 @@ export async function handleGetPaymentOrder(
 
   const { data: order, error } = await supabase
     .from('payment_orders')
-    .select('id, entity_type, registration_id, guild_member_id, channel, razorpay_order_id, razorpay_payment_link_id, razorpay_payment_link_url, amount_paise, currency, status, expires_at')
+    .select('id, entity_type, registration_id, guild_member_id, manual_link_id, channel, razorpay_order_id, razorpay_payment_link_id, razorpay_payment_link_url, amount_paise, currency, status, expires_at')
     .eq('id', orderId)
     .maybeSingle();
 
@@ -318,7 +321,7 @@ export async function handleGetPaymentOrder(
   // Re-read status and minimal safe display details (no raw email/phone exposed).
   const { data: latestOrder } = await supabase
     .from('payment_orders')
-    .select('id, entity_type, registration_id, guild_member_id, razorpay_order_id, razorpay_payment_link_url, amount_paise, currency, status, expires_at')
+    .select('id, entity_type, registration_id, guild_member_id, manual_link_id, razorpay_order_id, razorpay_payment_link_url, amount_paise, currency, status, expires_at')
     .eq('id', orderId)
     .single();
 
@@ -380,6 +383,29 @@ export async function handleGetPaymentOrder(
         };
       }
     }
+  } else if (current.entity_type === 'manual' && current.manual_link_id) {
+    const { data: link } = await supabase
+      .from('manual_payment_links')
+      .select('id, title, customer_name, amount_paise, status, razorpay_payment_id, convenience_fee_paise, payment_method, finance_categories(name)')
+      .eq('id', current.manual_link_id)
+      .maybeSingle();
+    if (link) {
+      const cat = (link as { finance_categories?: { name?: string } | null }).finance_categories;
+      title = link.title || 'Payment to Board Game Company';
+      subtitle = cat?.name || 'Board Game Company';
+      firstName = (link.customer_name || '').trim().split(/\s+/)[0] || '';
+      bookingStatus = link.status === 'paid' ? 'confirmed' : link.status;
+      if (link.status === 'paid' && link.razorpay_payment_id) {
+        const paidPaise = link.amount_paise + (link.convenience_fee_paise || 0);
+        receipt = {
+          payment_id: link.razorpay_payment_id,
+          amount_paid_paise: paidPaise,
+          amount_paid_display: formatInrFromPaise(paidPaise),
+          convenience_fee_paise: link.convenience_fee_paise || 0,
+          method: formatRazorpayMethodLabel(link.payment_method),
+        };
+      }
+    }
   }
 
   if (current.status === 'paid' && bookingStatus !== 'confirmed') {
@@ -393,7 +419,8 @@ export async function handleGetPaymentOrder(
   }
 
   const isExpired = current.status === 'expired'
-    || (bookingStatus === 'pending' && new Date(current.expires_at).getTime() < Date.now());
+    || bookingStatus === 'expired'
+    || (bookingStatus === 'pending' && Boolean(current.expires_at) && new Date(current.expires_at!).getTime() < Date.now());
   const payable = bookingStatus === 'pending' && !isExpired && isRazorpayEnabled(env);
 
   return jsonResponse({

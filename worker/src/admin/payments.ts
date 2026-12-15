@@ -322,7 +322,7 @@ export async function issueRazorpayRefund(
   const supabase = getSupabase(env);
   const { data: payRow } = await supabase
     .from('razorpay_payments')
-    .select('razorpay_payment_id, registration_id, guild_member_id, amount_paise, amount_refunded_paise, status')
+    .select('razorpay_payment_id, registration_id, guild_member_id, manual_link_id, amount_paise, amount_refunded_paise, status')
     .eq('razorpay_payment_id', params.razorpayPaymentId)
     .maybeSingle();
 
@@ -354,12 +354,13 @@ export async function issueRazorpayRefund(
     rzpRefund = await createRazorpayRefund(env, payRow.razorpay_payment_id, {
       amountPaise: targetPaise,
       speed,
-      receipt: buildReceipt('ref', payRow.registration_id || payRow.guild_member_id || payRow.razorpay_payment_id),
+      receipt: buildReceipt('ref', payRow.registration_id || payRow.guild_member_id || payRow.manual_link_id || payRow.razorpay_payment_id),
       notes: {
         initiated_by: params.initiatedBy,
         ...(params.reason ? { reason: params.reason } : {}),
         ...(payRow.registration_id ? { registration_id: payRow.registration_id } : {}),
         ...(payRow.guild_member_id ? { guild_member_id: payRow.guild_member_id } : {}),
+        ...(payRow.manual_link_id ? { manual_link_id: payRow.manual_link_id } : {}),
       },
     });
   } catch (err) {
@@ -375,6 +376,7 @@ export async function issueRazorpayRefund(
         razorpay_payment_id: payRow.razorpay_payment_id,
         registration_id: payRow.registration_id,
         guild_member_id: payRow.guild_member_id,
+        manual_link_id: payRow.manual_link_id ?? null,
         amount_paise: rzpRefund.amount,
         speed_requested: rzpRefund.speed_requested || speed,
         speed_processed: rzpRefund.speed_processed ?? null,
@@ -435,6 +437,26 @@ export async function issueRazorpayRefund(
               to: u.email,
               name: u.name || 'Member',
               item_name: `Guild Path (${gm.tier.charAt(0).toUpperCase() + gm.tier.slice(1)})`,
+              refund_amount_paise: rzpRefund.amount,
+              refund_id: rzpRefund.id,
+              speed: rzpRefund.speed_processed || speed,
+              reason: params.reason,
+            },
+            env,
+          );
+        }
+      } else if (payRow.manual_link_id) {
+        const { data: link } = await supabase
+          .from('manual_payment_links')
+          .select('title, customer_name, customer_email')
+          .eq('id', payRow.manual_link_id)
+          .maybeSingle();
+        if (link?.customer_email) {
+          await sendRefundEmail(
+            {
+              to: link.customer_email,
+              name: link.customer_name || 'Customer',
+              item_name: link.title || 'Board Game Company',
               refund_amount_paise: rzpRefund.amount,
               refund_id: rzpRefund.id,
               speed: rzpRefund.speed_processed || speed,
@@ -514,7 +536,7 @@ export async function handleAdminForceConfirmPayment(
   const res = (data ?? {}) as {
     ok?: boolean;
     error?: string;
-    entity_type?: 'registration' | 'guild';
+    entity_type?: 'registration' | 'guild' | 'manual';
     entity_id?: string;
     should_send_email?: boolean;
   };
@@ -605,12 +627,12 @@ export async function handleAdminRazorpayOverview(env: Env): Promise<Response> {
       .limit(50),
     supabase
       .from('razorpay_disputes')
-      .select('*, registrations(id, name, phone, event_id, events(name)), guild_path_members(id, tier, users:user_id(name, phone))')
+      .select('*, registrations(id, name, phone, event_id, events(name)), guild_path_members(id, tier, users:user_id(name, phone)), manual_payment_links(id, title, customer_name, customer_phone)')
       .order('created_at', { ascending: false })
       .limit(50),
     supabase
       .from('razorpay_payments')
-      .select('*, registrations(id, name, phone, seats, total_amount, payment_status, event_id, events(name)), guild_path_members(id, tier, amount, status, users:user_id(name, phone))')
+      .select('*, registrations(id, name, phone, seats, total_amount, payment_status, event_id, events(name)), guild_path_members(id, tier, amount, status, users:user_id(name, phone)), manual_payment_links(id, title, customer_name, customer_phone)')
       .eq('needs_attention', true)
       .order('created_at', { ascending: false })
       .limit(50),

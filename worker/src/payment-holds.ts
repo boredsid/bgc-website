@@ -19,6 +19,7 @@ import {
   sendAdminPaymentAlertEmail,
   sendEventRegistrationEmailTracked,
   sendGuildPurchaseEmailTracked,
+  sendManualPaymentReceiptEmail,
 } from './email';
 
 export interface ConfirmPaymentOutcome {
@@ -31,7 +32,7 @@ export interface ConfirmPaymentOutcome {
     | 'amount_mismatch'
     | 'order_not_found'
     | 'entity_not_found';
-  entity_type?: 'registration' | 'guild';
+  entity_type?: 'registration' | 'guild' | 'manual';
   entity_id?: string;
   convenience_fee_paise?: number;
   attention_reason?: string;
@@ -59,7 +60,7 @@ export async function releaseExpiredPaymentHolds(supabase: SupabaseClient): Prom
 
 export async function releaseUnpaidHold(
   supabase: SupabaseClient,
-  entityType: 'registration' | 'guild',
+  entityType: 'registration' | 'guild' | 'manual',
   entityId: string,
   reason: 'admin' | 'user' | 'payment_expired' | 'payment_failed',
 ): Promise<{ released: boolean; [k: string]: unknown }> {
@@ -99,7 +100,7 @@ function approxMonths(startsAt: string, expiresAt: string): number {
  */
 export async function sendConfirmationAfterPayment(
   supabase: SupabaseClient,
-  entityType: 'registration' | 'guild',
+  entityType: 'registration' | 'guild' | 'manual',
   entityId: string,
   receipt: {
     paymentId: string;
@@ -109,6 +110,29 @@ export async function sendConfirmationAfterPayment(
   },
   env: Env,
 ): Promise<void> {
+  if (entityType === 'manual') {
+    const { data: link } = await supabase
+      .from('manual_payment_links')
+      .select('id, title, customer_name, customer_email')
+      .eq('id', entityId)
+      .maybeSingle();
+
+    if (!link || !link.customer_email) return;
+
+    await sendManualPaymentReceiptEmail(
+      {
+        to: link.customer_email,
+        name: link.customer_name,
+        title: link.title,
+        amount_paid_paise: receipt.amountPaidPaise,
+        payment_id: receipt.paymentId,
+        method_label: receipt.methodLabel,
+      },
+      env,
+    );
+    return;
+  }
+
   if (entityType === 'registration') {
     const { data: reg } = await supabase
       .from('registrations')
@@ -324,7 +348,7 @@ export async function reconcileStaleOrders(env: Env, ctx: ExecutionContext): Pro
 
   const { data: openOrders, error } = await supabase
     .from('payment_orders')
-    .select('id, razorpay_order_id, razorpay_payment_link_id, expires_at')
+    .select('id, entity_type, manual_link_id, razorpay_order_id, razorpay_payment_link_id, expires_at')
     .in('status', ['created', 'attempted'])
     .lt('created_at', cutoff)
     .order('created_at', { ascending: true })
@@ -350,6 +374,15 @@ export async function reconcileStaleOrders(env: Env, ctx: ExecutionContext): Pro
             const p = await fetchRazorpayPayment(env, paidRef.payment_id);
             if (p.status === 'captured' || p.status === 'authorized') captured = p;
           }
+        }
+        if (!captured && order.entity_type === 'manual' && order.manual_link_id && (plink.status === 'expired' || plink.status === 'cancelled')) {
+          await releaseUnpaidHold(
+            supabase,
+            'manual',
+            order.manual_link_id,
+            plink.status === 'expired' ? 'payment_expired' : 'admin',
+          );
+          continue;
         }
       }
       if (captured) {

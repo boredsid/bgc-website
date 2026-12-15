@@ -5,12 +5,14 @@ import {
   renderDdSubmissionEmail,
   renderEventRegistrationEmail,
   renderGuildPurchaseEmail,
+  renderManualPaymentReceiptEmail,
   renderRefundEmail,
   renderWaitlistEmail,
   type AdminPaymentAlertPayload,
   type DdSubmissionEmailPayload,
   type EventEmailPayload,
   type GuildPurchaseEmailPayload,
+  type ManualPaymentReceiptPayload,
   type RefundEmailPayload,
   type RenderedEmail,
   type WaitlistEmailPayload,
@@ -28,6 +30,7 @@ export type {
   DdSubmissionEmailPayload,
   EventEmailPayload,
   GuildPurchaseEmailPayload,
+  ManualPaymentReceiptPayload,
   RefundEmailPayload,
   WaitlistEmailPayload,
 } from './email-templates';
@@ -46,6 +49,7 @@ type EmailType =
   | 'event_waitlist'
   | 'dd_submission'
   | 'payment_refund'
+  | 'manual_payment_receipt'
   | 'admin_payment_alert';
 
 // When the Apps Script is the fallback it runs after up to 15.5s of Resend
@@ -275,6 +279,13 @@ export async function sendRefundEmail(
   env: Env,
 ): Promise<void> {
   await deliver('payment_refund', payload, () => renderRefundEmail(payload), env);
+}
+
+export async function sendManualPaymentReceiptEmail(
+  payload: ManualPaymentReceiptPayload,
+  env: Env,
+): Promise<void> {
+  await deliver('manual_payment_receipt', payload, () => renderManualPaymentReceiptEmail(payload), env);
 }
 
 export async function sendAdminPaymentAlertEmail(

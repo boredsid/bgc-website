@@ -81,6 +81,15 @@ export interface AdminPaymentAlertPayload {
   details: Record<string, string | number | boolean | null | undefined>;
 }
 
+export interface ManualPaymentReceiptPayload {
+  to: string;
+  name?: string | null;
+  title: string;
+  amount_paid_paise: number;
+  payment_id: string;
+  method_label: string;
+}
+
 export interface WaitlistEmailPayload {
   to: string;
   name: string;
@@ -605,6 +614,46 @@ export function renderRefundEmail(payload: RefundEmailPayload): RenderedEmail {
   return {
     to: [payload.to],
     subject: '[BGC] Refund of ' + amountStr + ' initiated — ' + payload.item_name,
+    html,
+  };
+}
+
+// --- Standalone payment link receipt --------------------------------------
+
+export function renderManualPaymentReceiptEmail(payload: ManualPaymentReceiptPayload): RenderedEmail {
+  const amountStr = formatPaiseInr(payload.amount_paid_paise);
+  const greeting = payload.name?.trim() ? `Payment received, ${escapeHtml(payload.name.trim())}` : 'Payment received';
+  const html = '<!DOCTYPE html>' +
+    '<html><head><meta charset="utf-8"><title>Payment receipt</title></head>' +
+    '<body style="margin:0;padding:0;background:#f5f5f5;font-family:Verdana,Geneva,sans-serif;color:#1A1A1A;">' +
+      '<table style="width:100%;border-collapse:collapse;background:#f5f5f5;padding:24px 0;">' +
+        '<tr><td align="center">' +
+          '<table style="width:100%;max-width:600px;border-collapse:collapse;background:#fff;border-radius:8px;overflow:hidden;">' +
+            '<tr><td style="background:#F47B20;padding:20px 24px;">' +
+              '<div style="color:#fff;font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:20px;letter-spacing:1px;">Board Game Company</div>' +
+            '</td></tr>' +
+            '<tr><td style="padding:32px 24px;">' +
+              '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:26px;line-height:1.2;color:#1A1A1A;margin-bottom:20px;">' + greeting + '</div>' +
+              '<table style="width:100%;border-collapse:collapse;background:#FFF8F0;border:2px solid #1A1A1A;border-radius:8px;">' +
+                '<tr><td style="padding:20px;">' +
+                  '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:20px;color:#1A1A1A;margin-bottom:8px;">' + escapeHtml(payload.title) + '</div>' +
+                  '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:22px;color:#166534;margin-bottom:8px;">' + amountStr + ' paid via ' + escapeHtml(payload.method_label) + '</div>' +
+                  '<div style="font-family:monospace;font-size:13px;color:#4B5563;">Payment ID: ' + escapeHtml(payload.payment_id) + '</div>' +
+                '</td></tr>' +
+              '</table>' +
+              '<div style="color:#1A1A1A;font-size:14px;line-height:1.6;margin-top:20px;">Thank you for your payment! Keep this email for your records.</div>' +
+              '<div style="color:#666;font-size:14px;margin-top:28px;border-top:1px solid #eee;padding-top:16px;">' +
+                whatsappLine() +
+              '</div>' +
+              '<div style="color:#999;font-size:13px;margin-top:8px;">— BGC Tabletop Experiences LLP · Bangalore</div>' +
+            '</td></tr>' +
+          '</table>' +
+        '</td></tr>' +
+      '</table>' +
+    '</body></html>';
+  return {
+    to: [payload.to],
+    subject: '[BGC] Payment receipt (' + amountStr + ') — ' + payload.title,
     html,
   };
 }

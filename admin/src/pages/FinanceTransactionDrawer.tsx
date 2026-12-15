@@ -159,7 +159,8 @@ export default function FinanceTransactionDrawer() {
 
   const dirty = !!initial && JSON.stringify(initial) !== JSON.stringify(draft);
   const isSystemRazorpay =
-    source === 'razorpay_fee'
+    source === 'payment_link'
+    || source === 'razorpay_fee'
     || source === 'razorpay_settlement'
     || source === 'razorpay_dispute'
     || (source === 'refund' && !!sourceKey?.startsWith('razorpay_refund:'));

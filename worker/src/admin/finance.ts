@@ -37,7 +37,7 @@ const PAYMENT_METHODS = ['upi', 'cash', 'bank_transfer', 'card', 'other'];
 const TRANSACTION_TYPES = ['income', 'expense', 'transfer'];
 const ACCOUNT_TYPES = ['person', 'organisation', 'other'];
 const SYSTEM_ROLES = ['razorpay_clearing', 'primary_bank'];
-const LOCKED_LEDGER_SOURCES = new Set(['registration', 'guild', 'razorpay_fee', 'razorpay_settlement', 'razorpay_dispute']);
+const LOCKED_LEDGER_SOURCES = new Set(['registration', 'guild', 'payment_link', 'razorpay_fee', 'razorpay_settlement', 'razorpay_dispute']);
 
 function toPaise(amount: unknown): number {
   const num = Number(amount ?? 0);
@@ -658,12 +658,17 @@ export async function handleFinanceSummary(url: URL, env: Env): Promise<Response
 
   const income = fromPaise(incomePaise);
   const expenses = fromPaise(expensesPaise);
+  const totalFundsHeldPaise = (accountsResult.data || []).reduce(
+    (sum, account) => sum + (balancesPaise.get(account.id) || 0),
+    0,
+  );
 
   return jsonResponse({
     totals: {
       income,
       expenses,
       surplus: fromPaise(incomePaise - expensesPaise),
+      total_funds_held: fromPaise(totalFundsHeldPaise),
       outstanding_credits: creditResult.error
         ? null
         : creditResult.rows.reduce((sum, row) => sum + Number(row.amount || 0), 0),

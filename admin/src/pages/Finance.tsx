@@ -9,6 +9,8 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Link2,
+  MessageCircle,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -16,29 +18,40 @@ import {
   ShieldAlert,
   Upload,
   WalletCards,
+  XCircle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import DataTable, { type Column } from '@/components/DataTable';
 import MobileCardList, { type CardField } from '@/components/MobileCardList';
 import { FinanceSettingsDialog } from '@/components/FinanceSettingsDialog';
 import { FinanceImportDialog } from '@/components/FinanceImportDialog';
 import { FinanceReconcileDialog } from '@/components/FinanceReconcileDialog';
 import { RazorpayRefundDialog } from '@/components/RazorpayDetailsCard';
+import { ManualPaymentLinkDialog, buildWhatsAppShareUrl } from '@/components/ManualPaymentLinkDialog';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { formatInr, formatPaise } from '@/lib/currency';
 import { useRevalidate } from '@/lib/revalidate';
 import { toast } from 'sonner';
 import type {
+  CorporateEvent,
   Event,
   FinanceAccount,
   FinanceCategory,
   FinanceSummary,
   FinanceTransaction,
+  ManualPaymentLink,
   RazorpayOverviewResponse,
-  RazorpayPaymentSummary,
 } from '@/lib/types';
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
@@ -86,12 +99,23 @@ export default function Finance() {
   const [summary, setSummary] = useState<FinanceSummary | null>(null);
   const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
   const [razorpay, setRazorpay] = useState<RazorpayOverviewResponse | null>(null);
+  const [paymentLinks, setPaymentLinks] = useState<ManualPaymentLink[]>([]);
+  const [linkFilter, setLinkFilter] = useState<'all' | 'pending' | 'paid'>('all');
+  const [createLinkOpen, setCreateLinkOpen] = useState(false);
+  const [cancelLinkTarget, setCancelLinkTarget] = useState<ManualPaymentLink | null>(null);
+  const [cancellingLink, setCancellingLink] = useState(false);
+  const [reconcilingLinkId, setReconcilingLinkId] = useState<string | null>(null);
   const [syncingSettlements, setSyncingSettlements] = useState(false);
   const [forceConfirmingId, setForceConfirmingId] = useState<string | null>(null);
-  const [refundTarget, setRefundTarget] = useState<RazorpayPaymentSummary | null>(null);
+  const [refundTarget, setRefundTarget] = useState<{
+    razorpayPaymentId: string;
+    customerName: string;
+    refundablePaise: number;
+  } | null>(null);
   const [accounts, setAccounts] = useState<FinanceAccount[]>([]);
   const [categories, setCategories] = useState<FinanceCategory[]>([]);
   const [events, setEvents] = useState<Event[]>([]);
+  const [corporateEvents, setCorporateEvents] = useState<CorporateEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -108,11 +132,13 @@ export default function Finance() {
     Promise.all([
       fetchAdmin<{ accounts: FinanceAccount[]; categories: FinanceCategory[] }>('/api/admin/finance/bootstrap'),
       fetchAdmin<{ events: Event[] }>('/api/admin/events'),
+      fetchAdmin<{ corporate_events: CorporateEvent[] }>('/api/admin/corporate-events').catch(() => ({ corporate_events: [] })),
     ])
-      .then(([bootstrap, eventData]) => {
+      .then(([bootstrap, eventData, corpData]) => {
         setAccounts(bootstrap.accounts);
         setCategories(bootstrap.categories);
         setEvents(eventData.events);
+        setCorporateEvents(corpData.corporate_events);
       })
       .catch(showApiError);
   }, []);
@@ -127,15 +153,54 @@ export default function Finance() {
       fetchAdmin<FinanceSummary>(`/api/admin/finance/summary?${new URLSearchParams({ date_from: dateFrom, date_to: dateTo })}`),
       fetchAdmin<{ transactions: FinanceTransaction[] }>(`/api/admin/finance/transactions?${query}`),
       fetchAdmin<RazorpayOverviewResponse>('/api/admin/finance/razorpay/overview').catch(() => null),
+      fetchAdmin<{ payment_links: ManualPaymentLink[] }>('/api/admin/finance/payment-links').catch(() => null),
     ])
-      .then(([summaryData, transactionData, razorpayData]) => {
+      .then(([summaryData, transactionData, razorpayData, linksData]) => {
         setSummary(summaryData);
         setTransactions(transactionData.transactions);
         if (razorpayData) setRazorpay(razorpayData);
+        if (linksData) setPaymentLinks(linksData.payment_links);
       })
       .catch(showApiError)
       .finally(() => setLoading(false));
   }, [accountId, categoryId, dateFrom, dateTo, type]);
+
+  async function confirmCancelPaymentLink() {
+    if (!cancelLinkTarget) return;
+    setCancellingLink(true);
+    try {
+      await fetchAdmin(`/api/admin/finance/payment-links/${encodeURIComponent(cancelLinkTarget.id)}/cancel`, {
+        method: 'POST',
+      });
+      toast.success('Payment link cancelled');
+      setCancelLinkTarget(null);
+      refresh();
+    } catch (err) {
+      showApiError(err);
+    } finally {
+      setCancellingLink(false);
+    }
+  }
+
+  async function reconcilePaymentLink(link: ManualPaymentLink) {
+    setReconcilingLinkId(link.id);
+    try {
+      const res = await fetchAdmin<{ found_payment?: boolean; status?: string; message?: string }>(
+        `/api/admin/finance/payment-links/${encodeURIComponent(link.id)}/reconcile`,
+        { method: 'POST' },
+      );
+      if (res.found_payment) {
+        toast.success('Payment confirmed and posted to Finance!');
+      } else {
+        toast.info(res.message || 'No payment received yet.');
+      }
+      refresh();
+    } catch (err) {
+      showApiError(err);
+    } finally {
+      setReconcilingLinkId(null);
+    }
+  }
 
   async function syncSettlements() {
     setSyncingSettlements(true);
@@ -247,6 +312,20 @@ export default function Finance() {
   ];
 
   const maxMonthly = Math.max(1, ...(summary?.monthly.flatMap((row) => [row.income, row.expenses]) || [1]));
+  const totalFundsHeld = useMemo(() => {
+    if (typeof summary?.totals.total_funds_held === 'number') {
+      return summary.totals.total_funds_held;
+    }
+    const paise = (summary?.account_balances || []).reduce(
+      (sum, account) => sum + Math.round(Number(account.balance || 0) * 100),
+      0,
+    );
+    return paise / 100;
+  }, [summary]);
+  const visiblePaymentLinks = useMemo(
+    () => paymentLinks.filter((l) => linkFilter === 'all' || l.status === linkFilter),
+    [paymentLinks, linkFilter],
+  );
   const untrackedCount = (summary?.untracked.registrations.length || 0) + (summary?.untracked.guild_members.length || 0);
   const exportQuery = new URLSearchParams({ date_from: dateFrom, date_to: dateTo, limit: '1000' });
   if (type) exportQuery.set('type', type);
@@ -263,6 +342,11 @@ export default function Finance() {
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => setImportOpen(true)}><Upload className="h-4 w-4 mr-1" /> Import</Button>
           <Button variant="outline" onClick={() => setSettingsOpen(true)}><Settings className="h-4 w-4 mr-1" /> Settings</Button>
+          {razorpay?.enabled && (
+            <Button variant="outline" onClick={() => setCreateLinkOpen(true)}>
+              <Link2 className="h-4 w-4 mr-1" /> Payment link
+            </Button>
+          )}
           <Button asChild><Link to="/finance/new?type=expense"><Plus className="h-4 w-4 mr-1" /> Add transaction</Link></Button>
         </div>
       </div>
@@ -288,9 +372,17 @@ export default function Finance() {
           </div>
           <div className="space-y-2">
             {razorpay.attention_payments.map((p) => {
-              const customer = p.registrations?.name || p.guild_path_members?.users?.name || p.registrations?.phone || 'Customer';
+              const customer =
+                p.registrations?.name
+                || p.guild_path_members?.users?.name
+                || p.manual_payment_links?.customer_name
+                || p.registrations?.phone
+                || p.manual_payment_links?.customer_phone
+                || 'Customer';
               const item = p.registrations?.events?.name
-                || (p.guild_path_members ? `Guild Path (${p.guild_path_members.tier})` : 'Booking');
+                || (p.guild_path_members ? `Guild Path (${p.guild_path_members.tier})` : null)
+                || p.manual_payment_links?.title
+                || 'Booking';
               const detailLink = p.registrations
                 ? `/registrations/${p.registrations.id}`
                 : p.guild_path_members
@@ -329,7 +421,11 @@ export default function Finance() {
                       <Button
                         size="sm"
                         variant="destructive"
-                        onClick={() => setRefundTarget(p)}
+                        onClick={() => setRefundTarget({
+                          razorpayPaymentId: p.razorpay_payment_id,
+                          customerName: customer,
+                          refundablePaise: payRefundable,
+                        })}
                       >
                         <RotateCcw className="h-3.5 w-3.5 mr-1" />
                         Refund
@@ -427,6 +523,12 @@ export default function Finance() {
               </div>
             ))}
             {!summary?.account_balances.length && <div className="text-sm text-muted-foreground">No accounts yet.</div>}
+            {summary && summary.account_balances.length > 0 && (
+              <div className="flex items-center justify-between gap-2 border-t pt-2 mt-2 text-sm font-semibold">
+                <span>Total</span>
+                <span className={totalFundsHeld < 0 ? 'text-red-700' : ''}>{inr(totalFundsHeld)}</span>
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -482,6 +584,186 @@ export default function Finance() {
                 ))}
               </tbody>
             </table>
+          </CardContent>
+        </Card>
+      )}
+
+      {(razorpay?.enabled || paymentLinks.length > 0) && (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle className="text-base flex items-center gap-2">
+                <Link2 className="h-4 w-4" />
+                Payment links
+              </CardTitle>
+              <div className="flex items-center gap-1">
+                {(['all', 'pending', 'paid'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setLinkFilter(tab)}
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium capitalize transition-colors ${
+                      linkFilter === tab
+                        ? 'bg-primary text-primary-foreground'
+                        : 'bg-muted text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {tab === 'all' ? `All (${paymentLinks.length})` : tab}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {razorpay?.enabled && (
+              <Button size="sm" onClick={() => setCreateLinkOpen(true)}>
+                <Plus className="h-3.5 w-3.5 mr-1" /> New link
+              </Button>
+            )}
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            {visiblePaymentLinks.length === 0 ? (
+              <div className="text-sm text-muted-foreground">
+                {paymentLinks.length === 0
+                  ? 'Create a Razorpay payment link to collect corporate payments, game purchases, or any ad-hoc amount — income posts automatically to Finance when paid.'
+                  : `No ${linkFilter} payment links.`}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {visiblePaymentLinks.slice(0, 20).map((link) => {
+                  const pay = link.payment;
+                  const refundablePaise = pay && (pay.status === 'captured' || pay.status === 'refunded')
+                    ? Math.max(0, pay.amount_paise - (pay.amount_refunded_paise || 0))
+                    : 0;
+                  const badgeClass =
+                    link.refund_status === 'full_refund'
+                      ? 'bg-purple-100 text-purple-800'
+                      : link.refund_status === 'partial_refund' || link.refund_status === 'refund_pending'
+                        ? 'bg-amber-100 text-amber-800'
+                        : link.status === 'paid'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : link.status === 'pending'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-muted text-muted-foreground';
+                  const badgeLabel =
+                    link.refund_status === 'full_refund'
+                      ? 'Refunded'
+                      : link.refund_status === 'partial_refund'
+                        ? 'Partial refund'
+                        : link.refund_status === 'refund_pending'
+                          ? 'Refund pending'
+                          : link.status === 'paid'
+                            ? 'Paid'
+                            : link.status === 'pending'
+                              ? 'Awaiting payment'
+                              : link.status === 'expired'
+                                ? 'Expired'
+                                : 'Cancelled';
+
+                  return (
+                    <div key={link.id} className="rounded-md border p-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-sm">{link.title}</span>
+                          <span className="font-semibold text-sm">{formatPaise(link.amount_paise)}</span>
+                          <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${badgeClass}`}>
+                            {badgeLabel}
+                          </span>
+                        </div>
+                        <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span>{link.category?.name || 'Income'}</span>
+                          {(link.customer_name || link.customer_phone) && (
+                            <span>· {[link.customer_name, link.customer_phone].filter(Boolean).join(' ')}</span>
+                          )}
+                          {link.corporate_event && (
+                            <span>· {link.corporate_event.company_name}</span>
+                          )}
+                          {link.event && (
+                            <span>· {link.event.name}</span>
+                          )}
+                          {link.status === 'pending' && (
+                            <span>
+                              · {link.expires_at
+                                ? `Expires ${new Date(link.expires_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}`
+                                : 'No expiry'}
+                            </span>
+                          )}
+                          {link.status === 'paid' && link.paid_at && (
+                            <span>
+                              · Paid {new Date(link.paid_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                              {pay?.method ? ` via ${pay.method.toUpperCase()}` : ''}
+                              {pay?.acquirer_rrn ? ` · RRN ${pay.acquirer_rrn}` : ''}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {link.status === 'pending' && link.razorpay_payment_link_url && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(link.razorpay_payment_link_url!)
+                                  .then(() => toast.success('Payment link copied'))
+                                  .catch(() => toast.error('Could not copy link'));
+                              }}
+                            >
+                              <Copy className="h-3.5 w-3.5 mr-1" /> Copy
+                            </Button>
+                            <Button size="sm" variant="outline" asChild>
+                              <a href={buildWhatsAppShareUrl(link)} target="_blank" rel="noreferrer">
+                                <MessageCircle className="h-3.5 w-3.5 mr-1 text-emerald-600" /> WhatsApp
+                              </a>
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => reconcilePaymentLink(link)}
+                              disabled={reconcilingLinkId === link.id}
+                              title="Check Razorpay status"
+                            >
+                              <RefreshCw className={`h-3.5 w-3.5 mr-1 ${reconcilingLinkId === link.id ? 'animate-spin' : ''}`} />
+                              Check
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-red-700 hover:text-red-800 hover:bg-red-50"
+                              onClick={() => setCancelLinkTarget(link)}
+                            >
+                              <XCircle className="h-3.5 w-3.5 mr-1" /> Cancel
+                            </Button>
+                          </>
+                        )}
+                        {link.status === 'paid' && (
+                          <>
+                            {link.finance_transaction_id && (
+                              <Button size="sm" variant="outline" asChild>
+                                <Link to={`/finance/${link.finance_transaction_id}`}>Ledger entry</Link>
+                              </Button>
+                            )}
+                            {pay && refundablePaise > 0 && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="text-red-700 hover:text-red-800"
+                                onClick={() => setRefundTarget({
+                                  razorpayPaymentId: pay.razorpay_payment_id,
+                                  customerName: link.customer_name || link.title,
+                                  refundablePaise,
+                                })}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5 mr-1" /> Refund
+                              </Button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </CardContent>
         </Card>
       )}
@@ -680,13 +962,39 @@ export default function Finance() {
       {refundTarget && (
         <RazorpayRefundDialog
           open
-          razorpayPaymentId={refundTarget.razorpay_payment_id}
-          customerName={refundTarget.registrations?.name || refundTarget.guild_path_members?.users?.name || 'Customer'}
-          refundablePaise={Math.max(0, refundTarget.amount_paise - (refundTarget.amount_refunded_paise || 0))}
+          razorpayPaymentId={refundTarget.razorpayPaymentId}
+          customerName={refundTarget.customerName}
+          refundablePaise={refundTarget.refundablePaise}
           onClose={() => setRefundTarget(null)}
           onRefunded={refresh}
         />
       )}
+      <ManualPaymentLinkDialog
+        open={createLinkOpen}
+        categories={categories}
+        events={events}
+        corporateEvents={corporateEvents}
+        onClose={() => setCreateLinkOpen(false)}
+        onCreated={refresh}
+      />
+      <Dialog open={Boolean(cancelLinkTarget)} onOpenChange={(next) => { if (!next && !cancellingLink) setCancelLinkTarget(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Cancel payment link?</DialogTitle>
+            <DialogDescription>
+              This deactivates <strong>{cancelLinkTarget?.title}</strong> ({cancelLinkTarget ? formatPaise(cancelLinkTarget.amount_paise) : ''}) on Razorpay so nobody can pay through it.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCancelLinkTarget(null)} disabled={cancellingLink}>
+              Keep active
+            </Button>
+            <Button variant="destructive" onClick={confirmCancelPaymentLink} disabled={cancellingLink}>
+              {cancellingLink ? 'Cancelling…' : 'Cancel link'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
