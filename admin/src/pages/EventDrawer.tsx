@@ -9,13 +9,15 @@ import { FormDrawer } from '@/components/FormDrawer';
 import { NumberInput } from '@/components/NumberInput';
 import { DateTimePicker } from '@/components/DateTimePicker';
 import CustomQuestionsEditor from '@/components/CustomQuestionsEditor';
+import { TournamentStatusBadge } from '@/components/tournaments/TournamentStatusBadge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { validateEvent, type ValidationErrors } from '@/lib/validation';
 import { addIstDays, addIstHours, istMidnight } from '@/lib/ist';
+import { TOURNAMENT_FORMAT_META } from '@/lib/tournaments';
 import { toast } from 'sonner';
-import type { Event, CustomQuestion, EventDeletability } from '@/lib/types';
+import type { Event, CustomQuestion, EventDeletability, TournamentListItem } from '@/lib/types';
 
 interface Props { mode: 'create' | 'edit' }
 
@@ -47,13 +49,21 @@ export default function EventDrawer({ mode }: Props) {
   const [guestInput, setGuestInput] = useState('');
   const [initialGuests, setInitialGuests] = useState<string[]>([]);
   const [deletable, setDeletable] = useState<EventDeletability | null>(null);
+  const [tournaments, setTournaments] = useState<TournamentListItem[]>([]);
+  const [tournamentsLoaded, setTournamentsLoaded] = useState(false);
   const [askDelete, setAskDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     if (mode === 'edit' && id) {
-      fetchAdmin<{ event: Event; deletable?: EventDeletability }>(`/api/admin/events/${id}`)
+      setLoading(true);
+      setTournaments([]);
+      setTournamentsLoaded(false);
+
+      const eventReq = fetchAdmin<{ event: Event; deletable?: EventDeletability }>(`/api/admin/events/${id}`)
         .then((r) => {
+          if (cancelled) return;
           setForm(r.event);
           setInitial(r.event);
           setDeletable(r.deletable ?? null);
@@ -61,12 +71,29 @@ export default function EventDrawer({ mode }: Props) {
           setGuestAdmins(loaded);
           setInitialGuests(loaded);
         })
-        .catch(showApiError)
-        .finally(() => setLoading(false));
+        .catch(showApiError);
+
+      const tournamentsReq = fetchAdmin<{ tournaments: TournamentListItem[] }>(
+        `/api/admin/tournaments?event_id=${encodeURIComponent(id)}`,
+      )
+        .then((r) => {
+          if (cancelled) return;
+          setTournaments(r.tournaments ?? []);
+          setTournamentsLoaded(true);
+        })
+        .catch(() => {
+          // Leave tournamentsLoaded false so event editing still works without
+          // falsely offering "Create tournament" when the lookup fails.
+        });
+
+      Promise.all([eventReq, tournamentsReq]).finally(() => {
+        if (!cancelled) setLoading(false);
+      });
     } else {
       // Smart default for create: clone the most recent published event.
       fetchAdmin<{ events: Event[] }>('/api/admin/events')
         .then((r) => {
+          if (cancelled) return;
           const sorted = [...r.events].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
           const latest = sorted.find((e) => e.is_published) || sorted[0];
           if (latest) {
@@ -98,6 +125,7 @@ export default function EventDrawer({ mode }: Props) {
         })
         .catch(() => {});
     }
+    return () => { cancelled = true; };
   }, [mode, id]);
 
   const errors: ValidationErrors = useMemo(() => validateEvent(form), [form]);
@@ -186,7 +214,7 @@ export default function EventDrawer({ mode }: Props) {
   // Published / past events simply don't show the option — the two reasons an
   // admin wouldn't expect (registrations, money) are spelled out instead.
   const justUnpublished = deletable?.blocked_by === 'published' && !form.is_published;
-  const deleteSection = mode === 'edit' && deletable && (deletable.allowed || justUnpublished || deletable.blocked_by === 'registrations' || deletable.blocked_by === 'finance') ? (
+  const deleteSection = mode === 'edit' && deletable && (deletable.allowed || justUnpublished || deletable.blocked_by === 'registrations' || deletable.blocked_by === 'finance' || deletable.blocked_by === 'tournaments') ? (
     <div className="rounded-md border border-destructive/40 p-3 space-y-2">
       <Label className="block">Delete this event</Label>
       {deletable.allowed ? (
@@ -479,21 +507,69 @@ export default function EventDrawer({ mode }: Props) {
               event is published, the album shows on the website's Photos page alongside the Drive folders.
             </p>
           </div>
-          {mode === 'edit' && id && (
-            <div className="rounded-md border bg-muted/30 p-3 flex items-center justify-between gap-3">
-              <div className="min-w-0">
+          {mode === 'edit' && id && tournamentsLoaded && (
+            tournaments.length === 0 ? (
+              <div className="rounded-md border bg-muted/30 p-3 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium flex items-center gap-1.5">
+                    <Trophy className="h-4 w-4 text-primary shrink-0" />
+                    Tournament
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Run a tournament using this event’s confirmed attendees.
+                  </p>
+                </div>
+                <Button asChild variant="outline" size="sm" className="shrink-0">
+                  <Link to={`/tournaments/new?event=${id}`}>Create tournament</Link>
+                </Button>
+              </div>
+            ) : tournaments.length === 1 ? (
+              <div className="rounded-md border bg-muted/30 p-3 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium flex items-center gap-1.5 min-w-0">
+                    <Trophy className="h-4 w-4 text-primary shrink-0" />
+                    <span className="truncate">{tournaments[0].name}</span>
+                  </div>
+                  <div className="flex items-center gap-2 mt-1 flex-wrap">
+                    <TournamentStatusBadge status={tournaments[0].status} />
+                    <span className="text-xs text-muted-foreground">
+                      {TOURNAMENT_FORMAT_META[tournaments[0].format]?.label ?? tournaments[0].format}
+                    </span>
+                  </div>
+                </div>
+                <Button asChild variant="outline" size="sm" className="shrink-0">
+                  <Link to={`/tournaments/${tournaments[0].id}`}>Open tournament</Link>
+                </Button>
+              </div>
+            ) : (
+              <div className="rounded-md border bg-muted/30 p-3 space-y-2.5">
                 <div className="text-sm font-medium flex items-center gap-1.5">
                   <Trophy className="h-4 w-4 text-primary shrink-0" />
-                  Tournament
+                  Tournaments ({tournaments.length})
                 </div>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Run a Tabletop Tour using this event’s confirmed attendees.
-                </p>
+                <div className="divide-y">
+                  {tournaments.map((t) => (
+                    <div
+                      key={t.id}
+                      className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium truncate">{t.name}</div>
+                        <div className="flex items-center gap-2 mt-1 flex-wrap">
+                          <TournamentStatusBadge status={t.status} />
+                          <span className="text-xs text-muted-foreground">
+                            {TOURNAMENT_FORMAT_META[t.format]?.label ?? t.format}
+                          </span>
+                        </div>
+                      </div>
+                      <Button asChild variant="outline" size="sm" className="shrink-0">
+                        <Link to={`/tournaments/${t.id}`}>Open</Link>
+                      </Button>
+                    </div>
+                  ))}
+                </div>
               </div>
-              <Button asChild variant="outline" size="sm" className="shrink-0">
-                <Link to={`/tournaments/new?event=${id}`}>Create tournament</Link>
-              </Button>
-            </div>
+            )
           )}
           {deleteSection}
         </>
