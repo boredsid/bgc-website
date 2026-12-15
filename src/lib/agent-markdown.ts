@@ -109,3 +109,35 @@ export async function libraryMarkdown(db: Supabase): Promise<string> {
     `---\n\nUpcoming sessions: ${SITE}/calendar`,
   ].join('\n\n') + '\n';
 }
+
+interface GuildPlanCard {
+  name: string;
+  price_label: string;
+  period_label: string;
+  benefits: string[];
+}
+
+/**
+ * The Guild Path plans on sale now. Plans are edited from BGC's admin tool
+ * (Plans & prices), so this reads the Worker's GET /api/guild-plans — the
+ * same source as the page — rather than anything baked in at build time.
+ */
+export async function guildPathMarkdown(workerUrl: string): Promise<string> {
+  const res = await fetch(`${workerUrl}/api/guild-plans`);
+  if (!res.ok) throw new Error(`Worker ${res.status}`);
+  const { plans, footnote } = (await res.json()) as { plans: GuildPlanCard[]; footnote: string | null };
+
+  const sections = plans.map((p) =>
+    [`## ${p.name} — ${p.price_label} / ${p.period_label}`, ...p.benefits.map((b) => `- ${b}`)].join('\n'),
+  );
+
+  return [
+    frontmatter('Guild Path — Board Game Company', 'BGC Guild Path membership plans and prices', '/guild-path'),
+    '# Guild Path',
+    'Play every BGC event free, bring a friend along, and save on REPLAY passes.',
+    ...sections,
+    ...(footnote ? [footnote] : []),
+    `Join at ${SITE}/guild-path, or ask WhatsApp https://wa.me/919606598024.`,
+    MCP_NOTE.replace('look up events and register people', 'list these plans and buy one'),
+  ].join('\n\n') + '\n';
+}

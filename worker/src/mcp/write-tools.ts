@@ -227,11 +227,11 @@ const joinWaitlist: McpTool = {
 const joinGuildPath: McpTool = {
   name: 'join_guild_path',
   description:
-    'Purchase a BGC Guild Path membership. Use get_guild_info for tiers first, then collect name, phone, email, and chosen tier. Returns the amount due and UPI payment details — relay them verbatim; the user pays via UPI themselves.',
+    'Purchase a BGC Guild Path membership. Always call get_guild_info first: prices change, and a plan may not be on sale. Then collect name, phone, email, and the chosen tier. Returns the amount due and UPI payment details — relay them verbatim; the user pays via UPI themselves.',
   inputSchema: {
     type: 'object',
     properties: {
-      tier: { type: 'string', enum: ['initiate', 'adventurer', 'guildmaster'] },
+      tier: { type: 'string', enum: ['initiate', 'adventurer', 'pathfinder', 'guildmaster'] },
       name: { type: 'string' },
       phone: { type: 'string', description: '10-digit Indian mobile number' },
       email: { type: 'string' },

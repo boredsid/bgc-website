@@ -1,21 +1,76 @@
 import { useEffect, useState } from 'react';
 import PaymentSheet from './PaymentSheet';
 import { getSource } from '../lib/source';
-import { TIERS, type Tier } from '../lib/guild-tiers';
 
 const WORKER_URL = import.meta.env.PUBLIC_WORKER_URL;
+const ADMIN_WHATSAPP = 'https://wa.me/919606598024';
+
+/**
+ * A Guild Path plan as GET /api/guild-plans serves it. Plans are edited by
+ * BGC's admins (Plans & prices), so nothing about them is baked into the
+ * site: prices, terms, card copy and the footnote all come from the Worker.
+ */
+export interface Plan {
+  id: string;
+  tier: string;
+  name: string;
+  price_inr: number;
+  price_label: string;
+  term_months: number;
+  period_label: string;
+  color: string;
+  badge: string | null;
+  benefits: string[];
+}
+
+interface PlansResponse {
+  plans: Plan[];
+  footnote: string | null;
+}
 
 type Step = 'idle' | 'form' | 'payment' | 'submitting' | 'success';
 
+async function fetchPlans(): Promise<PlansResponse> {
+  const res = await fetch(`${WORKER_URL}/api/guild-plans`);
+  if (!res.ok) throw new Error('plans unavailable');
+  return res.json();
+}
+
+/** Tailwind needs whole class names, so the column count is picked from a table. */
+const LG_COLUMNS: Record<number, string> = {
+  1: 'lg:grid-cols-1 max-w-md',
+  2: 'lg:grid-cols-2 max-w-3xl',
+  3: 'lg:grid-cols-3 max-w-5xl',
+  // Four in a row only once each card has room for "₹7,999 / 12 months".
+  4: 'xl:grid-cols-4 max-w-6xl',
+};
+
 export default function GuildPurchase() {
+  const [plans, setPlans] = useState<Plan[] | null>(null);
+  const [footnote, setFootnote] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [step, setStep] = useState<Step>('idle');
-  const [selectedTier, setSelectedTier] = useState<Tier | null>(null);
+  const [selectedTier, setSelectedTier] = useState<Plan | null>(null);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [creditBalance, setCreditBalance] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchPlans()
+      .then((data) => {
+        if (cancelled) return;
+        setPlans(data.plans);
+        setFootnote(data.footnote);
+      })
+      .catch(() => { if (!cancelled) setLoadFailed(true); });
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     const cleaned = phone.replace(/[\s\-\(\)]/g, '');
@@ -45,21 +100,47 @@ export default function GuildPurchase() {
     return () => clearTimeout(t);
   }, [phone, creditBalance]);
 
-  function selectTier(tier: Tier) {
-    setSelectedTier(tier);
+  function selectTier(plan: Plan) {
+    setSelectedTier(plan);
     setStep('form');
     setError(null);
+    setNotice(null);
   }
 
   function closeModal() {
     setSelectedTier(null);
     setStep('idle');
     setError(null);
+    setNotice(null);
   }
 
-  function handleFormSubmit(e: React.FormEvent) {
+  // Payment happens before the purchase is recorded, so make sure the plan on
+  // screen is still the plan on sale before anyone opens their UPI app.
+  async function handleFormSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!selectedTier) return;
     setError(null);
+    setChecking(true);
+    try {
+      const fresh = await fetchPlans();
+      setPlans(fresh.plans);
+      setFootnote(fresh.footnote);
+      const current = fresh.plans.find((p) => p.tier === selectedTier.tier) ?? null;
+      if (!current) {
+        setError(`${selectedTier.name} isn't on sale any more. Close this and pick another plan.`);
+        return;
+      }
+      if (current.id !== selectedTier.id || current.price_inr !== selectedTier.price_inr) {
+        setSelectedTier(current);
+        setNotice(`${current.name} has just changed — it's now ${current.price_label} for ${current.period_label}. Check the details, then continue.`);
+        return;
+      }
+    } catch {
+      // Couldn't re-check; the Worker still refuses a changed plan below.
+    } finally {
+      setChecking(false);
+    }
+    setNotice(null);
     setStep('payment');
   }
 
@@ -76,12 +157,23 @@ export default function GuildPurchase() {
           name,
           phone,
           email,
-          tier: selectedTier.key,
+          plan_id: selectedTier.id,
+          expected_price_inr: selectedTier.price_inr,
           source: getSource(),
         }),
       });
 
       const data = await res.json();
+      if (res.status === 409 && data.code === 'plan_changed') {
+        // They have most likely paid already. Say so plainly, so nobody pays twice.
+        if (data.plan) setSelectedTier(data.plan);
+        setError(
+          'This plan changed while you were paying, so we couldn’t record your membership. Please don’t pay again — message us on WhatsApp with your payment reference and we’ll sort it out.',
+        );
+        setStep('form');
+        setSubmitting(false);
+        return;
+      }
       if (!res.ok) {
         setError(data.error || 'Something went wrong');
         setStep('form');
@@ -97,54 +189,82 @@ export default function GuildPurchase() {
     setSubmitting(false);
   }
 
+  if (loadFailed) {
+    return (
+      <div className="card-brutal p-8 max-w-xl mx-auto text-center" style={{ background: '#FFF8E7' }}>
+        <p className="font-heading font-bold text-lg mb-2">Couldn&rsquo;t load the plans</p>
+        <p className="text-sm text-[#1A1A1A]/70 mb-4">Refresh the page, or message us and we&rsquo;ll help you join.</p>
+        <a href={ADMIN_WHATSAPP} target="_blank" rel="noopener noreferrer" className="btn btn-black no-underline">
+          Message us on WhatsApp
+        </a>
+      </div>
+    );
+  }
+
+  const count = plans ? Math.max(1, Math.min(4, plans.length)) : 4;
+
   return (
     <>
-      {/* Tier Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 max-w-5xl mx-auto">
-        {TIERS.map((tier) => (
+      {/* Plan cards */}
+      <div className={`grid grid-cols-1 md:grid-cols-2 ${LG_COLUMNS[count]} gap-6 mx-auto`} aria-busy={plans === null}>
+        {plans === null &&
+          [0, 1, 2, 3].map((i) => (
+            <div key={i} className="card-brutal p-8 animate-pulse" style={{ background: '#FAFAF5', minHeight: 360 }} aria-hidden="true">
+              <div className="h-6 w-28 rounded bg-[#1A1A1A]/10 mb-6" />
+              <div className="h-10 w-36 rounded bg-[#1A1A1A]/10 mb-6" />
+              <div className="space-y-3">
+                <div className="h-4 rounded bg-[#1A1A1A]/10" />
+                <div className="h-4 w-5/6 rounded bg-[#1A1A1A]/10" />
+                <div className="h-4 w-4/6 rounded bg-[#1A1A1A]/10" />
+              </div>
+            </div>
+          ))}
+        {plans !== null && plans.length === 0 && (
+          <p className="col-span-full text-center text-[#1A1A1A]/70">
+            No plans are on sale right now. <a href={ADMIN_WHATSAPP} target="_blank" rel="noopener noreferrer">Message us</a> to join.
+          </p>
+        )}
+        {plans?.map((plan) => (
           <div
-            key={tier.key}
-            className="card-brutal p-8 flex flex-col relative"
-            style={{ background: tier.color }}
+            key={plan.id}
+            className="card-brutal p-7 flex flex-col relative"
+            style={{ background: plan.color }}
           >
-            {tier.badge && (
+            {plan.badge && (
               <span className="pill pill-black absolute top-4 right-4">
-                {tier.badge}
+                {plan.badge}
               </span>
             )}
-            <span className="pill pill-black mb-4 self-start">{tier.name}</span>
-            <div className="flex items-baseline gap-1 mb-4">
-              <span className="font-heading font-bold text-4xl">{tier.priceLabel}</span>
-              <span className="text-sm text-[#1A1A1A]/70">/ {tier.period}</span>
+            <span className="pill pill-black mb-4 self-start">{plan.name}</span>
+            <div className="flex flex-wrap items-baseline gap-x-1 mb-4">
+              <span className="font-heading font-bold text-4xl">{plan.price_label}</span>
+              <span className="text-sm text-[#1A1A1A]/70">/ {plan.period_label}</span>
             </div>
             <p className="font-heading font-bold text-xs uppercase tracking-wide mb-3 text-[#1A1A1A]/60">
               Benefits
             </p>
             <ul className="flex-1 space-y-2 mb-6 list-none p-0">
-              {tier.benefits.map((benefit, i) => (
+              {plan.benefits.map((benefit, i) => (
                 <li key={i} className="flex gap-2 text-sm">
-                  <span>✓</span>
+                  <span aria-hidden="true">✓</span>
                   <span>{benefit}</span>
                 </li>
               ))}
             </ul>
-            {tier.note && (
-              <div
-                className="card-brutal px-3 py-2 text-xs mb-4"
-                style={{ background: 'rgba(255,255,255,0.6)', boxShadow: '3px 3px 0 #1A1A1A' }}
-              >
-                {tier.note}
-              </div>
-            )}
             <button
-              onClick={() => selectTier(tier)}
+              onClick={() => selectTier(plan)}
               className="btn btn-black w-full"
+              aria-label={`Select ${plan.name}`}
             >
               Select Plan
             </button>
           </div>
         ))}
       </div>
+
+      {footnote && (
+        <p className="text-center text-[#1A1A1A]/50 text-sm mt-8 max-w-2xl mx-auto">{footnote}</p>
+      )}
 
       {/* Form modal */}
       {step === 'form' && selectedTier && (
@@ -155,6 +275,8 @@ export default function GuildPurchase() {
           email={email}
           creditBalance={creditBalance}
           error={error}
+          notice={notice}
+          checking={checking}
           onName={setName}
           onPhone={setPhone}
           onEmail={setEmail}
@@ -166,7 +288,7 @@ export default function GuildPurchase() {
       {/* Payment modal */}
       {step === 'payment' && selectedTier && (
         <PaymentSheet
-          amount={Math.max(0, selectedTier.price - Math.min(creditBalance, selectedTier.price))}
+          amount={Math.max(0, selectedTier.price_inr - Math.min(creditBalance, selectedTier.price_inr))}
           payerName={name}
           onConfirm={handlePaymentConfirm}
           onClose={() => setStep('form')}
@@ -181,22 +303,24 @@ export default function GuildPurchase() {
 }
 
 function FormModal({
-  tier, name, phone, email, creditBalance, error, onName, onPhone, onEmail, onSubmit, onClose,
+  tier, name, phone, email, creditBalance, error, notice, checking, onName, onPhone, onEmail, onSubmit, onClose,
 }: {
-  tier: Tier;
+  tier: Plan;
   name: string;
   phone: string;
   email: string;
   creditBalance: number;
   error: string | null;
+  notice: string | null;
+  checking: boolean;
   onName: (v: string) => void;
   onPhone: (v: string) => void;
   onEmail: (v: string) => void;
   onSubmit: (e: React.FormEvent) => void;
   onClose: () => void;
 }) {
-  const creditApplied = Math.min(creditBalance, tier.price);
-  const finalAmount = Math.max(0, tier.price - creditApplied);
+  const creditApplied = Math.min(creditBalance, tier.price_inr);
+  const finalAmount = Math.max(0, tier.price_inr - creditApplied);
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose();
@@ -241,7 +365,7 @@ function FormModal({
               Join the Guild
             </h2>
             <p className="text-sm text-[#1A1A1A]/60 mt-1">
-              {tier.priceLabel} / {tier.period}
+              {tier.price_label} / {tier.period_label}
             </p>
           </div>
 
@@ -287,14 +411,25 @@ function FormModal({
               </div>
             )}
 
-            {error && (
-              <div className="card-brutal p-4" style={{ background: '#FF6B6B' }}>
-                <p className="font-heading font-semibold">{error}</p>
+            {notice && (
+              <div className="card-brutal p-4" role="status" style={{ background: '#FFD166' }}>
+                <p className="font-heading font-semibold">{notice}</p>
               </div>
             )}
 
-            <button type="submit" className="btn btn-primary w-full">
-              {finalAmount === 0 ? 'Confirm membership' : `Pay ₹${finalAmount}`}
+            {error && (
+              <div className="card-brutal p-4" role="alert" style={{ background: '#FF6B6B' }}>
+                <p className="font-heading font-semibold">{error}</p>
+                {error.includes('WhatsApp') && (
+                  <a href={ADMIN_WHATSAPP} target="_blank" rel="noopener noreferrer" className="underline font-semibold text-sm">
+                    Message us on WhatsApp
+                  </a>
+                )}
+              </div>
+            )}
+
+            <button type="submit" className="btn btn-primary w-full" disabled={checking}>
+              {checking ? 'Checking the plan…' : finalAmount === 0 ? 'Confirm membership' : `Pay ₹${finalAmount}`}
             </button>
           </form>
         </div>

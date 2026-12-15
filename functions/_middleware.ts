@@ -1,18 +1,20 @@
 // Markdown for agents. A request carrying `Accept: text/markdown` gets the
 // page as markdown; everyone else gets the HTML exactly as before.
 //
-// /calendar and /library are rendered live from Supabase (src/lib/agent-markdown.ts).
+// /calendar and /library are rendered live from Supabase, and /guild-path live
+// from the Worker's GET /api/guild-plans (src/lib/agent-markdown.ts).
 // Every other page is served from the index.md written beside its index.html at
 // build time (src/integrations/markdown-pages.ts), which is also the fallback
 // when the live read fails. public/_routes.json keeps static assets from
 // invoking this function at all.
 
-import { calendarMarkdown, libraryMarkdown } from '../src/lib/agent-markdown';
+import { calendarMarkdown, guildPathMarkdown, libraryMarkdown } from '../src/lib/agent-markdown';
 
 interface Env {
   ASSETS: { fetch(input: Request | string): Promise<Response> };
   PUBLIC_SUPABASE_URL?: string;
   PUBLIC_SUPABASE_ANON_KEY?: string;
+  PUBLIC_WORKER_URL?: string;
 }
 
 interface Context {
@@ -24,10 +26,16 @@ interface Context {
 // Matches public/robots.txt.
 const CONTENT_SIGNAL = 'search=yes, ai-input=yes, ai-train=no';
 
-const LIVE: Record<string, (db: { url: string; anonKey: string }) => Promise<string>> = {
-  '/calendar': (db) => calendarMarkdown(db),
-  '/library': libraryMarkdown,
+const LIVE: Record<string, (env: Env) => Promise<string> | null> = {
+  '/calendar': (env) => supabaseOf(env) && calendarMarkdown(supabaseOf(env)!),
+  '/library': (env) => supabaseOf(env) && libraryMarkdown(supabaseOf(env)!),
+  '/guild-path': (env) => (env.PUBLIC_WORKER_URL ? guildPathMarkdown(env.PUBLIC_WORKER_URL) : null),
 };
+
+function supabaseOf(env: Env): { url: string; anonKey: string } | null {
+  if (!env.PUBLIC_SUPABASE_URL || !env.PUBLIC_SUPABASE_ANON_KEY) return null;
+  return { url: env.PUBLIC_SUPABASE_URL, anonKey: env.PUBLIC_SUPABASE_ANON_KEY };
+}
 
 function wantsMarkdown(accept: string | null): boolean {
   if (!accept) return false;
@@ -47,9 +55,9 @@ function withVary(res: Response): Response {
 
 async function liveMarkdown(path: string, env: Env): Promise<string | null> {
   const render = LIVE[path];
-  if (!render || !env.PUBLIC_SUPABASE_URL || !env.PUBLIC_SUPABASE_ANON_KEY) return null;
+  if (!render) return null;
   try {
-    return await render({ url: env.PUBLIC_SUPABASE_URL, anonKey: env.PUBLIC_SUPABASE_ANON_KEY });
+    return (await render(env)) || null;
   } catch {
     return null;
   }

@@ -10,6 +10,7 @@ import { fetchAdmin, showApiError } from '@/lib/api';
 import { validateGuildMember, type ValidationErrors } from '@/lib/validation';
 import { toast } from 'sonner';
 import type { GuildMember, FinanceAccount, FinanceCategory } from '@/lib/types';
+import { adminPlanLabel, type AdminGuildPlan } from '@/lib/guildPlan';
 
 export default function GuildDrawer() {
   const navigate = useNavigate();
@@ -20,6 +21,7 @@ export default function GuildDrawer() {
   const [showErrors, setShowErrors] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [financeAccounts, setFinanceAccounts] = useState<FinanceAccount[]>([]);
+  const [plansOnSale, setPlansOnSale] = useState<AdminGuildPlan[]>([]);
 
   useEffect(() => {
     if (!id) return;
@@ -27,6 +29,12 @@ export default function GuildDrawer() {
       .then((r) => { setM(r.member); setInitial(r.member); })
       .catch(showApiError);
   }, [id]);
+
+  useEffect(() => {
+    fetchAdmin<{ plans: AdminGuildPlan[] }>('/api/admin/guild-plans')
+      .then((r) => setPlansOnSale(r.plans.filter((p) => p.kind === 'member' && p.on_sale)))
+      .catch(showApiError);
+  }, []);
 
   useEffect(() => {
     fetchAdmin<{ accounts: FinanceAccount[]; categories: FinanceCategory[] }>('/api/admin/finance/bootstrap')
@@ -61,12 +69,14 @@ export default function GuildDrawer() {
     setServerError(null);
     try {
       const payload = {
-        tier: m.tier, amount: m.amount, status: m.status,
+        amount: m.amount, status: m.status,
         starts_at: m.starts_at, expires_at: m.expires_at,
         plus_ones_used: m.plus_ones_used, source: m.source,
         payment_account_id: m.payment_account_id,
         paid_at: m.paid_at,
         payment_method: m.payment_method,
+        // A membership's tier follows its plan, so a change goes as the plan.
+        ...(m.plan_id && m.plan_id !== initial?.plan_id ? { plan_id: m.plan_id } : {}),
       };
       await fetchAdmin(`/api/admin/guild-members/${m.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
       toast.success('Guild member updated');
@@ -112,15 +122,44 @@ export default function GuildDrawer() {
             <div><span className="text-muted-foreground">Email:</span> {m.user_email || '—'}</div>
             <Link to={`/guild/${m.id}/user`} className="text-xs underline mt-1 inline-block">Edit user details</Link>
           </div>
-          {field('tier', 'Tier', (
-            <Select value={m.tier} onValueChange={(v) => set('tier', v as GuildMember['tier'])}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="initiate">Initiate</SelectItem>
-                <SelectItem value="adventurer">Adventurer</SelectItem>
-                <SelectItem value="guildmaster">Guildmaster</SelectItem>
-              </SelectContent>
-            </Select>
+          {m.source === 'community_host' ? (
+            <div id="field-tier" className="rounded-md border bg-muted/30 p-3 text-sm">
+              <div className="font-medium">Plan: Community host perk</div>
+              <div className="text-xs text-muted-foreground mt-1">
+                Hosts get this free. Change it from Community hosts.
+              </div>
+            </div>
+          ) : field('tier', 'Plan', (
+            <>
+              <Select
+                value={m.plan_id ?? ''}
+                onValueChange={(planId) => {
+                  const plan = plansOnSale.find((p) => p.id === planId) ?? (initial?.plan?.id === planId ? initial.plan : null);
+                  if (!plan) return;
+                  setM((current) => current ? { ...current, plan_id: plan.id, plan, tier: plan.tier } : current);
+                }}
+              >
+                <SelectTrigger aria-label="Plan"><SelectValue placeholder="Pick a plan" /></SelectTrigger>
+                <SelectContent>
+                  {initial?.plan && !initial.plan.on_sale && (
+                    <SelectItem value={initial.plan.id}>{adminPlanLabel(initial.plan)}</SelectItem>
+                  )}
+                  {plansOnSale.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>{adminPlanLabel(p)}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {initial?.plan && !initial.plan.on_sale && m.plan_id === initial.plan.id && (
+                <div className="text-xs text-muted-foreground mt-1">
+                  An older version of this plan — its terms are honoured until the membership ends.
+                </div>
+              )}
+              {m.plan_id !== initial?.plan_id && (
+                <div className="text-xs text-muted-foreground mt-1">
+                  They'll get this plan's benefits from now on. Check the amount and expiry below.
+                </div>
+              )}
+            </>
           ))}
           {field('status', 'Status', (
             <Select
@@ -193,13 +232,17 @@ export default function GuildDrawer() {
                 aria-label="Amount"
               />
             ))}
-            {field('plus_ones_used', 'Plus-ones used', (
-              <NumberInput
-                value={m.plus_ones_used}
-                onChange={(n) => set('plus_ones_used', n ?? 0)}
-                aria-label="Plus-ones used"
-              />
-            ))}
+            {m.plan?.tag_along_kind !== 'second_seat' && field(
+              'plus_ones_used',
+              m.plan ? `Tag-alongs used (of ${m.plan.tag_along_seats})` : 'Tag-alongs used',
+              (
+                <NumberInput
+                  value={m.plus_ones_used}
+                  onChange={(n) => set('plus_ones_used', n ?? 0)}
+                  aria-label="Tag-alongs used"
+                />
+              ),
+            )}
           </div>
         </div>
       )}

@@ -1,27 +1,31 @@
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { toCsv } from './csv';
+import { adminPlanLabel, PLAN_COLUMNS, type GuildPlan } from '../guild-plans';
 
 export interface GuildRow {
   id: string;
   user_id: string;
-  tier: 'initiate' | 'adventurer' | 'guildmaster';
+  tier: 'initiate' | 'adventurer' | 'pathfinder' | 'guildmaster';
   status: 'pending' | 'paid' | 'cancelled';
   starts_at: string | null;
   expires_at: string | null;
   plus_ones_used: number;
   source: string | null;
   never_expires?: boolean | null;
+  plan?: GuildPlan | null;
   users: { name: string | null; phone: string | null; email: string | null } | null;
 }
 
 export function flattenGuildMembers(rows: GuildRow[]) {
-  const headers = ['name', 'phone', 'email', 'tier', 'status', 'starts_at', 'expires_at', 'plus_ones_used', 'source'] as const;
+  const headers = ['name', 'phone', 'email', 'tier', 'plan', 'status', 'starts_at', 'expires_at', 'plus_ones_used', 'source'] as const;
   const out = rows.map((r) => ({
     name: r.users?.name ?? '',
     phone: r.users?.phone ?? '',
     email: r.users?.email ?? '',
     tier: r.tier,
+    // Which version they hold, e.g. "Adventurer · ₹2,000 plan · from Apr 2026".
+    plan: r.plan ? adminPlanLabel(r.plan) : '',
     status: r.status,
     starts_at: r.starts_at,
     // Never-expiring memberships carry a far-future sentinel date; a CSV reader
@@ -40,7 +44,9 @@ export async function handleExportGuildMembers(request: Request, env: Env): Prom
   const ids = url.searchParams.get('ids')?.split(',').filter(Boolean);
 
   const supabase = getSupabase(env);
-  let q = supabase.from('guild_path_members').select('*, users:user_id(name, phone, email)');
+  let q = supabase
+    .from('guild_path_members')
+    .select(`*, users:user_id(name, phone, email), plan:guild_plans(${PLAN_COLUMNS})`);
   if (ids && ids.length > 0) q = q.in('id', ids);
   else {
     if (status) q = q.eq('status', status);

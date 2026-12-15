@@ -4,53 +4,8 @@ import { getSupabase } from '../supabase';
 import { sanitizePhone } from '../validation';
 import { getUserBalance } from '../credits';
 import { getActiveMembership } from '../guild';
+import { fetchPlansOnSale, publicPlans, tagAlongsRemaining } from '../guild-plans';
 import { ToolError } from './types';
-
-// Tier facts mirror src/lib/guild-tiers.ts and the prices in
-// worker/src/guild-purchase.ts — keep all three in sync.
-const GUILD_TIERS = [
-  {
-    key: 'initiate',
-    name: 'Initiate',
-    price_inr: 600,
-    period: '3 months',
-    benefits: [
-      'Flat 20% off every event',
-      'Flat 10% off for one tag along',
-      'Early access to all events',
-      'Exclusive Guild Path only events',
-      'Valid for 3 months',
-    ],
-    note: "Free if you've attended 10+ events in the last year",
-  },
-  {
-    key: 'adventurer',
-    name: 'Adventurer',
-    price_inr: 2000,
-    period: '3 months',
-    benefits: [
-      'Everything under Initiate',
-      'Flat 100% off every event',
-      'Flat 100% off for one tag along for 1 event',
-      'Valid for 3 months',
-    ],
-    note: null,
-  },
-  {
-    key: 'guildmaster',
-    name: 'Guildmaster',
-    price_inr: 8000,
-    period: '12 months',
-    benefits: [
-      'Everything under Adventurer',
-      'Flat 100% off every event',
-      'Flat 100% off for one tag along across 5 events',
-      'Free 2 day passes for REPLAY conventions',
-      'Valid for 12 months',
-    ],
-    note: null,
-  },
-];
 
 const getCommunityLinks: McpTool = {
   name: 'get_community_links',
@@ -63,15 +18,35 @@ const getCommunityLinks: McpTool = {
   }),
 };
 
+// The plans on sale right now, read from the same rows (and the same card
+// copy) as the /guild-path page. Prices change from BGC's admin tool, so never
+// cache or restate them.
 const getGuildInfo: McpTool = {
   name: 'get_guild_info',
   description:
-    'Guild Path membership tiers (Initiate / Adventurer / Guildmaster) with prices, duration, and benefits. Use join_guild_path to purchase.',
+    'Guild Path membership plans on sale now (from Initiate, Adventurer, Pathfinder, Guildmaster) with prices, duration, and benefits. Use join_guild_path to purchase.',
   inputSchema: { type: 'object', properties: {} },
-  handler: async () => ({
-    tiers: GUILD_TIERS,
-    purchase_url: `${COMMUNITY.website}/guild-path`,
-  }),
+  handler: async (_args, env) => {
+    let shown;
+    try {
+      shown = publicPlans(await fetchPlansOnSale(getSupabase(env)));
+    } catch {
+      throw new ToolError(`Couldn't load the Guild Path plans right now — they're listed at ${COMMUNITY.website}/guild-path.`);
+    }
+    return {
+      tiers: shown.plans.map((p) => ({
+        key: p.tier,
+        name: p.name,
+        price_inr: p.price_inr,
+        period: p.period_label,
+        benefits: p.benefits,
+        badge: p.badge,
+      })),
+      note: shown.footnote,
+      replay_note: 'REPLAY convention tickets are bought on replaycon.in; a plan\'s REPLAY discount applies there, to the member\'s first ticket.',
+      purchase_url: `${COMMUNITY.website}/guild-path`,
+    };
+  },
 };
 
 const myStatus: McpTool = {
@@ -147,6 +122,8 @@ const myStatus: McpTool = {
       guild_membership: member
         ? {
             tier: member.tier,
+            plan: member.plan.name,
+            tag_alongs_remaining: tagAlongsRemaining(member.plan, member.plus_ones_used),
             // A community host's membership carries a sentinel expiry; report
             // it as open-ended rather than quoting a date in the year 2999.
             expires_at: member.never_expires ? null : member.expires_at,

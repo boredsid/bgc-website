@@ -1,5 +1,16 @@
 # Guild Path v2: four plans, kept in an admin-editable plans table
 
+**Status (2026-12-15):**
+- **REPLAY:** shipped. boredsid/replay-website#76 is merged, its migration is applied, and its worker is deployed.
+- **BGC:** built in one PR. The worker is deployed from the branch before merging, instead of the two PRs planned below.
+
+Where the build differs from this plan:
+- **Migration number:** `030_guild_plans.sql`, because `029` was taken by corporate-event work.
+- **Purchase flow:** the site takes UPI payment *before* recording the purchase, so `GuildPurchase.tsx` re-checks the plan before showing the payment sheet. A `plan_changed` refusal that still slips through tells the buyer not to pay again.
+- **Host grants:** `grantCommunityHostMembership` leaves `plan_id` to the insert trigger.
+- **Host perk:** exempt from the "sold" freeze, so a developer can change it for every host at once.
+- **No migration 030b:** the default `plan_version` from the first draft is gone, since memberships reference plan rows.
+
 **Goal:** replace the three Guild Path tiers with four new plans. Store every plan (price, term and benefits) as a **row in the database** that full admins edit from a new **Plans & prices** page, instead of copying it into code. Nobody who already paid loses anything, and community hosts keep what they get today.
 
 | Plan | Price | Term | Events | Tag-along | REPLAY passes |
