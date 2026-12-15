@@ -19,3 +19,9 @@
 /.well-known/ai-catalog.json
   Content-Type: application/ai-catalog+json
   Cache-Control: public, max-age=3600
+
+# Client logos on /corporate, downloaded from each company's own site.
+# They are SVGs, so forbid scripts in case one is ever opened directly.
+/corporate-logos/*
+  Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'
+  Cache-Control: public, max-age=86400

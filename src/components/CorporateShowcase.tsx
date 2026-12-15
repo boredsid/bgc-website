@@ -24,13 +24,6 @@ function todayLocal(): string {
   return new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD
 }
 
-function monthYear(date: string): string {
-  return new Date(`${date}T00:00:00`).toLocaleDateString('en-IN', {
-    month: 'short',
-    year: 'numeric',
-  });
-}
-
 function LogoTile({ event }: { event: CorporateEvent }) {
   return (
     <div
@@ -107,7 +100,7 @@ function PastEventCard({ event }: { event: CorporateEvent }) {
         <div>
           <h3 className="font-heading font-bold text-xl leading-tight">{event.company_name}</h3>
           <div className="text-sm text-[#1A1A1A]/60 font-semibold">
-            {event.title || 'Team game event'} · {monthYear(event.event_date)}
+            {event.title || 'Team game event'}
           </div>
         </div>
         {event.headcount && (
@@ -163,7 +156,6 @@ function EventsSection({ events }: { events: CorporateEvent[] }) {
               {upcoming.map((e) => (
                 <li key={e.id} className="text-white font-heading font-semibold text-lg">
                   {e.company_name}
-                  <span className="text-white/50 font-normal text-base"> — {monthYear(e.event_date)}</span>
                 </li>
               ))}
             </ul>
