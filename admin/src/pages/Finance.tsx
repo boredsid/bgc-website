@@ -564,10 +564,10 @@ export default function Finance() {
                           ) : '—'}
                         </td>
                         <td className="py-2 text-right text-red-700">
-                          {s.fees_paise + s.tax_paise > 0 ? `−${formatPaise(s.fees_paise + s.tax_paise)}` : '₹0'}
+                          {s.fee_paise + s.tax_paise > 0 ? `−${formatPaise(s.fee_paise + s.tax_paise)}` : '₹0'}
                         </td>
                         <td className="py-2 text-right font-medium text-emerald-700">
-                          {formatPaise(s.amount_paise)}
+                          {formatPaise(s.net_paise)}
                         </td>
                         <td className="py-2 text-right">
                           <span

@@ -141,20 +141,23 @@ export default function UserDrawer() {
     if (!user) return;
     setHostSaving(true);
     try {
-      const r = await fetchAdmin<{ is_community_host: boolean; active_tier: string | null }>(
+      const r = await fetchAdmin<{ is_community_host: boolean; active_tier: string | null; active_label?: string | null }>(
         `/api/admin/users/${user.id}/community-host`,
         { method: 'POST', body: JSON.stringify({ is_community_host: next, notes: hostNotes.trim() || null }) },
       );
       toast.success(
         next
-          ? 'Added as a community host — free Initiate membership granted'
+          ? 'Added as a community host — free host perk granted'
           : 'Removed from community hosts',
       );
       setRemoveHostOpen(false);
-      // The tier the API reports back is the one actually in force, which may
-      // be a paid upgrade sitting above the free Initiate floor.
-      if (next && r.active_tier && r.active_tier !== 'initiate') {
-        toast.info(`They keep their paid ${r.active_tier} membership — free Initiate applies once it lapses.`);
+      // The plan the API reports back is the one actually in force, which may
+      // be a paid plan sitting above the free host perk.
+      const paidPlan = r.active_label
+        ? (r.active_label !== 'Community host perk' ? r.active_label : null)
+        : (r.active_tier && r.active_tier !== 'initiate' ? r.active_tier : null);
+      if (next && paidPlan) {
+        toast.info(`They keep their paid ${paidPlan} membership — the host perk applies once it lapses.`);
       }
       loadUser(user.id);
     } catch (err) {
@@ -209,9 +212,9 @@ export default function UserDrawer() {
               <div>
                 <div className="text-sm font-medium">Community host</div>
                 <div className="text-xs text-muted-foreground">
-                  Hosts run BGC sessions for the community. They get a free Initiate
-                  Guild Path membership that never expires, and can be added to events
-                  as a free host seat.
+                  Hosts run BGC sessions for the community. They get the free community
+                  host perk, which never expires, and can be added to events as a free
+                  host seat.
                 </div>
               </div>
               <Switch
@@ -316,7 +319,7 @@ export default function UserDrawer() {
             <DialogTitle>Remove {user?.name || 'this person'} from community hosts?</DialogTitle>
           </DialogHeader>
           <div className="text-sm text-muted-foreground space-y-2">
-            <p>Their free Initiate membership will be cancelled, so they lose the 20% event discount unless they buy a membership.</p>
+            <p>Their free host perk will be cancelled, so they lose its event discount unless they buy a membership.</p>
             <p>Anything they paid for stays untouched, and past host registrations aren't changed.</p>
           </div>
           <DialogFooter>

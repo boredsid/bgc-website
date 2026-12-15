@@ -3,7 +3,7 @@ import Layout from '../layouts/Layout.astro';
 import GuildPurchase from '../components/GuildPurchase.tsx';
 ---
 
-<Layout title="Guild Path" description="Become a BGC Guild member — discounts, free events, and community perks">
+<Layout title="Guild Path" description="Become a BGC Guild member — every BGC event free, free tag-alongs, and money off REPLAY passes">
   <section class="py-14" style="background: #FFF8E7;">
     <div class="max-w-[1200px] mx-auto px-6 text-center">
       <span class="section-tag">Membership</span>
@@ -11,17 +11,20 @@ import GuildPurchase from '../components/GuildPurchase.tsx';
         Guild Path
       </h1>
       <p class="text-lg text-[#1A1A1A]/70 mt-3 max-w-2xl mx-auto">
-        Level up, unlock perks, play more. Join the BGC Guild and get discounts, priority access, and exclusive events.
+        Play every BGC event free, bring a friend along, and save on REPLAY passes.
       </p>
     </div>
   </section>
 
   <section class="py-12">
     <div class="max-w-[1200px] mx-auto px-6">
+      <!-- Plans, prices and the "maximum ticket price" footnote all come from the
+           Worker (GET /api/guild-plans); admins change them on Plans & prices. -->
       <GuildPurchase client:load />
-      <p class="text-center text-[#1A1A1A]/50 text-sm mt-8 max-w-2xl mx-auto">
-        All tiers are applicable for a maximum ticket price of ₹1,000 per event and are inclusive of cover charges.
-      </p>
+      <noscript>
+        <p class="text-center mt-8">See the plans and join from a browser with JavaScript on, or
+          <a href="https://wa.me/919606598024">message us on WhatsApp</a>.</p>
+      </noscript>
     </div>
   </section>
 

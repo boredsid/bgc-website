@@ -40,5 +40,16 @@ export async function handleGuildStatus(request: Request, env: Env): Promise<Res
     return jsonResponse({ tier: null, active: false });
   }
 
-  return jsonResponse({ tier: member.tier, active: true });
+  // `{ tier, active }` is the contract REPLAY has always read. Since Guild Path
+  // v2 BGC also says what this exact plan is worth at REPLAY, which REPLAY
+  // applies as given (replay-website `worker/src/bgc-client.ts`).
+  return jsonResponse({
+    tier: member.tier,
+    active: true,
+    label: member.plan.name,
+    replay_discount: {
+      percent: member.plan.replay_discount_percent,
+      max_inr: member.plan.replay_discount_max_inr,
+    },
+  });
 }

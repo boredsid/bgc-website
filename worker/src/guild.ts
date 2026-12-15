@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { compareMemberships, planOfMembership, PLAN_COLUMNS, type GuildPlan } from './guild-plans';
 
 /**
  * Far-future expiry stamped on memberships that never lapse (community hosts).
@@ -16,8 +17,6 @@ export const COMMUNITY_HOST_SOURCE = 'community_host';
 /** Free Initiate is the floor a community host always sits on. */
 export const COMMUNITY_HOST_TIER = 'initiate';
 
-const TIER_RANK: Record<string, number> = { initiate: 1, adventurer: 2, guildmaster: 3 };
-
 export interface MembershipRow {
   id: string;
   tier: string;
@@ -25,25 +24,39 @@ export interface MembershipRow {
   plus_ones_used: number;
   never_expires?: boolean | null;
   source?: string | null;
+  plan_id?: string | null;
+  /** The plan version this membership was sold under (embedded by readers). */
+  plan?: GuildPlan | null;
 }
+
+/** A membership whose plan is guaranteed present. */
+export type MembershipWithPlan<T extends MembershipRow = MembershipRow> = T & { plan: GuildPlan };
 
 /**
  * Pick the membership that should apply, out of everything currently active.
  *
  * Community hosts made multiple concurrent memberships a real case: the free
- * never-expiring Initiate row sits underneath any upgrade they buy. Sorting by
- * expiry alone would hand them Initiate forever, because the sentinel expiry
- * outranks every real one — so tier wins first, and expiry only breaks ties.
+ * never-expiring host perk sits underneath any plan they buy, and since Guild
+ * Path v2 someone can also hold an original and a new version of the same
+ * family. Sorting by expiry alone would hand a host the perk forever, because
+ * its sentinel expiry outranks every real one — so the plan decides first (see
+ * `compareMemberships`), and expiry only breaks ties.
+ *
+ * The result always carries its plan: the embedded one, or the original terms
+ * for its tier when a row arrives without one.
  */
-export function pickBestMembership<T extends MembershipRow>(rows: T[] | null | undefined): T | null {
-  const candidates = rows || [];
-  if (candidates.length === 0) return null;
-  return candidates.reduce((best, row) => {
-    const bestRank = TIER_RANK[best.tier] ?? 0;
-    const rowRank = TIER_RANK[row.tier] ?? 0;
-    if (rowRank !== bestRank) return rowRank > bestRank ? row : best;
-    return row.expires_at > best.expires_at ? row : best;
+export function pickBestMembership<T extends MembershipRow>(rows: T[] | null | undefined): MembershipWithPlan<T> | null {
+  const candidates = (rows || []).map((row) => {
+    // A row with a plan_id but no plan means the embed failed — never expected
+    // (plan_id is not null and every reader embeds it), so make it visible
+    // rather than quietly pricing on the original terms.
+    if (!row.plan && row.plan_id) {
+      console.warn('[guild] membership arrived without its plan', row.id);
+    }
+    return { ...row, plan: planOfMembership(row) } as MembershipWithPlan<T>;
   });
+  if (candidates.length === 0) return null;
+  return candidates.reduce((best, row) => (compareMemberships(row, best) > 0 ? row : best));
 }
 
 export function today(): string {
@@ -59,8 +72,8 @@ export function today(): string {
 export async function getActiveMembership(
   supabase: SupabaseClient,
   userId: string,
-  columns = 'id, tier, expires_at, plus_ones_used, never_expires, source',
-): Promise<MembershipRow | null> {
+  columns = `id, tier, expires_at, plus_ones_used, never_expires, source, plan_id, plan:guild_plans(${PLAN_COLUMNS})`,
+): Promise<MembershipWithPlan | null> {
   const { data } = await supabase
     .from('guild_path_members')
     .select(columns)
@@ -114,7 +127,9 @@ export async function grantCommunityHostMembership(
 
   // amount 0 keeps the finance trigger out of this entirely: it only posts
   // income for paid memberships with amount > 0, so no payment details are
-  // required and no cash transaction is created.
+  // required and no cash transaction is created. plan_id is left to the
+  // database: its insert trigger points a community_host row at the host perk
+  // plan (migration 030), whose benefits stay the original Initiate ones.
   const { data: created, error } = await supabase
     .from('guild_path_members')
     .insert({

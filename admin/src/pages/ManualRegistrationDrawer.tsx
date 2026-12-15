@@ -17,9 +17,40 @@ import type { Event, CustomQuestion, FinanceAccount, FinanceCategory, CommunityH
 import { useWhoAmI } from '@/lib/whoami';
 import { useSearchParams } from 'react-router-dom';
 
+/** "Active Pathfinder · 1 free tag-along left · covers up to ₹1,000 a seat" */
+function membershipSummary(m: NonNullable<PhoneLookup['membership']>): string {
+  const name = m.label || (m.tier ? m.tier.charAt(0).toUpperCase() + m.tier.slice(1) : 'Guild Path');
+  const parts = [`Active ${name}`];
+  const b = m.benefits;
+  if (b) {
+    if (b.event_discount_percent < 100) parts.push(`${b.event_discount_percent}% off their seat`);
+    if (b.tag_along.kind === 'allowance') {
+      const n = b.tag_along.remaining;
+      parts.push(n === 0 ? 'no free tag-alongs' : `${n} free tag-along${n === 1 ? '' : 's'} left`);
+    } else {
+      parts.push(`${b.tag_along.percent}% off a second seat`);
+    }
+    if (b.seat_discount_cap !== null) parts.push(`covers up to ₹${b.seat_discount_cap.toLocaleString('en-IN')} a seat`);
+  } else {
+    parts.push(`${m.plus_ones_remaining} free tag-along${m.plus_ones_remaining === 1 ? '' : 's'} left`);
+  }
+  return parts.join(' · ');
+}
+
 interface PhoneLookup {
   user: { found: boolean; name: string | null; email: string | null; is_community_host?: boolean };
-  membership?: { isMember: boolean; tier: string | null; discount: string | null; plus_ones_remaining: number };
+  membership?: {
+    isMember: boolean;
+    tier: string | null;
+    discount: string | null;
+    plus_ones_remaining: number;
+    label?: string | null;
+    benefits?: {
+      event_discount_percent: number;
+      seat_discount_cap: number | null;
+      tag_along: { kind: 'allowance'; remaining: number } | { kind: 'second_seat'; percent: number };
+    } | null;
+  };
   existing_seats_for_event: number;
   replay_pass?: { has_pass: boolean; edition_name: string | null; already_claimed?: boolean } | null;
   credit_balance?: number;
@@ -454,7 +485,7 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
         ))}
         {!isHostMode && lookup && lookup.membership?.isMember && (
           <div className="text-xs rounded-md bg-emerald-50 text-emerald-900 p-2">
-            Active {lookup.membership.tier} member · {lookup.membership.plus_ones_remaining} plus-ones remaining
+            {membershipSummary(lookup.membership)}
           </div>
         )}
         {!isHostMode && lookup && (lookup.credit_balance ?? 0) > 0 && (

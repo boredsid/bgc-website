@@ -4,7 +4,7 @@ import { ToolError, type McpTool } from './types';
 const LATEST_VERSION = '2025-06-18';
 const SUPPORTED_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
-const SERVER_INFO = { name: 'bgc-mcp', version: '1.0.0' };
+const SERVER_INFO = { name: 'bgc-mcp', version: '1.1.0' };
 
 const INSTRUCTIONS = `Board Game Company (BGC) is Bangalore's tabletop board-gaming community. These tools browse upcoming events, the game library, and event photos, check a person's registrations and membership, register for events, join waitlists, and purchase Guild Path memberships.
 

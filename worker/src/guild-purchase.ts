@@ -11,30 +11,29 @@ import {
   isRazorpayEnabled,
 } from './razorpay';
 import { releaseUnpaidHold } from './payment-holds';
+import {
+  addMonthsClamped,
+  fetchPlanOnSale,
+  isGuildTier,
+  PLAN_COLUMNS,
+  publicPlans,
+  tierName,
+  type GuildPlan,
+} from './guild-plans';
 
 const WEB_HOLD_TTL_MS = 15 * 60_000;
 const MCP_LINK_TTL_MS = 2 * 60 * 60_000;
 
-const VALID_TIERS = ['initiate', 'adventurer', 'guildmaster'] as const;
-type Tier = typeof VALID_TIERS[number];
-
-const TIER_PRICES: Record<Tier, number> = {
-  initiate: 600,
-  adventurer: 2000,
-  guildmaster: 8000,
-};
-
-const TIER_DURATION_MONTHS: Record<Tier, number> = {
-  initiate: 3,
-  adventurer: 3,
-  guildmaster: 12,
-};
-
-const TIER_DISPLAY_NAME: Record<Tier, string> = {
-  initiate: 'Initiate',
-  adventurer: 'Adventurer',
-  guildmaster: 'Guildmaster',
-};
+/**
+ * Buy a Guild Path plan.
+ *
+ * The site sends the exact `plan_id` it showed and the price it showed
+ * (`expected_price_inr`); if either no longer matches what is on sale — an
+ * admin changed the plan since the page loaded — the purchase is refused with
+ * 409 `plan_changed` and the plan now on sale, so nobody is charged a number
+ * they weren't shown. MCP (and any cached old copy of the site) sends only a
+ * `tier`, meaning whatever version of that family is on sale.
+ */
 
 export async function handleGuildPurchase(
   request: Request,
@@ -45,7 +44,9 @@ export async function handleGuildPurchase(
     name: string;
     phone: string;
     email: string;
-    tier: string;
+    tier?: string;
+    plan_id?: string;
+    expected_price_inr?: number;
     source?: string;
     channel?: 'web' | 'mcp';
   }>();
@@ -60,16 +61,42 @@ export async function handleGuildPurchase(
   const email = sanitizeEmail(body.email || '');
   if (!email) return jsonResponse({ error: 'Invalid email' }, 400);
 
-  if (!VALID_TIERS.includes(body.tier as Tier)) {
-    return jsonResponse({ error: 'Invalid tier' }, 400);
+  const source = sanitizeSource(body.source);
+  const supabase = getSupabase(env);
+
+  let plan: GuildPlan | null;
+  if (typeof body.plan_id === 'string' && body.plan_id) {
+    const { data, error } = await supabase
+      .from('guild_plans')
+      .select(PLAN_COLUMNS)
+      .eq('id', body.plan_id)
+      .eq('kind', 'member')
+      .maybeSingle();
+    if (error) return jsonResponse({ error: 'Could not load that plan' }, 500);
+    const chosen = data as unknown as GuildPlan | null;
+    if (!chosen) return jsonResponse({ error: 'That plan no longer exists.' }, 400);
+    const priceChanged = typeof body.expected_price_inr === 'number' && body.expected_price_inr !== chosen.price_inr;
+    if (!chosen.on_sale || priceChanged) {
+      const current = await fetchPlanOnSale(supabase, chosen.tier).catch(() => null);
+      const shown = current ? publicPlans([current]).plans[0] : null;
+      return jsonResponse({
+        error: shown
+          ? `${shown.name} has changed since this page loaded — it's now ${shown.price_label} for ${shown.period_label}.`
+          : `${chosen.name} isn't on sale right now.`,
+        code: 'plan_changed',
+        plan: shown,
+      }, 409);
+    }
+    plan = chosen;
+  } else {
+    if (!isGuildTier(body.tier)) return jsonResponse({ error: 'Invalid tier' }, 400);
+    plan = await fetchPlanOnSale(supabase, body.tier).catch(() => null);
+    if (!plan) return jsonResponse({ error: `${tierName(body.tier)} isn't on sale right now.` }, 400);
   }
 
-  const source = sanitizeSource(body.source);
-
-  const tier = body.tier as Tier;
-  let amount = TIER_PRICES[tier];
-
-  const supabase = getSupabase(env);
+  const tier = plan.tier;
+  const months = plan.term_months ?? 1;
+  let amount = plan.price_inr;
 
   // Upsert user — find by phone, update or insert
   const { data: existingUser } = await supabase
@@ -99,11 +126,9 @@ export async function handleGuildPurchase(
     userId = newUser.id;
   }
 
-  // Calculate dates
+  // Calendar months, clamped to month-end (31 Jan + 1 month = 28/29 Feb).
   const startsAt = new Date().toISOString().split('T')[0];
-  const expiresDate = new Date();
-  expiresDate.setMonth(expiresDate.getMonth() + TIER_DURATION_MONTHS[tier]);
-  const expiresAt = expiresDate.toISOString().split('T')[0];
+  const expiresAt = addMonthsClamped(startsAt, months);
 
   // Apply user credits against the membership price
   const { creditsApplied, finalAmount } = await applyCreditsToTotal(supabase, userId, amount);
@@ -124,6 +149,7 @@ export async function handleGuildPurchase(
     .insert({
       user_id: userId,
       tier,
+      plan_id: plan.id,
       amount,
       credits_applied: creditsApplied,
       status: initialStatus,
@@ -149,16 +175,17 @@ export async function handleGuildPurchase(
     });
   }
 
-  const tierName = TIER_DISPLAY_NAME[tier];
+  const planName = plan.name;
 
   if (needsRazorpay && expiresAtIso) {
     const receipt = buildReceipt('gld', purchase.id);
     const amountPaise = amount * 100;
-    const description = `Guild Path — ${tierName} Membership`;
+    const description = `Guild Path — ${planName} Membership`;
     const notes = {
       entity_type: 'guild',
       entity_id: purchase.id,
       tier,
+      plan_id: plan.id,
       phone,
     };
 
@@ -211,8 +238,8 @@ export async function handleGuildPurchase(
               to: email,
               name,
               tier_key: tier,
-              tier_name: tierName,
-              period_months: TIER_DURATION_MONTHS[tier],
+              tier_name: planName,
+              period_months: months,
               starts_at: startsAt,
               expires_at: expiresAt,
               total_amount: amount,
@@ -227,12 +254,16 @@ export async function handleGuildPurchase(
         return jsonResponse({
           success: true,
           purchase_id: purchase.id,
+          tier,
+          name: planName,
           amount,
+          starts_at: startsAt,
+          expires_at: expiresAt,
           payment_required: true,
           payment_mode: 'razorpay',
           payment_order_id: orderRow.id,
           payment_url: plink.short_url,
-          expires_at: expiresAtIso,
+          payment_expires_at: expiresAtIso,
         });
       }
 
@@ -267,12 +298,16 @@ export async function handleGuildPurchase(
       return jsonResponse({
         success: true,
         purchase_id: purchase.id,
+        tier,
+        name: planName,
         amount,
+        starts_at: startsAt,
+        expires_at: expiresAt,
         payment_required: true,
         payment_mode: 'razorpay',
         payment_order_id: orderRow.id,
         payment_url: `${siteUrl}/pay?order=${orderRow.id}`,
-        expires_at: expiresAtIso,
+        payment_expires_at: expiresAtIso,
         razorpay: {
           key_id: env.RAZORPAY_KEY_ID,
           order_id: rzpOrder.id,
@@ -295,7 +330,7 @@ export async function handleGuildPurchase(
 
   // Send confirmation email (free / credit-covered or legacy manual UPI)
   const payment_url = env.BGC_SITE_URL
-    ? `${env.BGC_SITE_URL}/pay?amount=${amount}&for=${encodeURIComponent(tierName + ' (Guild Path)')}`
+    ? `${env.BGC_SITE_URL}/pay?amount=${amount}&for=${encodeURIComponent(planName + ' (Guild Path)')}`
     : '';
 
   ctx.waitUntil(
@@ -304,8 +339,8 @@ export async function handleGuildPurchase(
         to: email,
         name,
         tier_key: tier,
-        tier_name: tierName,
-        period_months: TIER_DURATION_MONTHS[tier],
+        tier_name: planName,
+        period_months: months,
         starts_at: startsAt,
         expires_at: expiresAt,
         total_amount: amount,
@@ -322,7 +357,11 @@ export async function handleGuildPurchase(
   return jsonResponse({
     success: true,
     purchase_id: purchase.id,
+    tier,
+    name: planName,
     amount,
+    starts_at: startsAt,
+    expires_at: expiresAt,
     payment_required: amount > 0,
     payment_mode: amount > 0 ? 'manual_upi' : 'free',
   });

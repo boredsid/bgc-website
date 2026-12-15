@@ -2,9 +2,21 @@ import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
 import { cancelGuildMembershipCore } from '../cancel';
+import { adminPlanLabel, PLAN_COLUMNS, tagAlongsRemaining, type GuildPlan } from '../guild-plans';
+import { COMMUNITY_HOST_SOURCE } from '../guild';
 
+const MEMBER_SELECT = `*, users:user_id(name, phone, email), plan:guild_plans(${PLAN_COLUMNS})`;
+
+/** The plan as the admin tool shows it, with its label and term. */
+function adminPlan(plan: GuildPlan | null | undefined) {
+  if (!plan) return null;
+  return { ...plan, label: adminPlanLabel(plan) };
+}
+
+// `tier` is not here: a membership's tier follows its plan, so changing plan
+// goes through `plan_id` (handled separately below).
 const GM_FIELDS = [
-  'tier', 'amount', 'status', 'starts_at', 'expires_at', 'plus_ones_used', 'source',
+  'amount', 'status', 'starts_at', 'expires_at', 'plus_ones_used', 'source',
   'payment_account_id', 'paid_at', 'payment_method',
 ] as const;
 type GMField = (typeof GM_FIELDS)[number];
@@ -16,7 +28,6 @@ function pickGM(body: Record<string, unknown>): Partial<Record<GMField, unknown>
 }
 
 function validateGM(p: Partial<Record<GMField, unknown>>): string | null {
-  if ('tier' in p && !['initiate', 'adventurer', 'guildmaster'].includes(p.tier as string)) return 'Tier must be initiate, adventurer, or guildmaster';
   if ('status' in p && !['pending', 'paid', 'cancelled'].includes(p.status as string)) return 'Status must be pending, paid, or cancelled';
   if ('amount' in p && (typeof p.amount !== 'number' || p.amount < 0)) return 'Amount must be non-negative';
   if ('plus_ones_used' in p && (typeof p.plus_ones_used !== 'number' || p.plus_ones_used < 0)) return 'Plus-ones used must be non-negative';
@@ -43,7 +54,7 @@ export async function handleListGuildMembers(url: URL, env: Env): Promise<Respon
 
   let q = supabase
     .from('guild_path_members')
-    .select('*, users:user_id(name, phone, email)')
+    .select(MEMBER_SELECT)
     .order('expires_at', { ascending: false });
   if (status) q = q.eq('status', status);
   if (tier) q = q.eq('tier', tier);
@@ -62,6 +73,7 @@ export async function handleListGuildMembers(url: URL, env: Env): Promise<Respon
     expires_at: m.expires_at,
     never_expires: !!m.never_expires,
     plus_ones_used: m.plus_ones_used,
+    tag_alongs_remaining: m.plan ? tagAlongsRemaining(m.plan, m.plus_ones_used) : null,
     source: m.source,
     payment_provider: m.payment_provider ?? 'manual',
     payment_expires_at: m.payment_expires_at ?? null,
@@ -72,6 +84,8 @@ export async function handleListGuildMembers(url: URL, env: Env): Promise<Respon
     email_status: m.email_status ?? null,
     email_sent_at: m.email_sent_at ?? null,
     email_error: m.email_error ?? null,
+    plan_id: m.plan_id ?? null,
+    plan: adminPlan(m.plan),
     payment_account_id: m.payment_account_id ?? null,
     paid_at: m.paid_at ?? null,
     payment_method: m.payment_method ?? null,
@@ -87,7 +101,7 @@ export async function handleGetGuildMember(id: string, env: Env): Promise<Respon
   const supabase = getSupabase(env);
   const { data, error } = await supabase
     .from('guild_path_members')
-    .select('*, users:user_id(name, phone, email)')
+    .select(MEMBER_SELECT)
     .eq('id', id)
     .maybeSingle();
   if (error) return jsonResponse({ error: 'Failed to load guild member' }, 500);
@@ -137,6 +151,8 @@ export async function handleGetGuildMember(id: string, env: Env): Promise<Respon
       email_status: m.email_status ?? null,
       email_sent_at: m.email_sent_at ?? null,
       email_error: m.email_error ?? null,
+      tag_alongs_remaining: m.plan ? tagAlongsRemaining(m.plan, m.plus_ones_used) : null,
+      plan_id: m.plan_id ?? null, plan: adminPlan(m.plan),
       payment_account_id: m.payment_account_id ?? null, paid_at: m.paid_at ?? null,
       payment_method: m.payment_method ?? null, payment_recorded_by: m.payment_recorded_by ?? null,
       user_name: m.users?.name ?? null, user_phone: m.users?.phone ?? '', user_email: m.users?.email ?? null,
@@ -156,19 +172,50 @@ export async function handleUpdateGuildMember(
 ): Promise<Response> {
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) return jsonResponse({ error: 'Invalid request body' }, 400);
-  const payload = pickGM(body);
-  if (Object.keys(payload).length === 0) return jsonResponse({ error: 'No fields to update' }, 400);
+  const payload: Record<string, unknown> = pickGM(body);
+  const wantsPlan = typeof body.plan_id === 'string' && body.plan_id !== '';
+  if (Object.keys(payload).length === 0 && !wantsPlan && !('tier' in body)) {
+    return jsonResponse({ error: 'No fields to update' }, 400);
+  }
   const err = validateGM(payload);
   if (err) return jsonResponse({ error: err }, 400);
   const supabase = getSupabase(env);
 
   const { data: prior, error: priorError } = await supabase
     .from('guild_path_members')
-    .select('id,status,amount,payment_provider,razorpay_payment_id,payment_account_id,paid_at,payment_method')
+    .select('id,status,amount,payment_provider,razorpay_payment_id,payment_account_id,paid_at,payment_method,tier,source,plan_id')
     .eq('id', id)
     .maybeSingle();
   if (priorError) return jsonResponse({ error: 'Failed to load Guild member' }, 500);
   if (!prior) return jsonResponse({ error: 'Guild member not found' }, 404);
+
+  const isHostPerk = prior.source === COMMUNITY_HOST_SOURCE;
+  const changingPlan = wantsPlan && body.plan_id !== prior.plan_id;
+  // An older admin tool still sends `tier`; the same tier is harmless, a new
+  // one has to come as a plan.
+  const changingTier = 'tier' in body && body.tier !== prior.tier;
+  if (isHostPerk && (changingPlan || changingTier)) {
+    return jsonResponse({
+      error: "This is a community host's free perk. Change it from Community hosts.",
+    }, 400);
+  }
+  if (changingTier && !wantsPlan) {
+    return jsonResponse({ error: 'To change the membership, pick a plan from the Plan list.' }, 400);
+  }
+  if (changingPlan) {
+    const { data: plan, error: planError } = await supabase
+      .from('guild_plans')
+      .select('id, tier, kind, on_sale')
+      .eq('id', body.plan_id as string)
+      .maybeSingle();
+    if (planError) return jsonResponse({ error: "Couldn't load that plan" }, 500);
+    if (!plan || plan.kind !== 'member' || !plan.on_sale) {
+      return jsonResponse({ error: 'Pick a plan that is on sale now.' }, 400);
+    }
+    payload.plan_id = plan.id;
+    payload.tier = plan.tier;
+  }
+  if (Object.keys(payload).length === 0) return jsonResponse({ error: 'No fields to update' }, 400);
 
   const nextStatus = (payload.status as string | undefined) ?? prior.status;
 
@@ -225,7 +272,7 @@ export async function handleUpdateGuildMember(
     (payload as Record<string, unknown>).payment_recorded_by = adminEmail;
   }
 
-  const { data, error } = await supabase.from('guild_path_members').update(payload).eq('id', id).select('*').maybeSingle();
+  const { data, error } = await supabase.from('guild_path_members').update(payload).eq('id', id).select(MEMBER_SELECT).maybeSingle();
   if (error) {
     console.error('[guild-members] update failed', error);
     return jsonResponse({ error: 'Failed to update' }, 500);

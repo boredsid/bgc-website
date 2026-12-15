@@ -110,7 +110,7 @@ export interface Registration {
   cancellation_reason?: string | null;
   razorpay_payment_id?: string | null;
   convenience_fee_paise?: number | null;
-  refund_status?: 'none' | 'credit' | 'partial' | 'full' | null;
+  refund_status?: 'credit' | 'refund_pending' | 'partial_refund' | 'full_refund' | null;
   refunded_amount_paise?: number | null;
   email_status?: EmailStatus | null;
   email_sent_at?: string | null;
@@ -121,7 +121,12 @@ export interface Registration {
 export interface GuildMember {
   id: string;
   user_id: string;
-  tier: 'initiate' | 'adventurer' | 'guildmaster';
+  tier: 'initiate' | 'adventurer' | 'pathfinder' | 'guildmaster';
+  /** The plan version this membership was sold under (Guild Path v2). */
+  plan_id: string | null;
+  plan: import('./guildPlan').GuildPlan | null;
+  /** Free tag-along seats left; null for plans without a counter. */
+  tag_alongs_remaining: number | null;
   amount: number;
   credits_applied?: number;
   status: 'pending' | 'paid' | 'cancelled';
@@ -140,7 +145,7 @@ export interface GuildMember {
   cancellation_reason?: string | null;
   razorpay_payment_id?: string | null;
   convenience_fee_paise?: number | null;
-  refund_status?: 'none' | 'credit' | 'partial' | 'full' | null;
+  refund_status?: 'credit' | 'refund_pending' | 'partial_refund' | 'full_refund' | null;
   refunded_amount_paise?: number | null;
   email_status?: EmailStatus | null;
   email_sent_at?: string | null;
@@ -226,9 +231,11 @@ export interface RazorpayRefundSummary {
 export interface RazorpaySettlementSummary {
   id: string;
   razorpay_settlement_id: string;
-  amount_paise: number;
-  fees_paise: number;
+  gross_paise: number;
+  fee_paise: number;
   tax_paise: number;
+  refund_paise: number;
+  net_paise: number;
   utr: string | null;
   status: string;
   settled_at: string | null;
@@ -297,6 +304,8 @@ export interface CommunityHost {
   community_host_notes: string | null;
   sessions_hosted: number;
   membership_tier: string | null;
+  /** The plan in force as shown: "Community host perk", "Pathfinder", … */
+  membership_label?: string | null;
   membership_never_expires: boolean;
 }
 

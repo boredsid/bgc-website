@@ -5,6 +5,7 @@ vi.mock('../credits', () => ({ getUserBalance: vi.fn(async () => 150) }));
 
 import { getSupabase } from '../supabase';
 import { infoTools } from './info-tools';
+import { V2 } from '../guild-plans.test-fixtures';
 
 const env = { UPI_ID: 'bgc@upi', BGC_SITE_URL: 'https://boardgamecompany.in' } as any;
 const ctx = { waitUntil: (p: Promise<unknown>) => p } as any;
@@ -28,17 +29,39 @@ describe('get_community_links', () => {
   });
 });
 
+function plansOnSaleMock(plans: unknown[] | null) {
+  return {
+    from: (table: string) => {
+      if (table !== 'guild_plans') throw new Error(`unexpected table ${table}`);
+      return {
+        select: () => ({
+          eq: () => ({
+            eq: async () => (plans ? { data: plans, error: null } : { data: null, error: { message: 'down' } }),
+          }),
+        }),
+      };
+    },
+  };
+}
+
 describe('get_guild_info', () => {
-  it('returns the three tiers with prices and purchase URL', async () => {
+  it('returns the plans on sale, in tier order, read from the plans table', async () => {
+    (getSupabase as any).mockReturnValue(plansOnSaleMock([V2.guildmaster, V2.initiate, V2.pathfinder, V2.adventurer]));
     const out = await tool('get_guild_info').handler({}, env, ctx) as any;
-    expect(out.tiers).toHaveLength(3);
+    expect(out.tiers.map((t: any) => t.key)).toEqual(['initiate', 'adventurer', 'pathfinder', 'guildmaster']);
     const byKey = Object.fromEntries(out.tiers.map((t: any) => [t.key, t]));
-    expect(byKey.initiate.price_inr).toBe(600);
-    expect(byKey.adventurer.price_inr).toBe(2000);
-    expect(byKey.guildmaster.price_inr).toBe(8000);
-    expect(byKey.guildmaster.period).toBe('12 months');
-    expect(byKey.initiate.benefits.length).toBeGreaterThan(0);
+    expect(byKey.initiate.price_inr).toBe(999);
+    expect(byKey.pathfinder.price_inr).toBe(4999);
+    expect(byKey.pathfinder.period).toBe('6 months');
+    expect(byKey.pathfinder.benefits).toContain('Flat 50% off for REPLAY passes');
+    expect(byKey.initiate.period).toBe('1 month');
+    expect(out.note).toBe('All tiers are applicable for a maximum ticket price of ₹1,000 per event and are inclusive of cover charges.');
     expect(out.purchase_url).toBe('https://boardgamecompany.in/guild-path');
+  });
+
+  it('points at the website when the plans cannot be loaded', async () => {
+    (getSupabase as any).mockReturnValue(plansOnSaleMock(null));
+    await expect(tool('get_guild_info').handler({}, env, ctx)).rejects.toThrow(/boardgamecompany\.in\/guild-path/);
   });
 });
 

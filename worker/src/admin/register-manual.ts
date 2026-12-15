@@ -4,7 +4,7 @@ import { sanitizePhone, sanitizeEmail, sanitizeName, jsonResponse, missingRequir
 import { sendEventRegistrationEmailTracked } from '../email';
 import { applyCreditsToTotal, recordCreditEvent } from '../credits';
 import { consumePromoUses, getApplicablePromo, restorePromoUses } from '../promos';
-import { effectiveSeatPrice, applyReplayPassSeats, countPaidSeats, type PricingQuestion } from '../pricing';
+import { effectiveSeatPrice, applyReplayPassSeats, applyGuildPathSeats, countPaidSeats, type PricingQuestion } from '../pricing';
 import {
   attachClaims,
   claimReplayPasses,
@@ -15,6 +15,7 @@ import {
 } from '../replay-pass-claims';
 import { currentBangaloreDate } from '../finance-date';
 import { getActiveMembership } from '../guild';
+import { benefitsFromPlan } from '../guild-plans';
 import { assertCommunityHost } from './community-hosts';
 import { clashMessage, findEventClash } from '../event-clash';
 import { isRazorpayEnabled } from '../razorpay';
@@ -186,6 +187,8 @@ export async function handleManualRegister(
   let plusOnesToConsume = 0;
   let membershipIdToUpdate: string | null = null;
   let membershipNewPlusOnesUsed = 0;
+  // The membership that gave this booking its Guild discount (for refunds).
+  let guildMemberId: string | null = null;
   let promoIdUsed: string | null = null;
   let promoSeatsConsumed = 0;
   let seatCosts: number[] = Array(seats).fill(seatPrice);
@@ -206,33 +209,22 @@ export async function handleManualRegister(
     existingSeats = (priorRegs || []).reduce((sum, r) => sum + r.seats, 0);
   }
 
+  // Same Guild step as the public path, from the plan this membership was
+  // sold under (Guild Path v2), never from its tier alone.
   if (member) {
-    if (member.tier === 'initiate') {
-      const firstSeats = existingSeats === 0 ? Math.min(1, seats) : 0;
-      const afterFirst = seats - firstSeats;
-      const secondSeats = existingSeats + firstSeats < 2 ? Math.min(1, afterFirst) : 0;
-      const fullSeats = afterFirst - secondSeats;
-      seatCosts = [
-        ...Array(fullSeats).fill(seatPrice),
-        ...Array(secondSeats).fill(seatPrice * 0.9),
-        ...Array(firstSeats).fill(seatPrice * 0.8),
-      ];
-      totalAmount = Math.round(seatCosts.reduce((s, c) => s + c, 0));
-      discountApplied = 'initiate';
-    } else {
-      const cap = member.tier === 'adventurer' ? 1 : 5;
-      const remainingCap = Math.max(0, cap - member.plus_ones_used);
-      const selfSeats = existingSeats === 0 ? Math.min(1, seats) : 0;
-      selfSeatFreeFromGuild = selfSeats > 0;
-      const plusOneCandidates = seats - selfSeats;
-      plusOnesToConsume = Math.min(plusOneCandidates, remainingCap);
-      const paidSeats = plusOneCandidates - plusOnesToConsume;
-      seatCosts = [
-        ...Array(paidSeats).fill(seatPrice),
-        ...Array(selfSeats + plusOnesToConsume).fill(0),
-      ];
-      totalAmount = paidSeats * seatPrice;
-      discountApplied = member.tier;
+    const guild = applyGuildPathSeats({
+      seatPrice,
+      seats,
+      existingSeats,
+      ...benefitsFromPlan(member.plan, member.plus_ones_used),
+    });
+    seatCosts = guild.seatCosts;
+    totalAmount = Math.round(seatCosts.reduce((s, c) => s + c, 0));
+    selfSeatFreeFromGuild = guild.selfSeatFree;
+    discountApplied = member.tier;
+    guildMemberId = member.id;
+    plusOnesToConsume = guild.tagAlongsUsed;
+    if (plusOnesToConsume > 0) {
       membershipIdToUpdate = member.id;
       membershipNewPlusOnesUsed = member.plus_ones_used + plusOnesToConsume;
     }
@@ -344,6 +336,7 @@ export async function handleManualRegister(
       custom_answers: body.custom_answers || {},
       payment_status: body.payment_status,
       plus_ones_consumed: plusOnesToConsume,
+      guild_member_id: guildMemberId,
       credits_applied: creditsApplied,
       promo_id: promoIdUsed,
       promo_uses_consumed: promoSeatsConsumed,

@@ -343,9 +343,9 @@ export default function RegistrationsList() {
               RZP
             </span>
           )}
-          {(r.refund_status === 'full' || r.refund_status === 'partial') && (
+          {(r.refund_status === 'full_refund' || r.refund_status === 'partial_refund') && (
             <span className="rounded-full bg-purple-100 text-purple-800 px-1.5 py-0.5 text-[10px] font-medium">
-              {r.refund_status === 'full' ? 'Refunded' : 'Part refund'}
+              {r.refund_status === 'full_refund' ? 'Refunded' : 'Part refund'}
             </span>
           )}
         </span>

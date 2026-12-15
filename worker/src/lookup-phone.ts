@@ -6,6 +6,7 @@ import { getActivePromo } from './promos';
 import { fetchReplayPassStatus } from './replay-client';
 import { fetchClaimedPhones } from './replay-pass-claims';
 import { getActiveMembership } from './guild';
+import { tagAlongsRemaining } from './guild-plans';
 import { findEventClash, type ClashingEvent } from './event-clash';
 import { releaseExpiredPaymentHolds } from './payment-holds';
 
@@ -30,19 +31,23 @@ export async function handleLookupPhone(request: Request, env: Env): Promise<Res
 
   const member = user ? await getActiveMembership(supabase, user.id) : null;
 
-  let discount: string | null = null;
-  let plusOnesRemaining = 0;
-  if (member) {
-    if (member.tier === 'adventurer') {
-      discount = 'free';
-      plusOnesRemaining = Math.max(0, 1 - member.plus_ones_used);
-    } else if (member.tier === 'guildmaster') {
-      discount = 'free';
-      plusOnesRemaining = Math.max(0, 5 - member.plus_ones_used);
-    } else if (member.tier === 'initiate') {
-      discount = '20';
-    }
-  }
+  // Everything comes from the plan this membership was sold under. `discount`
+  // and `plus_ones_remaining` keep their pre-v2 meaning for any cached copy of
+  // the site ('20' = a second-seat plan, the original Initiate or the host
+  // perk; 'free' = everything else); `benefits` is what current clients price
+  // from, so the browser never needs to know a plan's terms by its tier.
+  const plan = member?.plan ?? null;
+  const plusOnesRemaining = member && plan ? tagAlongsRemaining(plan, member.plus_ones_used) : 0;
+  const discount: string | null = plan ? (plan.tag_along_kind === 'second_seat' ? '20' : 'free') : null;
+  const benefits = plan
+    ? {
+        event_discount_percent: plan.event_discount_percent,
+        seat_discount_cap: plan.seat_discount_cap_inr,
+        tag_along: plan.tag_along_kind === 'second_seat'
+          ? { kind: 'second_seat' as const, percent: plan.tag_along_percent }
+          : { kind: 'allowance' as const, remaining: plusOnesRemaining },
+      }
+    : null;
 
   let existingSeatsForEvent = 0;
   if (user && body.event_id) {
@@ -110,6 +115,8 @@ export async function handleLookupPhone(request: Request, env: Env): Promise<Res
       discount,
       plus_ones_remaining: plusOnesRemaining,
       never_expires: !!member?.never_expires,
+      label: plan?.name ?? null,
+      benefits,
     },
     existing_seats_for_event: existingSeatsForEvent,
     clashing_event: clashingEvent,

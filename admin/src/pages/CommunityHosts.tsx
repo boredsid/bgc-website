@@ -22,7 +22,8 @@ interface PhoneLookup {
 
 function tierLabel(host: CommunityHost): string {
   if (!host.membership_tier) return 'No membership';
-  const name = host.membership_tier.charAt(0).toUpperCase() + host.membership_tier.slice(1);
+  const name = host.membership_label
+    || host.membership_tier.charAt(0).toUpperCase() + host.membership_tier.slice(1);
   return host.membership_never_expires ? `${name} · never expires` : name;
 }
 
@@ -164,8 +165,9 @@ export default function CommunityHosts() {
         </Button>
       </div>
       <p className="text-sm text-muted-foreground mb-4">
-        Hosts run BGC sessions for the community. Each one gets a free Initiate Guild Path
-        membership that never expires, and can be added to any event as a free seat.
+        Hosts run BGC sessions for the community. Each one gets the free community host
+        perk — a discount on every event they attend, which never expires (see Guild →
+        Plans &amp; prices) — and can be added to any event as a free seat.
       </p>
 
       {loading ? <p>Loading…</p> : (
@@ -239,8 +241,8 @@ export default function CommunityHosts() {
               />
             </div>
             <div className="text-xs text-muted-foreground">
-              They'll get a free Initiate membership that never expires. If they already
-              hold a paid membership, that one stays in force.
+              They'll get the free community host perk, which never expires. If they
+              already hold a paid membership, that one stays in force.
             </div>
           </div>
           <DialogFooter>

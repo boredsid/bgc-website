@@ -222,3 +222,83 @@ describe('handleCancelRegistration', () => {
     });
   });
 });
+
+describe('handleCancelRegistration tag-along refunds (Guild Path v2)', () => {
+  function mockWithMembers(reg: any, rows: Record<string, { id: string; plus_ones_used: number }>, capture: { lookedUp: any[]; updated: any[] }) {
+    return {
+      from: (table: string) => {
+        if (table === 'registrations') {
+          return {
+            select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: reg, error: null }) }) }),
+            update: () => ({ eq: async () => ({ error: null }) }),
+          };
+        }
+        if (table === 'user_credits') return { insert: async () => ({ error: null }) };
+        if (table === 'replay_pass_claims') return { delete: () => ({ eq: async () => ({ error: null }) }) };
+        if (table === 'guild_path_members') {
+          return {
+            select: () => {
+              const filters: Record<string, string> = {};
+              const chain: any = {
+                eq: (col: string, v: string) => { filters[col] = v; return chain; },
+                order: () => chain,
+                limit: () => chain,
+                maybeSingle: async () => {
+                  capture.lookedUp.push({ ...filters });
+                  const row = filters.id ? rows[filters.id] : rows[`tier:${filters.tier}`];
+                  return { data: row ?? null, error: null };
+                },
+              };
+              return chain;
+            },
+            update: (patch: any) => ({ eq: async (_c: string, id: string) => { capture.updated.push({ id, ...patch }); return { error: null }; } }),
+          };
+        }
+        return null;
+      },
+    };
+  }
+
+  const cancel = () => handleCancelRegistration(
+    new Request('http://x/api/cancel', { method: 'POST', body: JSON.stringify({ registration_id: 'R1' }) }),
+    mockEnv(),
+  );
+
+  it('refunds to exactly the membership recorded on the booking', async () => {
+    const capture = { lookedUp: [] as any[], updated: [] as any[] };
+    (getSupabase as any).mockReturnValue(mockWithMembers(
+      { id: 'R1', user_id: 'U1', payment_status: 'confirmed', plus_ones_consumed: 2, discount_applied: 'pathfinder', guild_member_id: 'M-PF', total_amount: 0, credits_applied: 0 },
+      { 'M-PF': { id: 'M-PF', plus_ones_used: 2 } },
+      capture,
+    ));
+    const body: any = await (await cancel()).json();
+    expect(capture.lookedUp[0]).toEqual({ id: 'M-PF' });
+    expect(capture.updated).toEqual([{ id: 'M-PF', plus_ones_used: 0 }]);
+    expect(body.plus_ones_refunded).toBe(2);
+  });
+
+  it('falls back to the tier match for bookings made before v2, Pathfinder included', async () => {
+    const capture = { lookedUp: [] as any[], updated: [] as any[] };
+    (getSupabase as any).mockReturnValue(mockWithMembers(
+      { id: 'R1', user_id: 'U1', payment_status: 'pending', plus_ones_consumed: 1, discount_applied: 'guildmaster', guild_member_id: null, total_amount: 0, credits_applied: 0 },
+      { 'tier:guildmaster': { id: 'M-GM', plus_ones_used: 3 } },
+      capture,
+    ));
+    const body: any = await (await cancel()).json();
+    expect(capture.lookedUp[0]).toMatchObject({ user_id: 'U1', status: 'paid', tier: 'guildmaster' });
+    expect(capture.updated).toEqual([{ id: 'M-GM', plus_ones_used: 2 }]);
+    expect(body.plus_ones_refunded).toBe(1);
+  });
+
+  it('refunds nothing for a discount that never used tag-alongs', async () => {
+    const capture = { lookedUp: [] as any[], updated: [] as any[] };
+    (getSupabase as any).mockReturnValue(mockWithMembers(
+      { id: 'R1', user_id: 'U1', payment_status: 'confirmed', plus_ones_consumed: 1, discount_applied: 'initiate', guild_member_id: null, total_amount: 100, credits_applied: 0 },
+      {},
+      capture,
+    ));
+    const body: any = await (await cancel()).json();
+    expect(capture.lookedUp).toEqual([]);
+    expect(body.plus_ones_refunded).toBe(0);
+  });
+});

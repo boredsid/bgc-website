@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
@@ -27,7 +27,8 @@ import { useRevalidate } from '@/lib/revalidate';
 import { listViews, saveView, deleteView, getView } from '@/lib/savedViews';
 import { toast } from 'sonner';
 import type { GuildMember, FinanceAccount, FinanceCategory } from '@/lib/types';
-import { membershipExpiry, tierDurationMonths } from '@/lib/guildTerm';
+import { membershipExpiry, membershipTermMonths } from '@/lib/guildTerm';
+import { memberPlanShort } from '@/lib/guildPlan';
 
 const PAGE_KEY = 'guild';
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
@@ -100,7 +101,7 @@ export default function GuildList() {
 
   async function confirmMarkPaid() {
     if (!confirmTarget) return;
-    const expiresAt = membershipExpiry(startDate, confirmTarget.tier);
+    const expiresAt = membershipExpiry(startDate, membershipTermMonths(confirmTarget));
     if (!expiresAt) {
       toast.error('Please pick a start date first.');
       return;
@@ -133,7 +134,7 @@ export default function GuildList() {
   async function bulkMarkPaid() {
     const rows = [...selectedRows];
     if (rows.length === 0) return;
-    if (!membershipExpiry(bulkPaidStartDate, 'initiate')) {
+    if (!membershipExpiry(bulkPaidStartDate, 1)) {
       toast.error('Please pick a start date first.');
       return;
     }
@@ -144,7 +145,7 @@ export default function GuildList() {
           body: JSON.stringify({
             status: 'paid',
             starts_at: bulkPaidStartDate,
-            expires_at: membershipExpiry(bulkPaidStartDate, m.tier),
+            expires_at: membershipExpiry(bulkPaidStartDate, membershipTermMonths(m)),
             ...paymentDetails,
           }),
         });
@@ -215,18 +216,18 @@ export default function GuildList() {
     },
     { key: 'phone', header: 'Phone', render: (m) => <PhoneCell phone={m.user_phone} /> },
     {
-      key: 'tier', header: 'Tier',
+      key: 'tier', header: 'Plan',
       render: (m) => (
         <span className="inline-flex items-center gap-1.5">
-          {m.tier}
-          {m.source === 'community_host' && (
+          {memberPlanShort(m)}
+          {m.source === 'community_host' && !m.plan && (
             <span className="rounded-full bg-accent/15 text-accent-foreground border border-accent/30 px-1.5 py-0.5 text-[10px] font-medium">
               Host
             </span>
           )}
         </span>
       ),
-      sortable: true, sortValue: (m) => m.tier,
+      sortable: true, sortValue: (m) => memberPlanShort(m),
     },
     {
       key: 'expires', header: 'Expires', render: (m) => expiryLabel(m),
@@ -242,9 +243,9 @@ export default function GuildList() {
               RZP
             </span>
           )}
-          {(m.refund_status === 'full' || m.refund_status === 'partial') && (
+          {(m.refund_status === 'full_refund' || m.refund_status === 'partial_refund') && (
             <span className="rounded-full bg-purple-100 text-purple-800 px-1.5 py-0.5 text-[10px] font-medium">
-              {m.refund_status === 'full' ? 'Refunded' : 'Part refund'}
+              {m.refund_status === 'full_refund' ? 'Refunded' : 'Part refund'}
             </span>
           )}
         </span>
@@ -258,8 +259,8 @@ export default function GuildList() {
     {
       key: 'tier',
       render: (m) => (m.never_expires
-        ? `${m.tier} · never expires`
-        : `${m.tier} · expires ${m.expires_at}`),
+        ? `${memberPlanShort(m)} · never expires`
+        : `${memberPlanShort(m)} · expires ${m.expires_at}`),
     },
     { key: 'phone', render: (m) => <PhoneCell phone={m.user_phone} /> },
   ];
@@ -293,7 +294,12 @@ export default function GuildList() {
 
   return (
     <div>
-      <h1 className="text-2xl font-semibold mb-4">Guild members</h1>
+      <div className="flex items-center justify-between gap-3 mb-4">
+        <h1 className="text-2xl font-semibold">Guild members</h1>
+        <Button asChild variant="outline" size="sm">
+          <Link to="/guild/plans">Plans &amp; prices</Link>
+        </Button>
+      </div>
       <div className="flex gap-2 mb-3 flex-wrap">
         <div className="flex h-9 items-center gap-2 rounded-md border px-3">
           <Switch
@@ -321,6 +327,7 @@ export default function GuildList() {
             <SelectItem value="all">All tiers</SelectItem>
             <SelectItem value="initiate">Initiate</SelectItem>
             <SelectItem value="adventurer">Adventurer</SelectItem>
+            <SelectItem value="pathfinder">Pathfinder</SelectItem>
             <SelectItem value="guildmaster">Guildmaster</SelectItem>
           </SelectContent>
         </Select>
@@ -358,7 +365,7 @@ export default function GuildList() {
                   <div className="flex items-start justify-between">
                     <div className="min-w-0">
                       <div className="font-semibold truncate">{m.user_name || '—'}</div>
-                      <div className="text-sm text-muted-foreground">{m.tier}</div>
+                      <div className="text-sm text-muted-foreground">{memberPlanShort(m)}</div>
                       <PhoneCell phone={m.user_phone} className="text-sm" />
                     </div>
                     <StatusBadge status="pending" />
@@ -406,8 +413,11 @@ export default function GuildList() {
             <Label>Start date</Label>
             <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
             <div className="text-xs text-muted-foreground">
-              Expires {tierDurationMonths(confirmTarget?.tier)} months later
-              {membershipExpiry(startDate, confirmTarget?.tier) && ` — ${membershipExpiry(startDate, confirmTarget?.tier)}`} (auto).
+              {(() => {
+                const months = membershipTermMonths(confirmTarget);
+                const expires = membershipExpiry(startDate, months);
+                return `Expires ${months} month${months === 1 ? '' : 's'} later${expires ? ` — ${expires}` : ''} (auto).`;
+              })()}
             </div>
             <PaymentDetailsFields
               accounts={financeAccounts}

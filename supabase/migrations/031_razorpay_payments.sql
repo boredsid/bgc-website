@@ -170,6 +170,7 @@ end;
 $$;
 
 revoke all on function public.finance_import_transactions(text, text, numeric, text, jsonb) from public;
+revoke all on function public.finance_import_transactions(text, text, numeric, text, jsonb) from anon, authenticated;
 grant execute on function public.finance_import_transactions(text, text, numeric, text, jsonb) to service_role;
 
 -- ============================================================================
@@ -751,6 +752,15 @@ grant all on public.razorpay_settlements to authenticated, service_role;
 grant all on public.razorpay_disputes to authenticated, service_role;
 grant all on public.razorpay_webhook_events to authenticated, service_role;
 
+-- Supabase's default privileges still grant anon access on new public tables;
+-- revoke explicitly so Worker-only payment tables are never exposed to anon.
+revoke all on public.payment_orders from anon;
+revoke all on public.razorpay_payments from anon;
+revoke all on public.razorpay_refunds from anon;
+revoke all on public.razorpay_settlements from anon;
+revoke all on public.razorpay_disputes from anon;
+revoke all on public.razorpay_webhook_events from anon;
+
 -- ============================================================================
 -- 5. ATOMIC SECURITY DEFINER RPCs
 -- ============================================================================
@@ -833,19 +843,23 @@ begin
       on conflict do nothing;
     end if;
 
-    -- Restore guild tag-alongs / plus-ones
-    if coalesce(v_reg.plus_ones_consumed, 0) > 0
-      and v_reg.user_id is not null
-      and v_reg.discount_applied in ('adventurer', 'pathfinder', 'guildmaster')
-    then
-      select id, plus_ones_used into v_member
-      from public.guild_path_members
-      where user_id = v_reg.user_id
-        and status = 'paid'
-        and tier = v_reg.discount_applied
-      order by starts_at desc
-      limit 1
-      for update;
+    -- Restore guild tag-alongs / plus-ones (preferring exact guild_member_id from migration 030)
+    if coalesce(v_reg.plus_ones_consumed, 0) > 0 and v_reg.user_id is not null then
+      if v_reg.guild_member_id is not null then
+        select id, plus_ones_used into v_member
+        from public.guild_path_members
+        where id = v_reg.guild_member_id
+        for update;
+      elsif v_reg.discount_applied in ('adventurer', 'pathfinder', 'guildmaster') then
+        select id, plus_ones_used into v_member
+        from public.guild_path_members
+        where user_id = v_reg.user_id
+          and status = 'paid'
+          and tier = v_reg.discount_applied
+        order by starts_at desc
+        limit 1
+        for update;
+      end if;
 
       if found then
         v_plus_ones_restored := least(v_member.plus_ones_used, v_reg.plus_ones_consumed);
@@ -912,6 +926,7 @@ end;
 $$;
 
 revoke all on function public.release_unpaid_hold(text, uuid, text) from public;
+revoke all on function public.release_unpaid_hold(text, uuid, text) from anon, authenticated;
 grant execute on function public.release_unpaid_hold(text, uuid, text) to service_role;
 
 -- 5.2 Sweep all expired pending payment holds (called by 10-min cron and lazily on capacity reads).
@@ -961,6 +976,7 @@ end;
 $$;
 
 revoke all on function public.release_expired_payment_holds() from public;
+revoke all on function public.release_expired_payment_holds() from anon, authenticated;
 grant execute on function public.release_expired_payment_holds() to service_role;
 
 -- 5.3 Atomically confirm a captured Razorpay payment (called by /api/payments/verify,
@@ -1342,6 +1358,9 @@ $$;
 revoke all on function public.confirm_razorpay_payment(
   uuid, text, text, integer, text, text, text, text, text, text, text, text, text, integer, integer, timestamptz, jsonb
 ) from public;
+revoke all on function public.confirm_razorpay_payment(
+  uuid, text, text, integer, text, text, text, text, text, text, text, text, text, integer, integer, timestamptz, jsonb
+) from anon, authenticated;
 grant execute on function public.confirm_razorpay_payment(
   uuid, text, text, integer, text, text, text, text, text, text, text, text, text, integer, integer, timestamptz, jsonb
 ) to service_role;
@@ -1480,6 +1499,7 @@ end;
 $$;
 
 revoke all on function public.admin_force_confirm_late_payment(text, text) from public;
+revoke all on function public.admin_force_confirm_late_payment(text, text) from anon, authenticated;
 grant execute on function public.admin_force_confirm_late_payment(text, text) to service_role;
 
 -- 5.5 Record processed Razorpay refund as an exact decimal Finance expense
@@ -1652,6 +1672,7 @@ end;
 $$;
 
 revoke all on function public.record_razorpay_refund_finance(text) from public;
+revoke all on function public.record_razorpay_refund_finance(text) from anon, authenticated;
 grant execute on function public.record_razorpay_refund_finance(text) to service_role;
 
 -- 5.6 Record processed Razorpay settlement into Finance:
@@ -1812,4 +1833,5 @@ end;
 $$;
 
 revoke all on function public.record_razorpay_settlement_finance(text) from public;
+revoke all on function public.record_razorpay_settlement_finance(text) from anon, authenticated;
 grant execute on function public.record_razorpay_settlement_finance(text) to service_role;

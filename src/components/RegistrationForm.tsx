@@ -19,6 +19,7 @@ import {
   type RazorpayCheckoutPayload,
   type RazorpayPaymentSuccess,
 } from '../lib/razorpay-checkout';
+import { applyGuildPathSeats, guildBenefitsFrom } from '../lib/guild-pricing';
 
 const WORKER_URL = import.meta.env.PUBLIC_WORKER_URL;
 
@@ -438,42 +439,43 @@ export default function RegistrationForm() {
   // The REPLAY pass is once per person, so it must not stack on a Guild Path
   // seat that is already free.
   let selfSeatFreeFromGuild = false;
-  if (membership?.isMember) {
-    if (membership.discount === '20') {
-      const firstSeats = existingSeatsForEvent === 0 ? Math.min(1, seats) : 0;
-      const afterFirst = seats - firstSeats;
-      const secondSeats = existingSeatsForEvent + firstSeats < 2 ? Math.min(1, afterFirst) : 0;
-      const fullSeats = afterFirst - secondSeats;
-      seatCosts = [
-        ...Array(fullSeats).fill(seatPrice),
-        ...Array(secondSeats).fill(seatPrice * 0.9),
-        ...Array(firstSeats).fill(seatPrice * 0.8),
-      ];
-      total = Math.round(seatCosts.reduce((s, c) => s + c, 0));
-      const parts: string[] = [];
-      if (firstSeats > 0) parts.push('20% off your seat');
-      if (secondSeats > 0) parts.push('10% off second seat');
-      if (fullSeats > 0) parts.push(`${fullSeats} seat${fullSeats > 1 ? 's' : ''} at full price`);
-      discountLabel = `Initiate member — ${parts.join(', ')}`;
-    } else if (membership.discount === 'free') {
-      const selfSeats = existingSeatsForEvent === 0 ? Math.min(1, seats) : 0;
-      selfSeatFreeFromGuild = selfSeats > 0;
-      const plusOneCandidates = seats - selfSeats;
-      const plusOnesUsed = Math.min(plusOneCandidates, membership.plus_ones_remaining);
-      const paidSeats = plusOneCandidates - plusOnesUsed;
-      seatCosts = [
-        ...Array(paidSeats).fill(seatPrice),
-        ...Array(selfSeats + plusOnesUsed).fill(0),
-      ];
-      total = paidSeats * seatPrice;
+  // The Guild step mirrors the Worker's applyGuildPathSeats exactly, fed the
+  // numbers the lookup sent for the plan this person holds.
+  const guildBenefits = membership?.isMember ? guildBenefitsFrom(membership) : null;
+  if (guildBenefits) {
+    const guild = applyGuildPathSeats({
+      seatPrice,
+      seats,
+      existingSeats: existingSeatsForEvent,
+      eventDiscountPercent: guildBenefits.event_discount_percent,
+      seatDiscountCap: guildBenefits.seat_discount_cap,
+      tagAlong: guildBenefits.tag_along,
+    });
+    seatCosts = guild.seatCosts;
+    total = Math.round(seatCosts.reduce((s, c) => s + c, 0));
+    selfSeatFreeFromGuild = guild.selfSeatFree;
 
-      const tierName = membership.tier === 'guildmaster' ? 'Guildmaster' : 'Adventurer';
-      const remainingAfter = membership.plus_ones_remaining - plusOnesUsed;
-      const parts: string[] = [];
-      if (selfSeats > 0) parts.push('your seat free');
-      if (plusOnesUsed > 0) parts.push(`${plusOnesUsed} plus-one${plusOnesUsed > 1 ? 's' : ''} applied`);
-      if (parts.length === 0) parts.push(`${membership.plus_ones_remaining} plus-one${membership.plus_ones_remaining === 1 ? '' : 's'} left`);
-      discountLabel = `${tierName} — ${parts.join(', ')}${plusOnesUsed > 0 ? ` (${remainingAfter} left)` : ''}`;
+    const planName = membership?.label || (membership?.tier ? membership.tier.charAt(0).toUpperCase() + membership.tier.slice(1) : 'Guild Path');
+    const ownSeat = existingSeatsForEvent === 0 && seats > 0;
+    const capBites = guildBenefits.seat_discount_cap !== null && seatPrice > guildBenefits.seat_discount_cap;
+    const parts: string[] = [];
+    if (ownSeat) {
+      parts.push(guild.selfSeatFree ? 'your seat free' : `${guildBenefits.event_discount_percent}% off your seat`);
+    }
+    if (guildBenefits.tag_along.kind === 'second_seat') {
+      const secondSeat = existingSeatsForEvent + (ownSeat ? 1 : 0) < 2 && seats - (ownSeat ? 1 : 0) > 0;
+      if (secondSeat) parts.push(`${guildBenefits.tag_along.percent}% off second seat`);
+    } else {
+      const remaining = guildBenefits.tag_along.remaining;
+      if (guild.tagAlongsUsed > 0) {
+        const left = remaining - guild.tagAlongsUsed;
+        parts.push(`${guild.tagAlongsUsed} tag-along${guild.tagAlongsUsed > 1 ? 's' : ''} free (${left} left)`);
+      } else if (remaining > 0) {
+        parts.push(`${remaining} free tag-along${remaining === 1 ? '' : 's'} left`);
+      }
+    }
+    if (parts.length > 0) {
+      discountLabel = `${planName} — ${parts.join(', ')}${capBites ? ` (Guild Path covers ₹${guildBenefits.seat_discount_cap} of each seat)` : ''}`;
     }
   }
 

@@ -124,6 +124,7 @@ const registerForEvent: McpTool = {
       registration_id?: string;
       payment_mode?: string;
       payment_url?: string;
+      payment_expires_at?: string;
       expires_at?: string;
       error?: string;
       code?: string;
@@ -174,7 +175,7 @@ const registerForEvent: McpTool = {
     const eventName = (reg as { events?: { name?: string } })?.events?.name ?? 'BGC event';
     const payment = amount > 0
       ? (body.payment_mode === 'razorpay' && body.payment_url
-        ? razorpayLinkPayment(amount, body.payment_url, body.expires_at)
+        ? razorpayLinkPayment(amount, body.payment_url, body.payment_expires_at ?? body.expires_at)
         : upiPayment(env, amount, eventName))
       : null;
 
@@ -252,11 +253,11 @@ const joinWaitlist: McpTool = {
 const joinGuildPath: McpTool = {
   name: 'join_guild_path',
   description:
-    'Purchase a BGC Guild Path membership. Use get_guild_info for tiers first, then collect name, phone, email, and chosen tier. Returns the amount due and UPI payment details — relay them verbatim; the user pays via UPI themselves.',
+    'Purchase a BGC Guild Path membership. Always call get_guild_info first: prices change, and a plan may not be on sale. Then collect name, phone, email, and the chosen tier. Returns the amount due and UPI payment details — relay them verbatim; the user pays via UPI themselves.',
   inputSchema: {
     type: 'object',
     properties: {
-      tier: { type: 'string', enum: ['initiate', 'adventurer', 'guildmaster'] },
+      tier: { type: 'string', enum: ['initiate', 'adventurer', 'pathfinder', 'guildmaster'] },
       name: { type: 'string' },
       phone: { type: 'string', description: '10-digit Indian mobile number' },
       email: { type: 'string' },
@@ -281,6 +282,7 @@ const joinGuildPath: McpTool = {
       purchase_id?: string;
       payment_mode?: string;
       payment_url?: string;
+      payment_expires_at?: string;
       expires_at?: string;
       error?: string;
     };
@@ -307,7 +309,7 @@ const joinGuildPath: McpTool = {
     const tierName = String(args.tier).charAt(0).toUpperCase() + String(args.tier).slice(1);
     const payment = amount > 0
       ? (body.payment_mode === 'razorpay' && body.payment_url
-        ? razorpayLinkPayment(amount, body.payment_url, body.expires_at)
+        ? razorpayLinkPayment(amount, body.payment_url, body.payment_expires_at ?? body.expires_at)
         : upiPayment(env, amount, `${tierName} (Guild Path)`))
       : null;
 
