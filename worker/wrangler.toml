@@ -37,11 +37,10 @@ CF_ACCESS_AUD = "01dff74c40a2bbed21dda3d555f4c8f6072e5bf162a0f94cf30fcf6ed5f68c4
 ENVIRONMENT = "production"
 EVENT_PHOTOS_FOLDER_ID = "11e-Aibjt3IztaW-Qd1BU24T-V1ECPXn-"
 DD_SUBMISSION_EMAILS = "boardgamecompany2024@gmail.com,saxenasrijan130@gmail.com"
-# Switch to "razorpay" after configuring RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET,
-# RAZORPAY_WEBHOOK_SECRET, and applying migration 031_razorpay_payments.sql.
-PAYMENT_MODE = "manual_upi"
-# Public Razorpay Key ID (rzp_test_... or rzp_live_...):
-# RAZORPAY_KEY_ID = ""
+# Set to "manual_upi" for an instant kill-switch fallback to manual UPI.
+PAYMENT_MODE = "razorpay"
+# Public Razorpay Key ID (safe to commit — sent to browser Checkout):
+RAZORPAY_KEY_ID = "rzp_live_UCMuET5vTyUbsd"
 
 # Set secrets via: wrangler secret put SUPABASE_SERVICE_KEY
 # Razorpay secrets:
