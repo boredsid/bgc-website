@@ -130,9 +130,12 @@ describe('parseCompanies', () => {
 });
 
 describe('handleUpdateCorporateEvent', () => {
-  function buildUpdateMock(capture: { row?: any }, result: any) {
+  function buildUpdateMock(capture: { row?: any }, result: any, existingCompanies: any[] = []) {
     return {
       from: () => ({
+        select: () => ({
+          eq: () => ({ maybeSingle: async () => ({ data: { companies: existingCompanies }, error: null }) }),
+        }),
         update: (row: any) => {
           capture.row = row;
           return {
@@ -152,6 +155,31 @@ describe('handleUpdateCorporateEvent', () => {
   it('rejects an empty update', async () => {
     const res = await handleUpdateCorporateEvent('CE1', postJson({}), mockEnv());
     expect(res.status).toBe(400);
+  });
+
+  it('keeps a multi-company list when a stale admin build echoes the joined name back', async () => {
+    const capture: { row?: any } = {};
+    const existing = [
+      { name: 'Basecamp', logo_url: 'https://x.test/b.svg' },
+      { name: 'Wispr Flow', logo_url: 'https://x.test/w.svg' },
+    ];
+    (getSupabase as any).mockReturnValue(buildUpdateMock(capture, { id: 'CE1' }, existing));
+    const res = await handleUpdateCorporateEvent(
+      'CE1',
+      postJson({ company_name: 'Basecamp × Wispr Flow', logo_url: 'https://x.test/b.svg', title: 'Night', event_date: '2026-08-08' }),
+      mockEnv(),
+    );
+    expect(res.status).toBe(200);
+    expect(capture.row).not.toHaveProperty('companies');
+    expect(capture.row.title).toBe('Night');
+  });
+
+  it('still treats a genuinely new legacy company name as a rename', async () => {
+    const capture: { row?: any } = {};
+    const existing = [{ name: 'A', logo_url: null }, { name: 'B', logo_url: null }];
+    (getSupabase as any).mockReturnValue(buildUpdateMock(capture, { id: 'CE1' }, existing));
+    await handleUpdateCorporateEvent('CE1', postJson({ company_name: 'Acme' }), mockEnv());
+    expect(capture.row.companies).toEqual([{ name: 'Acme', logo_url: null }]);
   });
 
   it('applies partial updates and stamps updated_at', async () => {

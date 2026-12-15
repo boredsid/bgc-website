@@ -149,9 +149,27 @@ export async function handleUpdateCorporateEvent(id: string, request: Request, e
   if (Object.keys(updates).length === 0) {
     return jsonResponse({ error: 'No fields to update' }, 400);
   }
-  updates.updated_at = new Date().toISOString();
 
   const supabase = getSupabase(env);
+
+  // An admin app still running a pre-029 build sends the derived
+  // "A × B" company_name back as one company. If that name matches what the
+  // row already shows, it's an unchanged echo, not a rename: keep the
+  // row's company list instead of collapsing it into a single company.
+  if (!('companies' in body) && 'company_name' in body) {
+    const { data: current } = await supabase
+      .from('corporate_events')
+      .select('companies')
+      .eq('id', id)
+      .maybeSingle();
+    const existing = (current?.companies ?? []) as CorporateEventCompany[];
+    const joined = existing.map((c) => c.name).join(' × ');
+    if (existing.length > 1 && joined === body.company_name!.trim()) {
+      delete updates.companies;
+    }
+  }
+
+  updates.updated_at = new Date().toISOString();
   const { data, error } = await supabase
     .from('corporate_events')
     .update(updates)
