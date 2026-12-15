@@ -88,25 +88,51 @@ export function FinanceSettingsDialog({ open, accounts, categories, onClose, onC
           </div>
           <div className="space-y-2">
             {accounts.map((account) => (
-              <div key={account.id} className="flex items-center gap-2 rounded-md border p-2">
+              <div key={account.id} className="flex flex-wrap items-center gap-2 rounded-md border p-2">
                 <div className="min-w-0 flex-1">
-                  <div className="font-medium truncate">{account.name}</div>
+                  <div className="font-medium truncate flex items-center gap-1.5">
+                    <span className="truncate">{account.name}</span>
+                    {account.system_role === 'razorpay_clearing' && (
+                      <span className="rounded-full bg-blue-100 text-blue-800 px-2 py-0.5 text-[10px] font-medium shrink-0">
+                        Razorpay clearing
+                      </span>
+                    )}
+                    {account.system_role === 'primary_bank' && (
+                      <span className="rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-medium shrink-0">
+                        Settlement bank
+                      </span>
+                    )}
+                  </div>
                   <div className="text-xs text-muted-foreground">
-                    {ACCOUNT_TYPE_LABELS[account.account_type] ?? account.account_type}{account.is_default ? ' · default for guest confirmations' : ''}
+                    {ACCOUNT_TYPE_LABELS[account.account_type] ?? account.account_type}
+                    {account.is_default ? ' · default for guest confirmations' : ''}
+                    {account.system_role === 'razorpay_clearing' ? ' · holds online payments until settled' : ''}
+                    {account.system_role === 'primary_bank' ? ' · receives Razorpay bank settlements' : ''}
                   </div>
                 </div>
-                {!account.is_default && account.is_active && (
+                {account.is_active && account.system_role !== 'razorpay_clearing' && account.system_role !== 'primary_bank' && account.account_type === 'organisation' && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => updateAccount(account, { system_role: 'primary_bank' })}
+                  >
+                    Set as settlement bank
+                  </Button>
+                )}
+                {!account.is_default && account.is_active && account.system_role !== 'razorpay_clearing' && (
                   <Button variant="outline" size="sm" onClick={() => updateAccount(account, { is_default: true })}>
                     Make default
                   </Button>
                 )}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => updateAccount(account, { is_active: !account.is_active, ...(account.is_default ? { is_default: false } : {}) })}
-                >
-                  {account.is_active ? 'Archive' : 'Restore'}
-                </Button>
+                {account.system_role !== 'razorpay_clearing' && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => updateAccount(account, { is_active: !account.is_active, ...(account.is_default ? { is_default: false } : {}) })}
+                  >
+                    {account.is_active ? 'Archive' : 'Restore'}
+                  </Button>
+                )}
               </div>
             ))}
           </div>

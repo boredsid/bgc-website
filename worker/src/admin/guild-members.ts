@@ -1,6 +1,7 @@
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
+import { cancelGuildMembershipCore } from '../cancel';
 
 const GM_FIELDS = [
   'tier', 'amount', 'status', 'starts_at', 'expires_at', 'plus_ones_used', 'source',
@@ -55,12 +56,22 @@ export async function handleListGuildMembers(url: URL, env: Env): Promise<Respon
     user_id: m.user_id,
     tier: m.tier,
     amount: m.amount,
+    credits_applied: m.credits_applied ?? 0,
     status: m.status,
     starts_at: m.starts_at,
     expires_at: m.expires_at,
     never_expires: !!m.never_expires,
     plus_ones_used: m.plus_ones_used,
     source: m.source,
+    payment_provider: m.payment_provider ?? 'manual',
+    payment_expires_at: m.payment_expires_at ?? null,
+    razorpay_payment_id: m.razorpay_payment_id ?? null,
+    convenience_fee_paise: m.convenience_fee_paise ?? 0,
+    refund_status: m.refund_status ?? null,
+    refunded_amount_paise: m.refunded_amount_paise ?? 0,
+    email_status: m.email_status ?? null,
+    email_sent_at: m.email_sent_at ?? null,
+    email_error: m.email_error ?? null,
     payment_account_id: m.payment_account_id ?? null,
     paid_at: m.paid_at ?? null,
     payment_method: m.payment_method ?? null,
@@ -82,15 +93,57 @@ export async function handleGetGuildMember(id: string, env: Env): Promise<Respon
   if (error) return jsonResponse({ error: 'Failed to load guild member' }, 500);
   if (!data) return jsonResponse({ error: 'Guild member not found' }, 404);
   const m: any = data;
+
+  let paymentOrders: unknown[] = [];
+  let razorpayPayments: unknown[] = [];
+  let razorpayRefunds: unknown[] = [];
+  try {
+    const [ordersRes, paymentsRes, refundsRes] = await Promise.all([
+      supabase
+        .from('payment_orders')
+        .select('id, channel, razorpay_order_id, razorpay_payment_link_id, razorpay_payment_link_url, amount_paise, status, expires_at, created_at')
+        .eq('guild_member_id', id)
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('razorpay_payments')
+        .select('id, payment_order_id, razorpay_payment_id, razorpay_order_id, amount_paise, convenience_fee_paise, status, method, vpa, bank, wallet, card_last4, card_network, acquirer_rrn, fee_paise, tax_paise, amount_refunded_paise, refund_status, error_code, error_description, captured_at, settlement_id, needs_attention, attention_reason, created_at')
+        .eq('guild_member_id', id)
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('razorpay_refunds')
+        .select('id, razorpay_refund_id, razorpay_payment_id, amount_paise, speed_requested, speed_processed, status, reason, initiated_by, finance_transaction_id, processed_at, created_at')
+        .eq('guild_member_id', id)
+        .order('created_at', { ascending: false }),
+    ]);
+    paymentOrders = ordersRes.data || [];
+    razorpayPayments = paymentsRes.data || [];
+    razorpayRefunds = refundsRes.data || [];
+  } catch {
+    // Legacy tests without new payment tables mocked.
+  }
+
   return jsonResponse({
     member: {
-      id: m.id, user_id: m.user_id, tier: m.tier, amount: m.amount, status: m.status,
+      id: m.id, user_id: m.user_id, tier: m.tier, amount: m.amount,
+      credits_applied: m.credits_applied ?? 0, status: m.status,
       starts_at: m.starts_at, expires_at: m.expires_at, never_expires: !!m.never_expires,
       plus_ones_used: m.plus_ones_used, source: m.source,
+      payment_provider: m.payment_provider ?? 'manual',
+      payment_expires_at: m.payment_expires_at ?? null,
+      razorpay_payment_id: m.razorpay_payment_id ?? null,
+      convenience_fee_paise: m.convenience_fee_paise ?? 0,
+      refund_status: m.refund_status ?? null,
+      refunded_amount_paise: m.refunded_amount_paise ?? 0,
+      email_status: m.email_status ?? null,
+      email_sent_at: m.email_sent_at ?? null,
+      email_error: m.email_error ?? null,
       payment_account_id: m.payment_account_id ?? null, paid_at: m.paid_at ?? null,
       payment_method: m.payment_method ?? null, payment_recorded_by: m.payment_recorded_by ?? null,
       user_name: m.users?.name ?? null, user_phone: m.users?.phone ?? '', user_email: m.users?.email ?? null,
     },
+    payment_orders: paymentOrders,
+    razorpay_payments: razorpayPayments,
+    razorpay_refunds: razorpayRefunds,
   });
 }
 
@@ -99,6 +152,7 @@ export async function handleUpdateGuildMember(
   request: Request,
   env: Env,
   adminEmail = 'system:admin',
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) return jsonResponse({ error: 'Invalid request body' }, 400);
@@ -110,13 +164,49 @@ export async function handleUpdateGuildMember(
 
   const { data: prior, error: priorError } = await supabase
     .from('guild_path_members')
-    .select('id,status,amount,payment_account_id,paid_at,payment_method')
+    .select('id,status,amount,payment_provider,razorpay_payment_id,payment_account_id,paid_at,payment_method')
     .eq('id', id)
     .maybeSingle();
   if (priorError) return jsonResponse({ error: 'Failed to load Guild member' }, 500);
   if (!prior) return jsonResponse({ error: 'Guild member not found' }, 404);
 
   const nextStatus = (payload.status as string | undefined) ?? prior.status;
+
+  if (prior.payment_provider === 'razorpay' && prior.status === 'paid' && prior.razorpay_payment_id) {
+    if (nextStatus === 'pending') {
+      return jsonResponse({
+        error: 'Cannot move a Razorpay-verified membership back to pending. Cancel or refund it instead.',
+      }, 409);
+    }
+    const editingProtected = (
+      ('amount' in payload && payload.amount !== prior.amount)
+      || ('payment_account_id' in payload && payload.payment_account_id !== prior.payment_account_id)
+      || ('payment_method' in payload && payload.payment_method !== prior.payment_method)
+      || ('paid_at' in payload && payload.paid_at !== prior.paid_at)
+    );
+    if (editingProtected) {
+      return jsonResponse({
+        error: 'Verified Razorpay payment fields (amount, account, date, method) are locked to match your Razorpay ledger.',
+      }, 409);
+    }
+  }
+
+  if (nextStatus === 'cancelled' && prior.status !== 'cancelled') {
+    const nonStatusUpdates = { ...payload };
+    delete nonStatusUpdates.status;
+    if (Object.keys(nonStatusUpdates).length > 0) {
+      await supabase.from('guild_path_members').update(nonStatusUpdates).eq('id', id);
+    }
+    const cancelRes = await cancelGuildMembershipCore(supabase, env, ctx, id, {
+      refundMode: 'none',
+      adminEmail,
+      allowRazorpayRefund: true,
+    });
+    if (!cancelRes.ok) return jsonResponse(cancelRes.body, cancelRes.status);
+    const { data: refreshed } = await supabase.from('guild_path_members').select('*').eq('id', id).maybeSingle();
+    return jsonResponse({ member: refreshed ?? { ...prior, ...payload, status: 'cancelled' } });
+  }
+
   const nextAmount = typeof payload.amount === 'number' ? payload.amount : prior.amount;
   const nextAccount = payload.payment_account_id ?? prior.payment_account_id;
   const nextPaidAt = payload.paid_at ?? prior.paid_at;

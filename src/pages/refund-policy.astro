@@ -1,0 +1,85 @@
+---
+import Layout from '../layouts/Layout.astro';
+const lastUpdated = '15 December 2026';
+---
+
+<Layout title="Cancellation & Refund Policy" description="How cancellations, BGC store credits, and Razorpay refunds work at Board Game Company.">
+  <section class="py-14" style="background: #FFF8E7;">
+    <div class="max-w-[800px] mx-auto px-6 text-center">
+      <span class="section-tag">Legal</span>
+      <h1 class="font-heading font-bold" style="font-size: clamp(2.4rem, 5vw, 3.8rem); letter-spacing: -1px;">
+        Cancellation &amp; Refund Policy
+      </h1>
+      <p class="text-sm text-[#1A1A1A]/60 mt-3">Last updated: {lastUpdated}</p>
+    </div>
+  </section>
+
+  <section class="py-12">
+    <div class="max-w-[760px] mx-auto px-6 prose-bgc">
+      <p>
+        We know plans change! This policy explains how cancellations, store credits, and refunds work for events and
+        Guild Path memberships booked with <strong>BGC Tabletop Experiences LLP</strong> (Board Game Company).
+      </p>
+
+      <h2>1. Event Registration Cancellations</h2>
+      <ul>
+        <li><strong>How to cancel:</strong> Message us on WhatsApp at <a href="https://wa.me/919606598024">+91 96065 98024</a> or email <a href="mailto:hello@boardgamecompany.in">hello@boardgamecompany.in</a> with your registered phone number and event name.</li>
+        <li><strong>Default — Instant BGC Store Credit:</strong> By default, approved cancellations are credited in full (100% of your ticket value plus any BGC credits used) to your BGC account immediately. BGC credits never expire and automatically apply toward any future BGC event or Guild Path purchase.</li>
+        <li><strong>Refund to Original Payment Source:</strong> Where a source refund is approved (for example, when BGC cancels an event or approves a refund exception), we initiate the refund back to your original payment method via Razorpay.</li>
+        <li><strong>Payment Gateway Convenience Fees:</strong> Any payment gateway convenience fee paid during checkout is non-refundable on attendee-initiated cancellations (for BGC-cancelled events, the full captured amount is refunded).</li>
+      </ul>
+
+      <h2>2. Event Cancelled or Rescheduled by BGC</h2>
+      <p>
+        If Board Game Company cancels or materially reschedules an event and you cannot attend, you may choose between:
+      </p>
+      <ul>
+        <li><strong>100% BGC Store Credit</strong> applied immediately to your account, or</li>
+        <li><strong>100% Refund</strong> back to your original UPI / card / bank account via Razorpay.</li>
+      </ul>
+
+      <h2>3. Guild Path Memberships</h2>
+      <p>
+        Guild Path memberships activate immediately upon payment and are generally non-refundable once benefits have
+        been used. If you purchased a membership by mistake or haven't used any benefits yet, reach out within 48 hours
+        and we will review your request fairly.
+      </p>
+
+      <h2>4. Failed, Duplicate, or Delayed Payments</h2>
+      <p>
+        If your bank account or UPI app was debited for a booking that did not confirm immediately (for example, due to
+        a network drop or delayed bank confirmation after your 15-minute checkout hold expired):
+      </p>
+      <ul>
+        <li>Our system reconciles payments automatically via Razorpay webhooks.</li>
+        <li>If your spot is still open, your booking confirms automatically and you receive a confirmation email.</li>
+        <li>If the event filled up in the meantime, our team is alerted immediately and will contact you to either accommodate you or issue a full refund.</li>
+      </ul>
+
+      <h2>5. Refund Processing Timelines</h2>
+      <ul>
+        <li><strong>BGC Store Credits:</strong> Credited immediately once processed.</li>
+        <li><strong>Razorpay Refunds (UPI, Cards, Netbanking):</strong> Once initiated by our team, refunds typically take <strong>5–7 business days</strong> to reflect in your bank/card statement (depending on your bank). You will receive an email confirmation with your Razorpay Refund ID as soon as the refund is initiated.</li>
+      </ul>
+
+      <h2>6. Need Help?</h2>
+      <p>
+        <strong>BGC Tabletop Experiences LLP</strong><br />
+        No. 42T/7, Balaji Arcade, AVS Compound, Koramangala,<br />
+        Bengaluru, Karnataka 560095, India<br />
+        WhatsApp / Phone: <a href="https://wa.me/919606598024">+91 96065 98024</a><br />
+        Email: <a href="mailto:hello@boardgamecompany.in">hello@boardgamecompany.in</a>
+      </p>
+    </div>
+  </section>
+
+  <style is:global>
+    .prose-bgc { color: #1A1A1A; line-height: 1.7; }
+    .prose-bgc h2 { font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 1.5rem; margin-top: 2.5rem; margin-bottom: 0.75rem; letter-spacing: -0.5px; }
+    .prose-bgc p { margin: 0.75rem 0; }
+    .prose-bgc ul { margin: 0.75rem 0 0.75rem 1.25rem; padding: 0; }
+    .prose-bgc li { margin: 0.4rem 0; }
+    .prose-bgc a { color: #F47B20; text-decoration: underline; text-underline-offset: 3px; }
+    .prose-bgc a:hover { color: #1A1A1A; }
+  </style>
+</Layout>

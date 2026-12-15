@@ -17,6 +17,8 @@ interface Prior {
   id: string;
   user_id: string | null;
   payment_status: 'pending' | 'confirmed' | 'cancelled';
+  payment_provider?: 'manual' | 'razorpay';
+  razorpay_payment_id?: string | null;
   total_amount: number;
   credits_applied: number;
   payment_account_id?: string | null;
@@ -27,6 +29,7 @@ interface Prior {
 interface Capture {
   creditInsert: any;
   updatedRow: any;
+  releasedReplayClaims?: boolean;
 }
 
 function buildSupabaseMock(prior: Prior, balanceRows: { amount: number }[], capture: Capture) {
@@ -43,6 +46,7 @@ function buildSupabaseMock(prior: Prior, balanceRows: { amount: number }[], capt
             capture.updatedRow = row;
             return {
               eq: () => ({
+                error: null,
                 select: () => ({
                   maybeSingle: async () => ({ data: { ...prior, ...row }, error: null }),
                 }),
@@ -55,6 +59,13 @@ function buildSupabaseMock(prior: Prior, balanceRows: { amount: number }[], capt
         return {
           select: () => ({ eq: async () => ({ data: balanceRows, error: null }) }),
           insert: async (row: any) => { capture.creditInsert = row; return { error: null }; },
+        };
+      }
+      if (table === 'replay_pass_claims') {
+        return {
+          delete: () => ({
+            eq: async () => { capture.releasedReplayClaims = true; return { error: null }; },
+          }),
         };
       }
       return null;
@@ -152,5 +163,31 @@ describe('handleUpdateRegistration credit transitions', () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ code: 'payment_details_required' });
     expect(cap.updatedRow).toBeNull();
+  });
+
+  it('protects confirmed Razorpay payments from downgrade to pending or amount edits', async () => {
+    const cap: Capture = { creditInsert: null, updatedRow: null };
+    (getSupabase as any).mockReturnValue(buildSupabaseMock(
+      {
+        id: 'r7',
+        user_id: 'u1',
+        payment_status: 'confirmed',
+        payment_provider: 'razorpay',
+        razorpay_payment_id: 'pay_test123',
+        total_amount: 500,
+        credits_applied: 0,
+        payment_account_id: 'rzp-acc',
+        paid_at: '2026-12-15T10:00:00Z',
+        payment_method: 'upi',
+      },
+      [],
+      cap,
+    ));
+
+    const downgrade = await handleUpdateRegistration('r7', patchReg('r7', { payment_status: 'pending' }), mockEnv());
+    expect(downgrade.status).toBe(409);
+
+    const amountEdit = await handleUpdateRegistration('r7', patchReg('r7', { total_amount: 400 }), mockEnv());
+    expect(amountEdit.status).toBe(409);
   });
 });

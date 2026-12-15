@@ -1,6 +1,22 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowDownCircle, ArrowRightLeft, ArrowUpCircle, Download, Plus, Settings, Upload, WalletCards } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDownCircle,
+  ArrowRightLeft,
+  ArrowUpCircle,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Settings,
+  ShieldAlert,
+  Upload,
+  WalletCards,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -10,24 +26,24 @@ import MobileCardList, { type CardField } from '@/components/MobileCardList';
 import { FinanceSettingsDialog } from '@/components/FinanceSettingsDialog';
 import { FinanceImportDialog } from '@/components/FinanceImportDialog';
 import { FinanceReconcileDialog } from '@/components/FinanceReconcileDialog';
+import { RazorpayRefundDialog } from '@/components/RazorpayDetailsCard';
 import { fetchAdmin, showApiError } from '@/lib/api';
+import { formatInr, formatPaise } from '@/lib/currency';
 import { useRevalidate } from '@/lib/revalidate';
+import { toast } from 'sonner';
 import type {
   Event,
   FinanceAccount,
   FinanceCategory,
   FinanceSummary,
   FinanceTransaction,
+  RazorpayOverviewResponse,
+  RazorpayPaymentSummary,
 } from '@/lib/types';
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
 
-function inr(amount: number | null): string {
-  if (amount === null) return '—';
-  return amount < 0
-    ? `−₹${Math.abs(amount).toLocaleString('en-IN')}`
-    : `₹${amount.toLocaleString('en-IN')}`;
-}
+const inr = formatInr;
 
 function firstDayOfMonth(): string {
   const now = new Date();
@@ -69,6 +85,10 @@ export default function Finance() {
   const categoryId = params.get('category') || '';
   const [summary, setSummary] = useState<FinanceSummary | null>(null);
   const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
+  const [razorpay, setRazorpay] = useState<RazorpayOverviewResponse | null>(null);
+  const [syncingSettlements, setSyncingSettlements] = useState(false);
+  const [forceConfirmingId, setForceConfirmingId] = useState<string | null>(null);
+  const [refundTarget, setRefundTarget] = useState<RazorpayPaymentSummary | null>(null);
   const [accounts, setAccounts] = useState<FinanceAccount[]>([]);
   const [categories, setCategories] = useState<FinanceCategory[]>([]);
   const [events, setEvents] = useState<Event[]>([]);
@@ -106,14 +126,47 @@ export default function Finance() {
     Promise.all([
       fetchAdmin<FinanceSummary>(`/api/admin/finance/summary?${new URLSearchParams({ date_from: dateFrom, date_to: dateTo })}`),
       fetchAdmin<{ transactions: FinanceTransaction[] }>(`/api/admin/finance/transactions?${query}`),
+      fetchAdmin<RazorpayOverviewResponse>('/api/admin/finance/razorpay/overview').catch(() => null),
     ])
-      .then(([summaryData, transactionData]) => {
+      .then(([summaryData, transactionData, razorpayData]) => {
         setSummary(summaryData);
         setTransactions(transactionData.transactions);
+        if (razorpayData) setRazorpay(razorpayData);
       })
       .catch(showApiError)
       .finally(() => setLoading(false));
   }, [accountId, categoryId, dateFrom, dateTo, type]);
+
+  async function syncSettlements() {
+    setSyncingSettlements(true);
+    try {
+      const res = await fetchAdmin<{ synced: number; reconciled: number }>(
+        '/api/admin/finance/razorpay/sync-settlements',
+        { method: 'POST' },
+      );
+      toast.success(`Synced ${res.synced} settlement${res.synced === 1 ? '' : 's'} (${res.reconciled} posted to Finance)`);
+      refresh();
+    } catch (err) {
+      showApiError(err);
+    } finally {
+      setSyncingSettlements(false);
+    }
+  }
+
+  async function forceConfirmAttentionPayment(paymentId: string) {
+    setForceConfirmingId(paymentId);
+    try {
+      await fetchAdmin(`/api/admin/payments/${encodeURIComponent(paymentId)}/force-confirm`, {
+        method: 'POST',
+      });
+      toast.success('Squeezed in & confirmed! Confirmation email sent.');
+      refresh();
+    } catch (err) {
+      showApiError(err);
+    } finally {
+      setForceConfirmingId(null);
+    }
+  }
 
   useEffect(() => { loadBootstrap(); }, [loadBootstrap]);
   useEffect(() => { refresh(); }, [refresh]);
@@ -225,6 +278,83 @@ export default function Finance() {
         <MetricCard label="Customer credits owed" value={inr(summary?.totals.outstanding_credits ?? null)} />
       </div>
 
+      {razorpay && razorpay.attention_payments.length > 0 && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 p-3 space-y-2.5 text-sm text-amber-950">
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
+            <span>
+              {razorpay.attention_payments.length} Razorpay payment{razorpay.attention_payments.length === 1 ? '' : 's'} awaiting manual review
+            </span>
+          </div>
+          <div className="space-y-2">
+            {razorpay.attention_payments.map((p) => {
+              const customer = p.registrations?.name || p.guild_path_members?.users?.name || p.registrations?.phone || 'Customer';
+              const item = p.registrations?.events?.name
+                || (p.guild_path_members ? `Guild Path (${p.guild_path_members.tier})` : 'Booking');
+              const detailLink = p.registrations
+                ? `/registrations/${p.registrations.id}`
+                : p.guild_path_members
+                  ? `/guild/${p.guild_path_members.id}`
+                  : null;
+              const payRefundable = Math.max(0, p.amount_paise - (p.amount_refunded_paise || 0));
+              return (
+                <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-200 bg-white/80 p-2.5 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-medium text-foreground">
+                      {customer} · {item} · <strong>{formatPaise(p.amount_paise)}</strong>
+                    </div>
+                    <div className="text-muted-foreground">
+                      {p.attention_reason === 'late_auth_sold_out'
+                        ? 'Paid after hold expired on a sold-out event'
+                        : p.attention_reason || 'Needs review'}
+                      {' · '}
+                      <span className="font-mono">{p.razorpay_payment_id}</span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {detailLink && (
+                      <Button size="sm" variant="ghost" asChild>
+                        <Link to={detailLink}>View</Link>
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      onClick={() => forceConfirmAttentionPayment(p.razorpay_payment_id)}
+                      disabled={forceConfirmingId === p.razorpay_payment_id}
+                    >
+                      <Check className="h-3.5 w-3.5 mr-1" />
+                      {forceConfirmingId === p.razorpay_payment_id ? 'Confirming…' : 'Squeeze in & Confirm'}
+                    </Button>
+                    {payRefundable > 0 && (
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        onClick={() => setRefundTarget(p)}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5 mr-1" />
+                        Refund
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {razorpay && razorpay.disputes.some((d) => !['won', 'closed', 'lost'].includes(d.status)) && (
+        <div className="rounded-md border border-red-300 bg-red-50 p-3 space-y-1.5 text-sm text-red-950">
+          <div className="flex items-center gap-2 font-semibold">
+            <ShieldAlert className="h-4 w-4 shrink-0 text-red-700" />
+            <span>Action required: open Razorpay chargeback / dispute</span>
+          </div>
+          <p className="text-xs text-red-900">
+            Submit evidence in the Razorpay Dashboard before the respond-by deadline to avoid automatic debit.
+          </p>
+        </div>
+      )}
+
       {untrackedCount > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
           <div>
@@ -279,9 +409,21 @@ export default function Finance() {
           <CardHeader><CardTitle className="text-base flex items-center gap-2"><WalletCards className="h-4 w-4" /> Funds held</CardTitle></CardHeader>
           <CardContent className="space-y-2">
             {(summary?.account_balances || []).map((account) => (
-              <div key={account.id} className="flex items-center justify-between text-sm">
-                <span>{account.name}</span>
-                <span className={account.balance < 0 ? 'text-red-700' : 'font-medium'}>{inr(account.balance)}</span>
+              <div key={account.id} className="flex items-center justify-between gap-2 text-sm">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate">{account.name}</span>
+                    {account.system_role === 'primary_bank' && (
+                      <span className="rounded-full bg-emerald-100 text-emerald-800 px-1.5 py-0.5 text-[10px] font-medium shrink-0">
+                        Bank
+                      </span>
+                    )}
+                  </div>
+                  {account.system_role === 'razorpay_clearing' && (
+                    <div className="text-[11px] text-muted-foreground">Awaiting bank settlement</div>
+                  )}
+                </div>
+                <span className={`shrink-0 ${account.balance < 0 ? 'text-red-700' : 'font-medium'}`}>{inr(account.balance)}</span>
               </div>
             ))}
             {!summary?.account_balances.length && <div className="text-sm text-muted-foreground">No accounts yet.</div>}
@@ -344,6 +486,143 @@ export default function Finance() {
         </Card>
       )}
 
+      {razorpay && (razorpay.enabled || razorpay.settlements.length > 0 || razorpay.disputes.length > 0) && (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+            <div className="flex items-center gap-2">
+              <CardTitle className="text-base">Razorpay settlements &amp; disputes</CardTitle>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                  razorpay.enabled && razorpay.key_mode === 'live'
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : razorpay.enabled
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-muted text-muted-foreground'
+                }`}
+              >
+                {razorpay.enabled ? (razorpay.key_mode === 'live' ? 'Live' : 'Test mode') : 'Paused'}
+              </span>
+            </div>
+            {razorpay.enabled && (
+              <Button size="sm" variant="outline" onClick={syncSettlements} disabled={syncingSettlements}>
+                <RefreshCw className={`h-3.5 w-3.5 mr-1 ${syncingSettlements ? 'animate-spin' : ''}`} />
+                {syncingSettlements ? 'Syncing…' : 'Sync settlements'}
+              </Button>
+            )}
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {!razorpay.bank_account && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950">
+                <span>
+                  Choose BGC&apos;s bank account as the <strong>Settlement bank</strong> in Finance settings so Razorpay payouts automatically transfer into it.
+                </span>
+                <Button size="sm" variant="outline" onClick={() => setSettingsOpen(true)}>
+                  Open settings
+                </Button>
+              </div>
+            )}
+
+            {razorpay.settlements.length === 0 ? (
+              <div className="text-sm text-muted-foreground">
+                No Razorpay bank settlements recorded yet. Settlements sync automatically via webhook and can be pulled on demand above.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="text-left text-muted-foreground">
+                    <tr>
+                      <th className="pb-2">Settled</th>
+                      <th className="pb-2">Bank UTR</th>
+                      <th className="pb-2 text-right">Fees + GST</th>
+                      <th className="pb-2 text-right">Net to Bank</th>
+                      <th className="pb-2 text-right">Ledger</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {razorpay.settlements.slice(0, 15).map((s) => (
+                      <tr key={s.id} className="border-t">
+                        <td className="py-2 whitespace-nowrap">
+                          {s.settled_at
+                            ? new Date(s.settled_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+                            : '—'}
+                        </td>
+                        <td className="py-2 font-mono text-xs">
+                          {s.utr ? (
+                            <span className="inline-flex items-center gap-1">
+                              {s.utr}
+                              <button
+                                type="button"
+                                className="text-muted-foreground hover:text-foreground"
+                                title="Copy UTR"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(s.utr!).then(() => toast.success('UTR copied'));
+                                }}
+                              >
+                                <Copy className="h-3 w-3" />
+                              </button>
+                            </span>
+                          ) : '—'}
+                        </td>
+                        <td className="py-2 text-right text-red-700">
+                          {s.fees_paise + s.tax_paise > 0 ? `−${formatPaise(s.fees_paise + s.tax_paise)}` : '₹0'}
+                        </td>
+                        <td className="py-2 text-right font-medium text-emerald-700">
+                          {formatPaise(s.amount_paise)}
+                        </td>
+                        <td className="py-2 text-right">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                              s.reconciled_at
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {s.reconciled_at ? 'Reconciled' : 'Pending'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {razorpay.disputes.length > 0 && (
+              <div className="border-t pt-3 space-y-2">
+                <div className="text-sm font-medium">Disputes &amp; Chargebacks</div>
+                <div className="space-y-2">
+                  {razorpay.disputes.map((d) => (
+                    <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 rounded border p-2.5 text-xs">
+                      <div>
+                        <div className="font-medium">
+                          {formatPaise(d.amount_paise)} · <span className="font-mono">{d.razorpay_dispute_id}</span>
+                          {d.registrations?.name ? ` · ${d.registrations.name}` : ''}
+                        </div>
+                        <div className="text-muted-foreground">
+                          {d.phase || 'Dispute'} {d.reason_code ? `(${d.reason_code})` : ''}
+                          {d.respond_by ? ` · Respond by ${new Date(d.respond_by).toLocaleDateString('en-IN')}` : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-full bg-muted px-2 py-0.5 capitalize font-medium">{d.status.replace(/_/g, ' ')}</span>
+                        <a
+                          href={`https://dashboard.razorpay.com/app/disputes/${encodeURIComponent(d.razorpay_dispute_id)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 underline text-primary"
+                        >
+                          Dashboard <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       <section>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <h2 className="text-lg font-medium">Transactions</h2>
@@ -396,6 +675,16 @@ export default function Finance() {
           untracked={summary.untracked}
           onClose={() => setReconcileOpen(false)}
           onReconciled={() => { loadBootstrap(); refresh(); }}
+        />
+      )}
+      {refundTarget && (
+        <RazorpayRefundDialog
+          open
+          razorpayPaymentId={refundTarget.razorpay_payment_id}
+          customerName={refundTarget.registrations?.name || refundTarget.guild_path_members?.users?.name || 'Customer'}
+          refundablePaise={Math.max(0, refundTarget.amount_paise - (refundTarget.amount_refunded_paise || 0))}
+          onClose={() => setRefundTarget(null)}
+          onRefunded={refresh}
         />
       )}
     </div>

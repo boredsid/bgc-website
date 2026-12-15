@@ -5,7 +5,10 @@ export type CreditReason =
   | 'cancellation_reversal'
   | 'registration_use'
   | 'guild_use'
-  | 'admin_adjustment';
+  | 'admin_adjustment'
+  | 'payment_expired_release'
+  | 'guild_cancellation'
+  | 'guild_cancellation_reversal';
 
 export interface CreditEvent {
   user_id: string;

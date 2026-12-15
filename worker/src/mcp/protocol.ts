@@ -8,7 +8,7 @@ const SERVER_INFO = { name: 'bgc-mcp', version: '1.0.0' };
 
 const INSTRUCTIONS = `Board Game Company (BGC) is Bangalore's tabletop board-gaming community. These tools browse upcoming events, the game library, and event photos, check a person's registrations and membership, register for events, join waitlists, and purchase Guild Path memberships.
 
-Payments: BGC uses UPI. No tool takes payment — when a registration or purchase is created, relay the returned UPI details and payment link to the user exactly as given; the user completes payment themselves. Never state or imply that payment has been made.
+Payments: BGC accepts online payments via Razorpay (UPI, Cards, Netbanking). No tool takes payment — when a registration or purchase is created, relay the returned payment link (or UPI details if fallback mode is active) to the user exactly as given; the user completes payment themselves. Never state or imply that payment has been made.
 
 Personal data: only pass a phone number when the user has explicitly asked you to act on their behalf.
 

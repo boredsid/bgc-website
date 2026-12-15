@@ -70,4 +70,20 @@ describe('prepareSheetImport', () => {
     expect(result.rows).toEqual([]);
     expect(result.errors[0]).toContain('check');
   });
+
+  it('accepts exact decimal paise amounts up to 2 decimal places and rejects 3+ decimals', () => {
+    const valid = prepareSheetImport(
+      'Title,Date,Payor,Amount,Category\nGateway Fee,2026-07-01,Razorpay,"₹1,234.56",Payment Gateway Fees',
+      'expense',
+    );
+    expect(valid.errors).toEqual([]);
+    expect(valid.rows[0].amount).toBe(1234.56);
+
+    const invalid = prepareSheetImport(
+      'Title,Date,Payor,Amount,Category\nRounding Error,2026-07-01,Razorpay,12.345,Payment Gateway Fees',
+      'expense',
+    );
+    expect(invalid.rows).toEqual([]);
+    expect(invalid.errors[0]).toContain('check');
+  });
 });

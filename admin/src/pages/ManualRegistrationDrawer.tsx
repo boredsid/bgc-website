@@ -107,6 +107,8 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
   const [clashWarning, setClashWarning] = useState<Warning | null>(null);
   const [hosts, setHosts] = useState<CommunityHost[]>([]);
   const [hostId, setHostId] = useState('');
+  const [createPaymentLink, setCreatePaymentLink] = useState(false);
+  const [createdLink, setCreatedLink] = useState<{ url: string; amount: number } | null>(null);
   const [financeAccounts, setFinanceAccounts] = useState<FinanceAccount[]>([]);
   const [paymentDetails, setPaymentDetails] = useState<PaymentDetailsValue>({
     payment_account_id: '',
@@ -336,7 +338,7 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
     setSaving(true);
     setServerError(null);
     try {
-      await fetchAdmin('/api/admin/registrations/manual', {
+      const result = await fetchAdmin<{ total_amount?: number; payment_link_url?: string | null }>('/api/admin/registrations/manual', {
         method: 'POST',
         body: JSON.stringify({
           event_id: eventId,
@@ -350,10 +352,16 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
           ...(companionPhones.length > 0 ? { companion_phones: companionPhones } : {}),
           ...(isHostMode ? { is_community_host: true } : {}),
           ...(!isHostMode && paymentStatus === 'confirmed' && !isGuest ? paymentDetails : {}),
+          ...(!isHostMode && paymentStatus === 'pending' && !isGuest && createPaymentLink ? { create_payment_link: true } : {}),
         }),
       });
       setCapacityWarning(null);
       setClashWarning(null);
+      if (result.payment_link_url) {
+        toast.success('Registration created with Razorpay payment link');
+        setCreatedLink({ url: result.payment_link_url, amount: result.total_amount ?? 0 });
+        return;
+      }
       toast.success(isHostMode ? 'Community host added to the event' : 'Registration created');
       navigate('/registrations');
     } catch (err) {
@@ -526,6 +534,21 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
             </SelectContent>
           </Select>
         ))}
+        {!isHostMode && paymentStatus === 'pending' && !isGuest && (
+          <label className="flex items-start gap-2.5 rounded-md border bg-muted/30 p-3 text-sm cursor-pointer">
+            <Checkbox
+              checked={createPaymentLink}
+              onCheckedChange={(c) => setCreatePaymentLink(!!c)}
+              className="mt-0.5"
+            />
+            <div>
+              <div className="font-medium">Generate Razorpay Payment Link (24h)</div>
+              <div className="text-xs text-muted-foreground">
+                Creates a shareable payment link right after saving (only when amount due &gt; ₹0 and Razorpay is enabled).
+              </div>
+            </div>
+          </label>
+        )}
         {!isHostMode && paymentStatus === 'confirmed' && !isGuest && (
           <div className="rounded-md border bg-muted/30 p-3">
             <div className="text-sm font-medium mb-2">Payment details</div>
@@ -598,6 +621,51 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
             >
               {saving ? 'Registering…' : 'Register anyway'}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!createdLink} onOpenChange={(o) => { if (!o) { setCreatedLink(null); navigate('/registrations'); } }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Payment link ready</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <p className="text-muted-foreground">
+              Share this 24-hour Razorpay link with <strong>{name}</strong>
+              {createdLink && createdLink.amount > 0 ? ` (₹${createdLink.amount})` : ''}:
+            </p>
+            <div className="rounded border bg-muted/40 p-2.5 font-mono text-xs break-all">
+              {createdLink?.url}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (!createdLink?.url) return;
+                  navigator.clipboard?.writeText(createdLink.url).then(() => toast.success('Link copied'));
+                }}
+              >
+                Copy link
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (!createdLink?.url) return;
+                  const msg = `Hi ${name}! Here's your BGC payment link for ${event?.name || 'the event'}${createdLink.amount > 0 ? ` (₹${createdLink.amount})` : ''}: ${createdLink.url}`;
+                  navigator.clipboard?.writeText(msg).then(() => toast.success('WhatsApp message copied'));
+                }}
+              >
+                Copy WhatsApp message
+              </Button>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button onClick={() => { setCreatedLink(null); navigate('/registrations'); }}>Done</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

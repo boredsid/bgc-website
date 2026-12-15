@@ -19,6 +19,9 @@ function internalPost(path: string, body: unknown): Request {
 const PAYMENT_INSTRUCTIONS =
   'Relay these UPI payment details to the user exactly as given — you cannot pay on their behalf, and the spot stays pending until a BGC admin confirms the payment.';
 
+const RAZORPAY_LINK_INSTRUCTIONS =
+  'Relay this Razorpay payment link to the user exactly as given — you cannot pay on their behalf. They can pay via UPI, Card, or Netbanking, and their booking confirms automatically the moment payment completes.';
+
 function upiPayment(env: { UPI_ID: string; BGC_SITE_URL: string }, amount: number, label: string) {
   return {
     method: 'UPI',
@@ -27,6 +30,17 @@ function upiPayment(env: { UPI_ID: string; BGC_SITE_URL: string }, amount: numbe
     amount_inr: amount,
     payment_page: env.BGC_SITE_URL ? `${env.BGC_SITE_URL}/pay?amount=${amount}&for=${encodeURIComponent(label)}` : null,
     instructions: PAYMENT_INSTRUCTIONS,
+  };
+}
+
+function razorpayLinkPayment(amount: number, paymentUrl: string, expiresAt?: string | null) {
+  return {
+    method: 'Razorpay',
+    amount_inr: amount,
+    payment_url: paymentUrl,
+    payment_page: paymentUrl,
+    ...(expiresAt ? { expires_at: expiresAt } : {}),
+    instructions: RAZORPAY_LINK_INSTRUCTIONS,
   };
 }
 
@@ -100,6 +114,7 @@ const registerForEvent: McpTool = {
         custom_answers: args.custom_answers ?? {},
         payment_status: 'pending',
         source: 'mcp',
+        channel: 'mcp',
       }),
       env,
       ctx,
@@ -107,6 +122,9 @@ const registerForEvent: McpTool = {
     const body = (await res.json()) as {
       success?: boolean;
       registration_id?: string;
+      payment_mode?: string;
+      payment_url?: string;
+      expires_at?: string;
       error?: string;
       code?: string;
       external_registration_url?: string;
@@ -154,6 +172,11 @@ const registerForEvent: McpTool = {
 
     const amount = reg.total_amount ?? 0;
     const eventName = (reg as { events?: { name?: string } })?.events?.name ?? 'BGC event';
+    const payment = amount > 0
+      ? (body.payment_mode === 'razorpay' && body.payment_url
+        ? razorpayLinkPayment(amount, body.payment_url, body.expires_at)
+        : upiPayment(env, amount, eventName))
+      : null;
 
     return {
       registered: true,
@@ -163,9 +186,11 @@ const registerForEvent: McpTool = {
       amount_due_inr: amount,
       discount_applied: reg.discount_applied ?? null,
       credits_applied_inr: reg.credits_applied ?? 0,
-      payment: amount > 0 ? upiPayment(env, amount, eventName) : null,
+      payment,
       ...(amount === 0 ? { message: 'Nothing to pay — the seat is covered by membership, promo, or credits.' } : {}),
-      confirmation: 'A confirmation email with these details should arrive shortly.',
+      confirmation: body.payment_mode === 'razorpay' && amount > 0
+        ? 'Your spot is held while you complete payment via the link above. A confirmation email arrives automatically once payment succeeds.'
+        : 'A confirmation email with these details should arrive shortly.',
       cancellation: CANCELLATION_NOTE,
     };
   },
@@ -246,11 +271,19 @@ const joinGuildPath: McpTool = {
         phone: args.phone,
         email: args.email,
         source: 'mcp',
+        channel: 'mcp',
       }),
       env,
       ctx,
     );
-    const body = (await res.json()) as { success?: boolean; purchase_id?: string; error?: string };
+    const body = (await res.json()) as {
+      success?: boolean;
+      purchase_id?: string;
+      payment_mode?: string;
+      payment_url?: string;
+      expires_at?: string;
+      error?: string;
+    };
     if (!res.ok || !body.purchase_id) throw new ToolError(body.error || 'Purchase failed');
 
     const { data: purchase } = await getSupabase(env)
@@ -272,6 +305,11 @@ const joinGuildPath: McpTool = {
 
     const amount = purchase.amount ?? 0;
     const tierName = String(args.tier).charAt(0).toUpperCase() + String(args.tier).slice(1);
+    const payment = amount > 0
+      ? (body.payment_mode === 'razorpay' && body.payment_url
+        ? razorpayLinkPayment(amount, body.payment_url, body.expires_at)
+        : upiPayment(env, amount, `${tierName} (Guild Path)`))
+      : null;
 
     return {
       purchased: true,
@@ -279,9 +317,11 @@ const joinGuildPath: McpTool = {
       starts_at: purchase.starts_at,
       expires_at: purchase.expires_at,
       amount_due_inr: amount,
-      payment: amount > 0 ? upiPayment(env, amount, `${tierName} (Guild Path)`) : null,
-      ...(amount === 0 ? { message: 'Nothing to pay — covered by credits.' } : {}),
-      confirmation: 'A confirmation email with these details should arrive shortly. Membership activates once a BGC admin confirms the payment.',
+      payment,
+      ...(amount === 0 ? { message: 'Nothing to pay — covered by credits. Membership is active immediately.' } : {}),
+      confirmation: body.payment_mode === 'razorpay' && amount > 0
+        ? 'Complete payment using the Razorpay link above — your membership activates automatically the moment payment completes.'
+        : 'A confirmation email with these details should arrive shortly. Membership activates once a BGC admin confirms the payment.',
     };
   },
 };

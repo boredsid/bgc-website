@@ -105,6 +105,13 @@ export interface Registration {
   paid_at: string | null;
   payment_method: FinancePaymentMethod | null;
   payment_recorded_by: string | null;
+  payment_provider?: 'manual_upi' | 'razorpay' | 'free' | null;
+  payment_expires_at?: string | null;
+  cancellation_reason?: string | null;
+  razorpay_payment_id?: string | null;
+  convenience_fee_paise?: number | null;
+  refund_status?: 'none' | 'credit' | 'partial' | 'full' | null;
+  refunded_amount_paise?: number | null;
   email_status?: EmailStatus | null;
   email_sent_at?: string | null;
   email_error?: string | null;
@@ -116,6 +123,7 @@ export interface GuildMember {
   user_id: string;
   tier: 'initiate' | 'adventurer' | 'guildmaster';
   amount: number;
+  credits_applied?: number;
   status: 'pending' | 'paid' | 'cancelled';
   starts_at: string;
   expires_at: string;
@@ -127,9 +135,143 @@ export interface GuildMember {
   paid_at: string | null;
   payment_method: FinancePaymentMethod | null;
   payment_recorded_by: string | null;
+  payment_provider?: 'manual_upi' | 'razorpay' | 'free' | null;
+  payment_expires_at?: string | null;
+  cancellation_reason?: string | null;
+  razorpay_payment_id?: string | null;
+  convenience_fee_paise?: number | null;
+  refund_status?: 'none' | 'credit' | 'partial' | 'full' | null;
+  refunded_amount_paise?: number | null;
+  email_status?: EmailStatus | null;
+  email_sent_at?: string | null;
+  email_error?: string | null;
+  created_at?: string | null;
   user_name: string | null;
   user_phone: string;
   user_email: string | null;
+}
+
+export interface PaymentOrderSummary {
+  id: string;
+  channel: 'web' | 'mcp' | 'admin' | 'qr';
+  razorpay_order_id: string | null;
+  razorpay_payment_link_id: string | null;
+  razorpay_payment_link_url: string | null;
+  amount_paise: number;
+  status: 'created' | 'attempted' | 'paid' | 'expired' | 'cancelled' | 'failed';
+  expires_at: string;
+  created_at: string;
+}
+
+export interface RazorpayPaymentSummary {
+  id: string;
+  payment_order_id: string | null;
+  razorpay_payment_id: string;
+  razorpay_order_id: string | null;
+  amount_paise: number;
+  convenience_fee_paise: number;
+  status: 'created' | 'authorized' | 'captured' | 'refunded' | 'failed';
+  method: string | null;
+  vpa: string | null;
+  bank: string | null;
+  wallet: string | null;
+  card_last4: string | null;
+  card_network: string | null;
+  acquirer_rrn: string | null;
+  fee_paise: number | null;
+  tax_paise: number | null;
+  amount_refunded_paise: number;
+  refund_status: string | null;
+  error_code: string | null;
+  error_description: string | null;
+  captured_at: string | null;
+  settlement_id: string | null;
+  needs_attention: boolean;
+  attention_reason: string | null;
+  created_at: string;
+  registrations?: {
+    id: string;
+    name: string;
+    phone: string;
+    seats: number;
+    total_amount: number;
+    payment_status: string;
+    event_id: string;
+    events?: { name: string } | null;
+  } | null;
+  guild_path_members?: {
+    id: string;
+    tier: string;
+    amount: number;
+    status: string;
+    users?: { name: string | null; phone: string } | null;
+  } | null;
+}
+
+export interface RazorpayRefundSummary {
+  id: string;
+  razorpay_refund_id: string;
+  razorpay_payment_id: string;
+  amount_paise: number;
+  speed_requested: 'normal' | 'optimum';
+  speed_processed: 'normal' | 'instant' | null;
+  status: 'pending' | 'processed' | 'failed';
+  reason: string | null;
+  initiated_by: string | null;
+  finance_transaction_id: string | null;
+  processed_at: string | null;
+  created_at: string;
+}
+
+export interface RazorpaySettlementSummary {
+  id: string;
+  razorpay_settlement_id: string;
+  amount_paise: number;
+  fees_paise: number;
+  tax_paise: number;
+  utr: string | null;
+  status: string;
+  settled_at: string | null;
+  reconciled_at: string | null;
+  transfer_transaction_id: string | null;
+  fee_transaction_id: string | null;
+  created_at: string;
+}
+
+export interface RazorpayDisputeSummary {
+  id: string;
+  razorpay_dispute_id: string;
+  razorpay_payment_id: string;
+  registration_id: string | null;
+  guild_member_id: string | null;
+  amount_paise: number;
+  phase: string | null;
+  reason_code: string | null;
+  status: string;
+  respond_by: string | null;
+  created_at: string;
+  registrations?: {
+    id: string;
+    name: string;
+    phone: string;
+    event_id: string;
+    events?: { name: string } | null;
+  } | null;
+  guild_path_members?: {
+    id: string;
+    tier: string;
+    users?: { name: string | null; phone: string } | null;
+  } | null;
+}
+
+export interface RazorpayOverviewResponse {
+  enabled: boolean;
+  key_mode: 'live' | 'test' | 'unconfigured';
+  clearing_account: { id: string; name: string; system_role: string; is_active: boolean } | null;
+  bank_account: { id: string; name: string; system_role: string; is_active: boolean } | null;
+  settlements: RazorpaySettlementSummary[];
+  disputes: RazorpayDisputeSummary[];
+  attention_payments: RazorpayPaymentSummary[];
 }
 
 export interface User {
@@ -177,7 +319,10 @@ export type UserCreditReason =
   | 'cancellation_reversal'
   | 'registration_use'
   | 'guild_use'
-  | 'admin_adjustment';
+  | 'admin_adjustment'
+  | 'payment_expired_release'
+  | 'guild_cancellation'
+  | 'guild_cancellation_reversal';
 
 export interface UserCreditEntry {
   id: string;
@@ -219,6 +364,7 @@ export interface FinanceAccount {
   account_type: 'person' | 'organisation' | 'other';
   is_active: boolean;
   is_default: boolean;
+  system_role?: 'razorpay_clearing' | 'primary_bank' | null;
   created_at: string;
   updated_at: string;
 }
@@ -248,7 +394,16 @@ export interface FinanceTransaction {
   game_id: string | null;
   notes: string | null;
   receipt_url: string | null;
-  source: 'manual' | 'registration' | 'guild' | 'import' | 'adjustment' | 'refund';
+  source:
+    | 'manual'
+    | 'registration'
+    | 'guild'
+    | 'import'
+    | 'adjustment'
+    | 'refund'
+    | 'razorpay_fee'
+    | 'razorpay_settlement'
+    | 'razorpay_dispute';
   source_key: string | null;
   source_row: number | null;
   created_by: string;

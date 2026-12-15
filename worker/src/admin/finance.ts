@@ -36,6 +36,23 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PAYMENT_METHODS = ['upi', 'cash', 'bank_transfer', 'card', 'other'];
 const TRANSACTION_TYPES = ['income', 'expense', 'transfer'];
 const ACCOUNT_TYPES = ['person', 'organisation', 'other'];
+const SYSTEM_ROLES = ['razorpay_clearing', 'primary_bank'];
+const LOCKED_LEDGER_SOURCES = new Set(['registration', 'guild', 'razorpay_fee', 'razorpay_settlement', 'razorpay_dispute']);
+
+function toPaise(amount: unknown): number {
+  const num = Number(amount ?? 0);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100);
+}
+
+function fromPaise(paise: number): number {
+  return Math.round(paise) / 100;
+}
+
+function isValidRupeeAmount(value: unknown): value is number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return false;
+  return Math.abs(Math.round(value * 100) - value * 100) < 1e-6;
+}
 
 const TRANSACTION_FIELDS = [
   'transaction_type',
@@ -103,8 +120,11 @@ export function validateFinanceTransaction(
     }
   }
   if (requireAll || 'amount' in input) {
-    if (typeof input.amount !== 'number' || !Number.isInteger(input.amount) || input.amount <= 0) {
-      return 'Amount must be a whole number greater than zero';
+    if (typeof input.amount !== 'number' || !Number.isFinite(input.amount) || input.amount <= 0) {
+      return 'Amount must be greater than zero';
+    }
+    if (!isValidRupeeAmount(input.amount)) {
+      return 'Amount can have at most two decimal places (paise)';
     }
   }
   if (requireAll || 'title' in input) {
@@ -144,6 +164,9 @@ export function validateFinanceTransaction(
 
 function normalizeTransaction(input: FinanceTransactionInput): FinanceTransactionInput {
   const out: FinanceTransactionInput = { ...input };
+  if ('amount' in input && typeof input.amount === 'number' && Number.isFinite(input.amount)) {
+    out.amount = Math.round(input.amount * 100) / 100;
+  }
   if ('title' in input) out.title = typeof input.title === 'string' ? input.title.trim() : input.title;
   if ('notes' in input) out.notes = trimmedOrNull(input.notes, 4000);
   if ('receipt_url' in input) out.receipt_url = trimmedOrNull(input.receipt_url, 1000);
@@ -261,10 +284,23 @@ export async function handleUpdateFinanceAccount(
     if (typeof body.is_default !== 'boolean') return jsonResponse({ error: 'Default must be true or false' }, 400);
     updates.is_default = body.is_default;
   }
+  if ('system_role' in body) {
+    if (body.system_role !== null && (typeof body.system_role !== 'string' || !SYSTEM_ROLES.includes(body.system_role))) {
+      return jsonResponse({ error: 'Choose a valid system role' }, 400);
+    }
+    updates.system_role = body.system_role;
+  }
   if (Object.keys(updates).length === 0) return jsonResponse({ error: 'No fields to update' }, 400);
   updates.updated_at = new Date().toISOString();
 
   const supabase = getSupabase(env);
+  if (typeof updates.system_role === 'string') {
+    await supabase
+      .from('finance_accounts')
+      .update({ system_role: null, updated_at: updates.updated_at })
+      .eq('system_role', updates.system_role)
+      .neq('id', id);
+  }
   const { data, error } = await supabase
     .from('finance_accounts')
     .update(updates)
@@ -401,8 +437,11 @@ export async function handleUpdateFinanceTransaction(
   if (existingError) return jsonResponse({ error: 'Failed to load transaction' }, 500);
   if (!existing) return jsonResponse({ error: 'Transaction not found' }, 404);
   if (existing.voided_at) return jsonResponse({ error: 'Restore this transaction before editing it' }, 409);
-  if (existing.source === 'registration' || existing.source === 'guild') {
-    return jsonResponse({ error: 'Edit the linked registration or Guild membership instead' }, 409);
+  if (
+    LOCKED_LEDGER_SOURCES.has(existing.source)
+    || (existing.source === 'refund' && String(existing.source_key || '').startsWith('razorpay_refund:'))
+  ) {
+    return jsonResponse({ error: 'This system-recorded transaction is locked to keep the ledger reconciled.' }, 409);
   }
 
   const merged = { ...existing, ...updates } as FinanceTransactionInput;
@@ -436,13 +475,16 @@ export async function handleVoidFinanceTransaction(
   const supabase = getSupabase(env);
   const { data: existing, error: existingError } = await supabase
     .from('finance_transactions')
-    .select('id,source')
+    .select('id,source,source_key')
     .eq('id', id)
     .maybeSingle();
   if (existingError) return jsonResponse({ error: 'Failed to load transaction' }, 500);
   if (!existing) return jsonResponse({ error: 'Transaction not found' }, 404);
-  if (existing.source === 'registration' || existing.source === 'guild') {
-    return jsonResponse({ error: 'Change the linked registration or Guild membership instead' }, 409);
+  if (
+    LOCKED_LEDGER_SOURCES.has(existing.source)
+    || (existing.source === 'refund' && String(existing.source_key || '').startsWith('razorpay_refund:'))
+  ) {
+    return jsonResponse({ error: 'This system-recorded transaction cannot be voided directly.' }, 409);
   }
 
   if (body.restore === true) {
@@ -573,63 +615,77 @@ export async function handleFinanceSummary(url: URL, env: Env): Promise<Response
     supabase.from('user_credits').select('amount').range(from, to)
   );
 
-  let income = 0;
-  let expenses = 0;
-  const categorySpend = new Map<string, number>();
-  const eventProfit = new Map<string, { event_id: string; event_name: string; income: number; expenses: number }>();
-  const monthly = new Map<string, { month: string; income: number; expenses: number }>();
+  // Sum in integer paise to prevent IEEE-754 floating-point drift on decimal ledger rows.
+  let incomePaise = 0;
+  let expensesPaise = 0;
+  const categorySpendPaise = new Map<string, number>();
+  const eventProfitPaise = new Map<string, { event_id: string; event_name: string; income: number; expenses: number }>();
+  const monthlyPaise = new Map<string, { month: string; income: number; expenses: number }>();
 
   for (const row of periodResult.rows) {
-    if (row.transaction_type === 'income') income += row.amount;
-    if (row.transaction_type === 'expense') expenses += row.amount;
+    const amtPaise = toPaise(row.amount);
+    if (row.transaction_type === 'income') incomePaise += amtPaise;
+    if (row.transaction_type === 'expense') expensesPaise += amtPaise;
     if (row.transaction_type === 'expense' && row.category?.name) {
-      categorySpend.set(row.category.name, (categorySpend.get(row.category.name) || 0) + row.amount);
+      categorySpendPaise.set(row.category.name, (categorySpendPaise.get(row.category.name) || 0) + amtPaise);
     }
     const month = String(row.occurred_on).slice(0, 7);
-    const monthlyRow = monthly.get(month) || { month, income: 0, expenses: 0 };
-    if (row.transaction_type === 'income') monthlyRow.income += row.amount;
-    if (row.transaction_type === 'expense') monthlyRow.expenses += row.amount;
-    monthly.set(month, monthlyRow);
+    const monthlyRow = monthlyPaise.get(month) || { month, income: 0, expenses: 0 };
+    if (row.transaction_type === 'income') monthlyRow.income += amtPaise;
+    if (row.transaction_type === 'expense') monthlyRow.expenses += amtPaise;
+    monthlyPaise.set(month, monthlyRow);
 
     if (row.event_id && row.transaction_type !== 'transfer') {
-      const current = eventProfit.get(row.event_id) || {
+      const current = eventProfitPaise.get(row.event_id) || {
         event_id: row.event_id,
         event_name: row.event?.name || 'Event',
         income: 0,
         expenses: 0,
       };
-      if (row.transaction_type === 'income') current.income += row.amount;
-      if (row.transaction_type === 'expense') current.expenses += row.amount;
-      eventProfit.set(row.event_id, current);
+      if (row.transaction_type === 'income') current.income += amtPaise;
+      if (row.transaction_type === 'expense') current.expenses += amtPaise;
+      eventProfitPaise.set(row.event_id, current);
     }
   }
 
-  const balances = new Map<string, number>();
-  for (const account of accountsResult.data || []) balances.set(account.id, 0);
+  const balancesPaise = new Map<string, number>();
+  for (const account of accountsResult.data || []) balancesPaise.set(account.id, 0);
   for (const row of allTimeResult.rows) {
-    if (row.to_account_id) balances.set(row.to_account_id, (balances.get(row.to_account_id) || 0) + row.amount);
-    if (row.from_account_id) balances.set(row.from_account_id, (balances.get(row.from_account_id) || 0) - row.amount);
+    const amtPaise = toPaise(row.amount);
+    if (row.to_account_id) balancesPaise.set(row.to_account_id, (balancesPaise.get(row.to_account_id) || 0) + amtPaise);
+    if (row.from_account_id) balancesPaise.set(row.from_account_id, (balancesPaise.get(row.from_account_id) || 0) - amtPaise);
   }
+
+  const income = fromPaise(incomePaise);
+  const expenses = fromPaise(expensesPaise);
 
   return jsonResponse({
     totals: {
       income,
       expenses,
-      surplus: income - expenses,
+      surplus: fromPaise(incomePaise - expensesPaise),
       outstanding_credits: creditResult.error
         ? null
         : creditResult.rows.reduce((sum, row) => sum + Number(row.amount || 0), 0),
     },
     account_balances: (accountsResult.data || []).map((account) => ({
       ...account,
-      balance: balances.get(account.id) || 0,
+      balance: fromPaise(balancesPaise.get(account.id) || 0),
     })),
-    category_spend: [...categorySpend.entries()]
-      .map(([category, amount]) => ({ category, amount }))
+    category_spend: [...categorySpendPaise.entries()]
+      .map(([category, amount]) => ({ category, amount: fromPaise(amount) }))
       .sort((a, b) => b.amount - a.amount),
-    monthly: [...monthly.values()].sort((a, b) => a.month.localeCompare(b.month)),
-    event_profit: [...eventProfit.values()]
-      .map((event) => ({ ...event, surplus: event.income - event.expenses }))
+    monthly: [...monthlyPaise.values()]
+      .map((m) => ({ month: m.month, income: fromPaise(m.income), expenses: fromPaise(m.expenses) }))
+      .sort((a, b) => a.month.localeCompare(b.month)),
+    event_profit: [...eventProfitPaise.values()]
+      .map((event) => ({
+        event_id: event.event_id,
+        event_name: event.event_name,
+        income: fromPaise(event.income),
+        expenses: fromPaise(event.expenses),
+        surplus: fromPaise(event.income - event.expenses),
+      }))
       .sort((a, b) => b.income - a.income),
     untracked: {
       registrations: untrackedRegistrations,
@@ -706,7 +762,7 @@ export async function handleImportFinanceTransactions(
   }
 
   if (errors.length > 0) return jsonResponse({ error: 'Some rows need attention', row_errors: errors }, 400);
-  const controlTotal = normalizedRows.reduce((sum, row) => sum + Number(row.amount || 0), 0);
+  const controlTotal = fromPaise(normalizedRows.reduce((sum, row) => sum + toPaise(row.amount), 0));
   const { data: batchId, error: importError } = await supabase.rpc('finance_import_transactions', {
     p_source_name: sourceName,
     p_source_sha256: sourceHash,

@@ -3,6 +3,7 @@ import type { Env } from './index';
 import { getSupabase } from './supabase';
 import { sanitizePhone, sanitizeEmail, sanitizeName, sanitizeSource, jsonResponse } from './validation';
 import { sendWaitlistEmail } from './email';
+import { releaseExpiredPaymentHolds } from './payment-holds';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -50,6 +51,7 @@ export async function handleWaitlist(request: Request, env: Env, ctx: ExecutionC
   if (!UUID_RE.test(eventId)) return jsonResponse({ error: 'Invalid event id' }, 400);
 
   const supabase = getSupabase(env);
+  await releaseExpiredPaymentHolds(supabase);
 
   // Fetch the published event (covers existence + gives email content).
   const { data: event } = await supabase

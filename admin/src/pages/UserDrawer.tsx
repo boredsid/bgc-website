@@ -18,6 +18,9 @@ const REASON_LABEL: Record<UserCreditEntry['reason'], string> = {
   registration_use: 'Used at event registration',
   guild_use: 'Used at guild purchase',
   admin_adjustment: 'Admin adjustment',
+  payment_expired_release: 'Unpaid hold expired (credits released)',
+  guild_cancellation: 'Guild membership cancellation credit',
+  guild_cancellation_reversal: 'Guild cancellation reversed',
 };
 
 export default function UserDrawer() {

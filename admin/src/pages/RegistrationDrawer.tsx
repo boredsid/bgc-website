@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -8,45 +9,84 @@ import { FormDrawer } from '@/components/FormDrawer';
 import { PaymentDetailsFields } from '@/components/PaymentDetailsFields';
 import { NumberInput } from '@/components/NumberInput';
 import { EmailStatusIcon, resolveEmailStatus } from '@/components/EmailStatusIcon';
+import { RazorpayDetailsCard } from '@/components/RazorpayDetailsCard';
+import { CancelBookingDialog } from '@/components/CancelBookingDialog';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { validateRegistration, type ValidationErrors } from '@/lib/validation';
+import { useWhoAmI } from '@/lib/whoami';
 import { toast } from 'sonner';
-import type { Registration, Event, CustomQuestion, FinanceAccount, FinanceCategory } from '@/lib/types';
+import type {
+  Registration,
+  Event,
+  CustomQuestion,
+  FinanceAccount,
+  FinanceCategory,
+  PaymentOrderSummary,
+  RazorpayPaymentSummary,
+  RazorpayRefundSummary,
+} from '@/lib/types';
+
+interface RegistrationDetailResponse {
+  registration: Registration;
+  payment_orders?: PaymentOrderSummary[];
+  razorpay_payments?: RazorpayPaymentSummary[];
+  razorpay_refunds?: RazorpayRefundSummary[];
+}
 
 export default function RegistrationDrawer() {
   const navigate = useNavigate();
   const { id } = useParams();
+  const who = useWhoAmI();
+  const isGuest = who?.role === 'guest';
+
   const [reg, setReg] = useState<Registration | null>(null);
   const [initial, setInitial] = useState<Registration | null>(null);
   const [event, setEvent] = useState<Event | null>(null);
+  const [paymentOrders, setPaymentOrders] = useState<PaymentOrderSummary[]>([]);
+  const [razorpayPayments, setRazorpayPayments] = useState<RazorpayPaymentSummary[]>([]);
+  const [razorpayRefunds, setRazorpayRefunds] = useState<RazorpayRefundSummary[]>([]);
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [userBalance, setUserBalance] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [financeAccounts, setFinanceAccounts] = useState<FinanceAccount[]>([]);
 
-  useEffect(() => {
+  const loadDetail = useCallback(() => {
     if (!id) return;
-    fetchAdmin<{ registration: Registration }>(`/api/admin/registrations/${id}`)
+    fetchAdmin<RegistrationDetailResponse>(`/api/admin/registrations/${id}`)
       .then((r) => {
         setReg(r.registration);
         setInitial(r.registration);
-        if (r.registration.user_id) {
+        setPaymentOrders(r.payment_orders || []);
+        setRazorpayPayments(r.razorpay_payments || []);
+        setRazorpayRefunds(r.razorpay_refunds || []);
+        if (!isGuest && r.registration.user_id) {
           fetchAdmin<{ credit_balance: number }>(`/api/admin/users/${r.registration.user_id}`)
             .then((u) => setUserBalance(u.credit_balance))
             .catch(() => setUserBalance(null));
         }
+        if (isGuest) {
+          const guestEvent = (who?.events ?? []).find((e) => e.id === r.registration.event_id);
+          if (guestEvent) setEvent(guestEvent as unknown as Event);
+          return null;
+        }
         return fetchAdmin<{ event: Event }>(`/api/admin/events/${r.registration.event_id}`);
       })
-      .then((r) => setEvent(r.event))
+      .then((r) => { if (r) setEvent(r.event); })
       .catch(showApiError);
-  }, [id]);
+  }, [id, isGuest, who]);
 
   useEffect(() => {
+    loadDetail();
+  }, [loadDetail]);
+
+  useEffect(() => {
+    if (isGuest) return;
     fetchAdmin<{ accounts: FinanceAccount[]; categories: FinanceCategory[] }>('/api/admin/finance/bootstrap')
       .then((data) => setFinanceAccounts(data.accounts))
       .catch(showApiError);
-  }, []);
+  }, [isGuest]);
 
   const emailInfo = useMemo(
     () => (reg ? resolveEmailStatus({
@@ -146,6 +186,11 @@ export default function RegistrationDrawer() {
 
   const customQuestions: CustomQuestion[] = (event?.custom_questions || []) as CustomQuestion[];
   const answers = reg?.custom_answers || {};
+  const isLockedRazorpay =
+    initial?.payment_provider === 'razorpay'
+    && initial?.payment_status === 'confirmed'
+    && !!initial?.razorpay_payment_id;
+  const capturedPayment = razorpayPayments.find((p) => p.status === 'captured' || p.status === 'refunded') ?? null;
 
   return (
     <FormDrawer
@@ -188,6 +233,24 @@ export default function RegistrationDrawer() {
               </div>
             </div>
           )}
+
+          <RazorpayDetailsCard
+            entityType="registration"
+            entityId={reg.id}
+            customerName={reg.name}
+            customerEmail={reg.email}
+            itemLabel={event?.name || 'BGC Event'}
+            status={initial?.payment_status ?? reg.payment_status}
+            baseAmountInr={reg.total_amount}
+            paymentProvider={reg.payment_provider}
+            paymentExpiresAt={reg.payment_expires_at}
+            orders={paymentOrders}
+            payments={razorpayPayments}
+            refunds={razorpayRefunds}
+            isGuest={isGuest}
+            onChanged={loadDetail}
+          />
+
           {field('seats', 'Seats', (
             <NumberInput
               value={reg.seats}
@@ -200,14 +263,24 @@ export default function RegistrationDrawer() {
               value={reg.total_amount}
               onChange={(n) => set('total_amount', n ?? 0)}
               allowRupees
+              disabled={isLockedRazorpay}
               aria-label="Total amount"
             />
           ))}
+          {isLockedRazorpay && (
+            <p className="text-xs text-muted-foreground">
+              Amount and payment details are locked to the verified Razorpay transaction. Use <strong>Cancel registration</strong> or <strong>Issue Razorpay refund</strong> to return funds.
+            </p>
+          )}
           {field('payment_status', 'Payment status', (
             <Select
               value={reg.payment_status}
               onValueChange={(v) => {
                 const next = v as Registration['payment_status'];
+                if (next === 'cancelled' && initial?.payment_status !== 'cancelled') {
+                  setCancelDialogOpen(true);
+                  return;
+                }
                 setReg((current) => {
                   if (!current) return current;
                   if (next !== 'confirmed' || current.payment_status === 'confirmed' || current.total_amount <= 0) {
@@ -228,13 +301,13 @@ export default function RegistrationDrawer() {
             >
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="pending">Pending</SelectItem>
+                {!isLockedRazorpay && <SelectItem value="pending">Pending</SelectItem>}
                 <SelectItem value="confirmed">Confirmed</SelectItem>
                 <SelectItem value="cancelled">Cancelled</SelectItem>
               </SelectContent>
             </Select>
           ))}
-          {reg.payment_status === 'confirmed' && reg.total_amount > 0 && (
+          {!isGuest && !isLockedRazorpay && reg.payment_status === 'confirmed' && reg.total_amount > 0 && (
             <div className="rounded-md border bg-muted/30 p-3">
               <div className="text-sm font-medium mb-2">Payment details</div>
               <PaymentDetailsFields
@@ -259,9 +332,6 @@ export default function RegistrationDrawer() {
           {(() => {
             const refund = (reg.total_amount || 0) + (reg.credits_applied || 0);
             const initialStatus = initial?.payment_status;
-            if (reg.payment_status === 'cancelled' && initialStatus === 'confirmed' && refund > 0) {
-              return <p className="text-xs text-muted-foreground">Cancelling will add ₹{refund} to {reg.name}'s credits.</p>;
-            }
             if (reg.payment_status === 'confirmed' && initialStatus === 'cancelled' && refund > 0) {
               if (userBalance !== null && userBalance < refund) {
                 return <p className="text-xs text-destructive">Cannot reverse — needs ₹{refund} credit, user has ₹{userBalance}.</p>;
@@ -313,7 +383,36 @@ export default function RegistrationDrawer() {
             </div>
           )}
 
+          {initial && initial.payment_status !== 'cancelled' && (
+            <div className="border-t pt-3 flex items-center justify-between gap-2">
+              <div className="text-xs text-muted-foreground">
+                Need to cancel? Choose BGC Store Credit (default){!isGuest && reg.razorpay_payment_id ? ' or Razorpay refund' : ''}.
+              </div>
+              <Button type="button" variant="destructive" size="sm" onClick={() => setCancelDialogOpen(true)}>
+                Cancel registration…
+              </Button>
+            </div>
+          )}
+
           <div className="text-xs text-muted-foreground pt-2">Discount is locked once a registration is created — change via the database if needed.</div>
+
+          <CancelBookingDialog
+            open={cancelDialogOpen}
+            entityType="registration"
+            entityId={reg.id}
+            customerName={reg.name}
+            itemLabel={event?.name || 'BGC Event'}
+            isPaid={initial?.payment_status === 'confirmed'}
+            baseAmountInr={reg.total_amount}
+            creditsAppliedInr={reg.credits_applied || 0}
+            convenienceFeePaise={reg.convenience_fee_paise}
+            razorpayPaymentId={reg.razorpay_payment_id}
+            capturedAmountPaise={capturedPayment?.amount_paise}
+            alreadyRefundedPaise={capturedPayment?.amount_refunded_paise ?? reg.refunded_amount_paise ?? 0}
+            allowRazorpayRefund={!isGuest}
+            onClose={() => setCancelDialogOpen(false)}
+            onCancelled={loadDetail}
+          />
         </div>
       )}
     </FormDrawer>

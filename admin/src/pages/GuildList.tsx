@@ -17,6 +17,7 @@ import { StatusBadge } from '@/components/StatusBadge';
 import { PhoneCell } from '@/components/PhoneCell';
 import { BulkActionBar, type BulkAction } from '@/components/BulkActionBar';
 import { BulkConfirmDialog } from '@/components/BulkConfirmDialog';
+import { CancelBookingDialog } from '@/components/CancelBookingDialog';
 import { PaymentDetailsFields, type PaymentDetailsValue } from '@/components/PaymentDetailsFields';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -47,6 +48,7 @@ export default function GuildList() {
   const [members, setMembers] = useState<GuildMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [confirmTarget, setConfirmTarget] = useState<GuildMember | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<GuildMember | null>(null);
   const [startDate, setStartDate] = useState(new Date().toISOString().slice(0, 10));
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkPaidOpen, setBulkPaidOpen] = useState(false);
@@ -92,12 +94,8 @@ export default function GuildList() {
     setParams(next);
   }
 
-  async function markCancelled(m: GuildMember) {
-    try {
-      await fetchAdmin(`/api/admin/guild-members/${m.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'cancelled' }) });
-      toast.success('Marked cancelled');
-      refresh();
-    } catch (e) { showApiError(e); }
+  function markCancelled(m: GuildMember) {
+    setCancelTarget(m);
   }
 
   async function confirmMarkPaid() {
@@ -235,7 +233,22 @@ export default function GuildList() {
       sortable: true, sortValue: (m) => m.expires_at ?? '',
     },
     {
-      key: 'status', header: 'Status', render: (m) => <StatusBadge status={m.status} />,
+      key: 'status', header: 'Status',
+      render: (m) => (
+        <span className="inline-flex items-center gap-1.5">
+          <StatusBadge status={m.status} />
+          {m.payment_provider === 'razorpay' && (
+            <span className="rounded-full bg-blue-100 text-blue-800 px-1.5 py-0.5 text-[10px] font-medium">
+              RZP
+            </span>
+          )}
+          {(m.refund_status === 'full' || m.refund_status === 'partial') && (
+            <span className="rounded-full bg-purple-100 text-purple-800 px-1.5 py-0.5 text-[10px] font-medium">
+              {m.refund_status === 'full' ? 'Refunded' : 'Part refund'}
+            </span>
+          )}
+        </span>
+      ),
       sortable: true, sortValue: (m) => m.status,
     },
   ];
@@ -421,7 +434,7 @@ export default function GuildList() {
             <Label>Start date</Label>
             <Input type="date" value={bulkPaidStartDate} onChange={(e) => setBulkPaidStartDate(e.target.value)} />
             <div className="text-xs text-muted-foreground">
-              Each member's expiry is calculated from their tier (initiate 90d, adventurer 180d, guildmaster 365d).
+              Each member&apos;s expiry is calculated from their tier (initiate 3 months, adventurer 3 months, guildmaster 12 months).
             </div>
             <PaymentDetailsFields
               accounts={financeAccounts}
@@ -456,6 +469,25 @@ export default function GuildList() {
         }}
         onCancel={() => setBulkCancelOpen(false)}
       />
+
+      {cancelTarget && (
+        <CancelBookingDialog
+          open
+          entityType="guild"
+          entityId={cancelTarget.id}
+          customerName={cancelTarget.user_name || cancelTarget.user_phone}
+          itemLabel={`Guild Path — ${cancelTarget.tier.charAt(0).toUpperCase() + cancelTarget.tier.slice(1)}`}
+          isPaid={cancelTarget.status === 'paid'}
+          baseAmountInr={cancelTarget.amount}
+          creditsAppliedInr={cancelTarget.credits_applied || 0}
+          convenienceFeePaise={cancelTarget.convenience_fee_paise}
+          razorpayPaymentId={cancelTarget.razorpay_payment_id}
+          alreadyRefundedPaise={cancelTarget.refunded_amount_paise ?? 0}
+          allowRazorpayRefund
+          onClose={() => setCancelTarget(null)}
+          onCancelled={refresh}
+        />
+      )}
     </div>
   );
 }

@@ -7,6 +7,7 @@ import { fetchReplayPassStatus } from './replay-client';
 import { fetchClaimedPhones } from './replay-pass-claims';
 import { getActiveMembership } from './guild';
 import { findEventClash, type ClashingEvent } from './event-clash';
+import { releaseExpiredPaymentHolds } from './payment-holds';
 
 export async function handleLookupPhone(request: Request, env: Env): Promise<Response> {
   const body = await request.json<{ phone: string; event_id?: string }>();
@@ -17,6 +18,7 @@ export async function handleLookupPhone(request: Request, env: Env): Promise<Res
   }
 
   const supabase = getSupabase(env);
+  await releaseExpiredPaymentHolds(supabase);
 
   const userResult = await supabase
     .from('users')

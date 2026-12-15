@@ -8,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { NumberInput } from '@/components/NumberInput';
 import { fetchAdmin, showApiError } from '@/lib/api';
+import { isValidDecimalRupee } from '@/lib/currency';
 import { toast } from 'sonner';
 import type {
   CorporateEvent,
@@ -65,6 +66,7 @@ export default function FinanceTransactionDrawer() {
   const [draft, setDraft] = useState<Draft>(() => blankDraft(initialType));
   const [initial, setInitial] = useState<Draft | null>(null);
   const [source, setSource] = useState<FinanceTransaction['source']>('manual');
+  const [sourceKey, setSourceKey] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<FinanceAccount[]>([]);
   const [categories, setCategories] = useState<FinanceCategory[]>([]);
   const [events, setEvents] = useState<Event[]>([]);
@@ -132,6 +134,7 @@ export default function FinanceTransactionDrawer() {
         setDraft(next);
         setInitial(next);
         setSource(transaction.source);
+        setSourceKey(transaction.source_key);
       })
       .catch(showApiError);
   }, [id]);
@@ -140,7 +143,7 @@ export default function FinanceTransactionDrawer() {
     const next: Record<string, string> = {};
     if (!draft.title.trim()) next.title = 'Add a clear title.';
     if (!draft.occurred_on) next.occurred_on = 'Choose a date.';
-    if (!Number.isInteger(draft.amount) || draft.amount <= 0) next.amount = 'Enter an amount greater than zero.';
+    if (!isValidDecimalRupee(draft.amount)) next.amount = 'Enter a positive amount (up to 2 decimal places).';
     if (draft.transaction_type === 'income' && !draft.to_account_id) next.to_account_id = 'Choose where the money was received.';
     if (draft.transaction_type === 'expense' && !draft.from_account_id) next.from_account_id = 'Choose which account paid.';
     if (draft.transaction_type !== 'transfer' && !draft.category_id) next.category_id = 'Choose a category.';
@@ -155,7 +158,12 @@ export default function FinanceTransactionDrawer() {
   }, [draft]);
 
   const dirty = !!initial && JSON.stringify(initial) !== JSON.stringify(draft);
-  const editable = source !== 'registration' && source !== 'guild';
+  const isSystemRazorpay =
+    source === 'razorpay_fee'
+    || source === 'razorpay_settlement'
+    || source === 'razorpay_dispute'
+    || (source === 'refund' && !!sourceKey?.startsWith('razorpay_refund:'));
+  const editable = source !== 'registration' && source !== 'guild' && !isSystemRazorpay;
   const activeAccounts = accounts.filter((account) => account.is_active || account.id === draft.from_account_id || account.id === draft.to_account_id);
   const visibleCategories = categories.filter((category) =>
     category.transaction_type === draft.transaction_type
@@ -250,8 +258,9 @@ export default function FinanceTransactionDrawer() {
         <div className="space-y-4">
           {!editable && (
             <div className="rounded-md border bg-muted/40 p-3 text-sm">
-              This entry is kept in sync with its linked {source === 'registration' ? 'registration' : 'Guild membership'}.
-              Edit the source record to change its amount or payment details.
+              {isSystemRazorpay
+                ? 'This entry was recorded automatically from Razorpay (settlement, gateway fee, refund, or dispute) and is locked so Finance stays reconciled to the exact paise.'
+                : `This entry is kept in sync with its linked ${source === 'registration' ? 'registration' : 'Guild membership'}. Edit the source record to change its amount or payment details.`}
             </div>
           )}
           <div className="grid gap-3 sm:grid-cols-3">
@@ -270,7 +279,7 @@ export default function FinanceTransactionDrawer() {
               <Input type="date" value={draft.occurred_on} onChange={(event) => update('occurred_on', event.target.value)} disabled={!editable} />
             ))}
             {field('amount', 'Amount (₹)', (
-              <NumberInput value={draft.amount} onChange={(amount) => update('amount', amount ?? 0)} allowRupees min={1} disabled={!editable} />
+              <NumberInput value={draft.amount} onChange={(amount) => update('amount', amount ?? 0)} allowRupees min={0.01} disabled={!editable} />
             ))}
           </div>
 

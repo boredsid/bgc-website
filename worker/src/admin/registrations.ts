@@ -2,8 +2,9 @@ import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
 import { getUserBalance, recordCreditEvent } from '../credits';
-import { consumePromoUses, restorePromoUses, type ActivePromo } from '../promos';
+import { consumePromoUses, type ActivePromo } from '../promos';
 import { currentBangaloreDate } from '../finance-date';
+import { cancelRegistrationCore } from '../cancel';
 
 const REG_FIELDS = [
   'event_id', 'name', 'phone', 'email', 'seats', 'total_amount',
@@ -60,7 +61,41 @@ export async function handleGetRegistration(id: string, env: Env): Promise<Respo
   const { data, error } = await supabase.from('registrations').select('*').eq('id', id).maybeSingle();
   if (error) return jsonResponse({ error: 'Failed to load registration' }, 500);
   if (!data) return jsonResponse({ error: 'Registration not found' }, 404);
-  return jsonResponse({ registration: data });
+
+  let paymentOrders: unknown[] = [];
+  let razorpayPayments: unknown[] = [];
+  let razorpayRefunds: unknown[] = [];
+  try {
+    const [ordersRes, paymentsRes, refundsRes] = await Promise.all([
+      supabase
+        .from('payment_orders')
+        .select('id, channel, razorpay_order_id, razorpay_payment_link_id, razorpay_payment_link_url, amount_paise, status, expires_at, created_at')
+        .eq('registration_id', id)
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('razorpay_payments')
+        .select('id, payment_order_id, razorpay_payment_id, razorpay_order_id, amount_paise, convenience_fee_paise, status, method, vpa, bank, wallet, card_last4, card_network, acquirer_rrn, fee_paise, tax_paise, amount_refunded_paise, refund_status, error_code, error_description, captured_at, settlement_id, needs_attention, attention_reason, created_at')
+        .eq('registration_id', id)
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('razorpay_refunds')
+        .select('id, razorpay_refund_id, razorpay_payment_id, amount_paise, speed_requested, speed_processed, status, reason, initiated_by, finance_transaction_id, processed_at, created_at')
+        .eq('registration_id', id)
+        .order('created_at', { ascending: false }),
+    ]);
+    paymentOrders = ordersRes.data || [];
+    razorpayPayments = paymentsRes.data || [];
+    razorpayRefunds = refundsRes.data || [];
+  } catch {
+    // Legacy tests without new payment table mocks simply receive empty arrays.
+  }
+
+  return jsonResponse({
+    registration: data,
+    payment_orders: paymentOrders,
+    razorpay_payments: razorpayPayments,
+    razorpay_refunds: razorpayRefunds,
+  });
 }
 
 export async function handleUpdateRegistration(
@@ -69,6 +104,7 @@ export async function handleUpdateRegistration(
   env: Env,
   adminEmail = 'system:admin',
   useDefaultPaymentAccount = false,
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) return jsonResponse({ error: 'Invalid request body' }, 400);
@@ -81,14 +117,52 @@ export async function handleUpdateRegistration(
 
   const { data: prior, error: priorError } = await supabase
     .from('registrations')
-    .select('id, user_id, payment_status, total_amount, credits_applied, promo_id, promo_uses_consumed, payment_account_id, paid_at, payment_method')
+    .select('id, user_id, payment_status, payment_provider, razorpay_payment_id, total_amount, credits_applied, promo_id, promo_uses_consumed, payment_account_id, paid_at, payment_method')
     .eq('id', id)
     .maybeSingle();
   if (priorError) return jsonResponse({ error: 'Failed to load registration' }, 500);
   if (!prior) return jsonResponse({ error: 'Registration not found' }, 404);
 
   const newStatus = payload.payment_status as 'pending' | 'confirmed' | 'cancelled' | undefined;
-  const transitioningToCancelled = newStatus === 'cancelled' && prior.payment_status === 'confirmed';
+
+  // Protect verified Razorpay payments from accidental manual downgrade or amount/account edits.
+  if (prior.payment_provider === 'razorpay' && prior.payment_status === 'confirmed' && prior.razorpay_payment_id) {
+    if (newStatus === 'pending') {
+      return jsonResponse({
+        error: 'Cannot move a Razorpay-verified payment back to pending. Cancel or refund it instead.',
+      }, 409);
+    }
+    const editingProtectedPayment = (
+      ('total_amount' in payload && payload.total_amount !== prior.total_amount)
+      || ('payment_account_id' in payload && payload.payment_account_id !== prior.payment_account_id)
+      || ('payment_method' in payload && payload.payment_method !== prior.payment_method)
+      || ('paid_at' in payload && payload.paid_at !== prior.paid_at)
+    );
+    if (editingProtectedPayment) {
+      return jsonResponse({
+        error: 'Verified Razorpay payment fields (amount, account, date, method) are locked to match your Razorpay ledger.',
+      }, 409);
+    }
+  }
+
+  // Unified cancellation path: if transitioning to cancelled from pending or confirmed,
+  // apply any non-status edits first and delegate cancellation side effects to cancelRegistrationCore.
+  if (newStatus === 'cancelled' && prior.payment_status !== 'cancelled') {
+    const nonStatusUpdates = { ...payload };
+    delete nonStatusUpdates.payment_status;
+    if (Object.keys(nonStatusUpdates).length > 0) {
+      await supabase.from('registrations').update(nonStatusUpdates).eq('id', id);
+    }
+    const cancelRes = await cancelRegistrationCore(supabase, env, ctx, id, {
+      refundMode: 'credit',
+      adminEmail,
+      allowRazorpayRefund: !useDefaultPaymentAccount,
+    });
+    if (!cancelRes.ok) return jsonResponse(cancelRes.body, cancelRes.status);
+    const { data: refreshed } = await supabase.from('registrations').select('*').eq('id', id).maybeSingle();
+    return jsonResponse({ registration: refreshed ?? { ...prior, ...payload, payment_status: 'cancelled' } });
+  }
+
   const transitioningToConfirmed = newStatus === 'confirmed' && prior.payment_status === 'cancelled';
   const refundAmount = (prior.total_amount || 0) + (prior.credits_applied || 0);
   const nextStatus = newStatus ?? prior.payment_status;
@@ -155,14 +229,6 @@ export async function handleUpdateRegistration(
   }
   if (!data) return jsonResponse({ error: 'Registration not found' }, 404);
 
-  if (transitioningToCancelled && prior.user_id && refundAmount > 0) {
-    await recordCreditEvent(supabase, {
-      user_id: prior.user_id,
-      amount: refundAmount,
-      reason: 'cancellation',
-      registration_id: id,
-    }, { ignoreDuplicate: true });
-  }
   if (transitioningToConfirmed && prior.user_id && refundAmount > 0) {
     await recordCreditEvent(supabase, {
       user_id: prior.user_id,
@@ -172,10 +238,6 @@ export async function handleUpdateRegistration(
     }, { ignoreDuplicate: true });
   }
 
-  // Promo: restore on cancel, re-consume on un-cancel (best-effort, mirrors credits).
-  if (transitioningToCancelled && prior.promo_id && prior.promo_uses_consumed > 0) {
-    await restorePromoUses(supabase, prior.promo_id, prior.promo_uses_consumed);
-  }
   if (transitioningToConfirmed && prior.promo_id && prior.promo_uses_consumed > 0) {
     const { data: promoRow } = await supabase
       .from('user_promos')

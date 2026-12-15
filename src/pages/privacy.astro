@@ -1,6 +1,6 @@
 ---
 import Layout from '../layouts/Layout.astro';
-const lastUpdated = '15 May 2026';
+const lastUpdated = '15 December 2026';
 ---
 
 <Layout title="Privacy Policy" description="How Board Game Company collects, uses, and protects your data.">
@@ -17,16 +17,16 @@ const lastUpdated = '15 May 2026';
   <section class="py-12">
     <div class="max-w-[760px] mx-auto px-6 prose-bgc">
       <p>
-        Board Game Company ("BGC", "we", "us") runs a tabletop gaming community in Bangalore. This page explains what
-        information we collect when you interact with us — through our website, our Instagram and WhatsApp accounts,
-        or in person at events — and what we do with it.
+        Board Game Company ("BGC", "we", "us"), operated by <strong>BGC Tabletop Experiences LLP</strong>, runs a
+        tabletop gaming community in Bengaluru. This page explains what information we collect when you interact with
+        us — through our website, our Instagram and WhatsApp accounts, or in person at events — and what we do with it.
       </p>
 
       <h2>What we collect</h2>
       <ul>
         <li><strong>Registration info:</strong> name, phone number, email when you register for an event or buy a Guild Path membership.</li>
         <li><strong>Event participation:</strong> which events you attend, payment status, any custom answers you provide during registration.</li>
-        <li><strong>Payment references:</strong> UPI transaction references shared during checkout (we do not store your card or bank details).</li>
+        <li><strong>Payment references:</strong> payment order IDs, Razorpay payment/refund IDs, payment method (e.g., UPI, card, netbanking), and bank reference numbers (RRN) needed to verify bookings, process refunds, and keep accounting records. We never see or store your card numbers, CVV, UPI PIN, or bank passwords — all sensitive payment details are handled directly by Razorpay under PCI-DSS standards.</li>
         <li><strong>Instagram DMs:</strong> the content of messages you send to <a href="https://instagram.com/boardgamecompany">@boardgamecompany</a>, your Instagram-scoped user ID, and the timestamps of those messages. We use an automated assistant powered by Anthropic's Claude API to draft helpful replies; the message text is sent to Anthropic for that purpose and is not used by us or by Anthropic to train models.</li>
         <li><strong>Website analytics:</strong> basic page-view information (referrer, UTM source) used to understand which channels drive sign-ups. We do not use third-party advertising trackers.</li>
       </ul>
@@ -42,11 +42,12 @@ const lastUpdated = '15 May 2026';
       <h2>Who we share it with</h2>
       <p>We do not sell your data. We share it only with services that help us run BGC:</p>
       <ul>
+        <li><strong>Razorpay</strong> — online payment processing (UPI, cards, netbanking, wallets) and refund settlement, per Razorpay's privacy policy.</li>
         <li><strong>Supabase</strong> — database hosting for registrations, memberships, and event data.</li>
         <li><strong>Cloudflare</strong> — website and API hosting.</li>
+        <li><strong>Resend &amp; Google</strong> — transactional email delivery (booking confirmations, receipts, and updates).</li>
         <li><strong>Meta (Instagram)</strong> — for DM delivery, per their platform terms.</li>
         <li><strong>Anthropic</strong> — for generating Instagram DM replies (no training, no retention beyond the request).</li>
-        <li><strong>Google</strong> — for transactional email delivery (event confirmations).</li>
       </ul>
 
       <h2>How long we keep it</h2>
@@ -71,8 +72,9 @@ const lastUpdated = '15 May 2026';
 
       <h2>Contact</h2>
       <p>
-        Board Game Company<br />
-        Bangalore, Karnataka, India<br />
+        <strong>BGC Tabletop Experiences LLP</strong> (Board Game Company)<br />
+        No. 42T/7, Balaji Arcade, AVS Compound, Koramangala,<br />
+        Bengaluru, Karnataka 560095, India<br />
         Email: <a href="mailto:hello@boardgamecompany.in">hello@boardgamecompany.in</a><br />
         Phone / WhatsApp: <a href="tel:+919606598024">+91 96065 98024</a>
       </p>

@@ -9,6 +9,12 @@ const quickLinks = [
   { label: 'Corporate', href: '/corporate' },
   { label: 'Register', href: '/register' },
 ];
+const legalLinks = [
+  { label: 'Contact Us', href: '/contact' },
+  { label: 'Privacy Policy', href: '/privacy' },
+  { label: 'Terms & Conditions', href: '/terms' },
+  { label: 'Cancellation & Refund Policy', href: '/refund-policy' },
+];
 ---
 
 <footer class="bg-black-ui text-white" style="border-top: 4px solid #1A1A1A;">
@@ -22,7 +28,7 @@ const quickLinks = [
         <p class="text-white/70 text-sm leading-relaxed">
           Bringing people together over board games.
         </p>
-        <p class="text-white/50 text-xs mt-2">Bangalore, India</p>
+        <p class="text-white/50 text-xs mt-2">BGC Tabletop Experiences LLP · Bengaluru, India</p>
       </div>
 
       <div>
@@ -56,11 +62,16 @@ const quickLinks = [
               hello@boardgamecompany.in
             </a>
           </li>
+          <li>
+            <a href="/contact" class="text-white/70 hover:text-[#F47B20] text-sm no-underline transition-colors">
+              Contact &amp; Address
+            </a>
+          </li>
         </ul>
       </div>
 
       <div>
-        <h4 class="font-heading font-bold text-[#F47B20] text-sm uppercase tracking-wider mb-4">Partners</h4>
+        <h4 class="font-heading font-bold text-[#F47B20] text-sm uppercase tracking-wider mb-4">Partners &amp; Policies</h4>
         <ul class="flex flex-col gap-2 list-none m-0 p-0">
           <li>
             <a href="https://replaycon.in" target="_blank" rel="noopener noreferrer" class="text-white/70 hover:text-[#F47B20] text-sm no-underline transition-colors">
@@ -72,12 +83,19 @@ const quickLinks = [
               TTRPGcon
             </a>
           </li>
+          {legalLinks.map(link => (
+            <li>
+              <a href={link.href} class="text-white/70 hover:text-[#F47B20] text-sm no-underline transition-colors">
+                {link.label}
+              </a>
+            </li>
+          ))}
         </ul>
       </div>
     </div>
 
     <div class="text-center text-xs text-white/40 pt-6 mt-10" style="border-top: 1px solid rgba(255,255,255,0.1);">
-      &copy; 2023 Board Game Company. All rights reserved.
+      &copy; 2026 BGC Tabletop Experiences LLP (Board Game Company). All rights reserved.
     </div>
   </div>
 </footer>

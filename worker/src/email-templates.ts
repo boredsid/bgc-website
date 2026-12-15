@@ -7,6 +7,18 @@
 //
 // Everything here is pure — no I/O — so it can be tested directly.
 
+export interface PaymentReceiptInfo {
+  payment_id: string;
+  method_label: string;
+  amount_paid_paise: number;
+  convenience_fee_paise?: number;
+}
+
+export interface PaymentLinkEmailInfo {
+  url: string;
+  expires_at?: string | null;
+}
+
 export interface EventEmailPayload {
   to: string;
   name: string;
@@ -30,12 +42,14 @@ export interface EventEmailPayload {
     payee_name: string;
   };
   payment_url: string;
+  payment_receipt?: PaymentReceiptInfo | null;
+  payment_link?: PaymentLinkEmailInfo | null;
 }
 
 export interface GuildPurchaseEmailPayload {
   to: string;
   name: string;
-  tier_key: 'initiate' | 'adventurer' | 'guildmaster';
+  tier_key: 'initiate' | 'adventurer' | 'pathfinder' | 'guildmaster';
   tier_name: string;
   period_months: number;
   starts_at: string;
@@ -46,6 +60,25 @@ export interface GuildPurchaseEmailPayload {
     payee_name: string;
   };
   payment_url: string;
+  payment_receipt?: PaymentReceiptInfo | null;
+  payment_link?: PaymentLinkEmailInfo | null;
+}
+
+export interface RefundEmailPayload {
+  to: string;
+  name: string;
+  item_name: string;
+  refund_amount_paise: number;
+  refund_id: string;
+  speed: 'normal' | 'optimum' | string;
+  reason?: string | null;
+}
+
+export interface AdminPaymentAlertPayload {
+  to: string[];
+  subject: string;
+  summary: string;
+  details: Record<string, string | number | boolean | null | undefined>;
 }
 
 export interface WaitlistEmailPayload {
@@ -213,7 +246,66 @@ function formatLongIstDate(isoDate: string): string {
 
 // --- Shared blocks ---------------------------------------------------------
 
-function paymentBlockHtml(totalAmount: number, upi: { id: string }, paymentUrl: string): string {
+function formatPaiseInr(paise: number): string {
+  const rupees = paise / 100;
+  const hasFraction = Math.abs(paise % 100) !== 0;
+  return '₹' + rupees.toLocaleString('en-IN', {
+    minimumFractionDigits: hasFraction ? 2 : 0,
+    maximumFractionDigits: 2,
+  });
+}
+
+function formatIstDateTime(iso: string): string {
+  try {
+    const p = istParts(new Date(iso));
+    return WEEKDAYS_SHORT[p.weekday] + ', ' + p.day + ' ' + MONTHS_SHORT[p.month] + ' ' + p.year + ' at ' + istTime(p) + ' IST';
+  } catch {
+    return iso;
+  }
+}
+
+function paymentReceiptBlockHtml(receipt: PaymentReceiptInfo): string {
+  const paidStr = formatPaiseInr(receipt.amount_paid_paise);
+  const feeNote = receipt.convenience_fee_paise && receipt.convenience_fee_paise > 0
+    ? '<div style="color:#166534;font-size:13px;margin-top:4px;">Includes ' + formatPaiseInr(receipt.convenience_fee_paise) + ' payment gateway fee</div>'
+    : '';
+  return (
+    '<table style="width:100%;border-collapse:collapse;margin:20px 0;background:#ECFDF5;border:2px solid #166534;border-radius:8px;">' +
+      '<tr><td style="padding:16px 20px;">' +
+        '<div style="font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#166534;font-weight:bold;margin-bottom:6px;">Payment confirmed</div>' +
+        '<div style="font-size:15px;color:#1A1A1A;font-weight:bold;">' + paidStr + ' paid via ' + escapeHtml(receipt.method_label) + '</div>' +
+        feeNote +
+        '<div style="font-family:monospace;font-size:13px;color:#4B5563;margin-top:6px;">Ref: ' + escapeHtml(receipt.payment_id) + '</div>' +
+      '</td></tr>' +
+    '</table>'
+  );
+}
+
+function razorpayLinkBlockHtml(totalAmount: number, link: PaymentLinkEmailInfo): string {
+  const expiryLine = link.expires_at
+    ? '<div style="color:#666;font-size:13px;margin-top:12px;">Link valid until ' + escapeHtml(formatIstDateTime(link.expires_at)) + '. Your spot confirms automatically the moment payment completes.</div>'
+    : '<div style="color:#666;font-size:13px;margin-top:12px;">Your spot confirms automatically the moment payment completes.</div>';
+  return (
+    '<table style="width:100%;border-collapse:collapse;margin:24px 0;background:#FFF8F0;border:2px solid #1A1A1A;border-radius:8px;">' +
+      '<tr><td style="padding:20px;">' +
+        '<div style="font-size:13px;text-transform:uppercase;letter-spacing:1px;color:#999;margin-bottom:8px;">Complete your payment</div>' +
+        '<div style="font-size:15px;color:#1A1A1A;margin-bottom:16px;">Amount due: <strong>₹' + totalAmount + '</strong> (UPI, Cards, Netbanking)</div>' +
+        '<a href="' + link.url + '" style="display:inline-block;background:#F47B20;color:#fff;text-decoration:none;padding:12px 24px;border-radius:6px;font-weight:bold;font-size:15px;">Pay ₹' + totalAmount + ' now</a>' +
+        expiryLine +
+      '</td></tr>' +
+    '</table>'
+  );
+}
+
+function paymentBlockHtml(
+  totalAmount: number,
+  upi: { id: string },
+  paymentUrl: string,
+  receipt?: PaymentReceiptInfo | null,
+  paymentLink?: PaymentLinkEmailInfo | null,
+): string {
+  if (receipt) return paymentReceiptBlockHtml(receipt);
+  if (paymentLink && totalAmount > 0) return razorpayLinkBlockHtml(totalAmount, paymentLink);
   // upi is only read when something is owed, as in the script.
   if (!(totalAmount > 0)) return '';
   // payment_url goes in unescaped, as the script did: the worker builds it
@@ -280,7 +372,13 @@ export function buildEventEmailHtml(payload: EventEmailPayload): string {
         rows +
       '</table>';
   }
-  const paymentBlock = paymentBlockHtml(totalAmount, upi, payload.payment_url);
+  const paymentBlock = paymentBlockHtml(
+    totalAmount,
+    upi,
+    payload.payment_url,
+    payload.payment_receipt,
+    payload.payment_link,
+  );
   return '<!DOCTYPE html>' +
     '<html><head><meta charset="utf-8"><title>You are registered</title></head>' +
     '<body style="margin:0;padding:0;background:#f5f5f5;font-family:Verdana,Geneva,sans-serif;color:#1A1A1A;">' +
@@ -337,7 +435,13 @@ export function buildGuildEmailHtml(payload: GuildPurchaseEmailPayload): string 
   const expiresStr = formatLongIstDate(payload.expires_at);
   const periodLabel = periodMonths + ' month' + (periodMonths === 1 ? '' : 's') + ' · valid until ' + expiresStr;
   const totalLine = '₹' + totalAmount;
-  const paymentBlock = paymentBlockHtml(totalAmount, upi, payload.payment_url);
+  const paymentBlock = paymentBlockHtml(
+    totalAmount,
+    upi,
+    payload.payment_url,
+    payload.payment_receipt,
+    payload.payment_link,
+  );
   return '<!DOCTYPE html>' +
     '<html><head><meta charset="utf-8"><title>Welcome to the Guild</title></head>' +
     '<body style="margin:0;padding:0;background:#f5f5f5;font-family:Verdana,Geneva,sans-serif;color:#1A1A1A;">' +
@@ -456,5 +560,65 @@ export function renderDdSubmissionEmail(data: DdSubmissionEmailPayload): Rendere
     subject: "Demon's Draft submission — " + data.name,
     text,
     attachments: [{ filename: 'script-' + data.submission_id + '.json', content: base64Utf8(json) }],
+  };
+}
+
+// --- Razorpay refund confirmation -----------------------------------------
+
+export function renderRefundEmail(payload: RefundEmailPayload): RenderedEmail {
+  const amountStr = formatPaiseInr(payload.refund_amount_paise);
+  const timeline = payload.speed === 'optimum' || payload.speed === 'instant'
+    ? 'Instant refunds typically credit within minutes (or 5–7 business days if your bank falls back to standard settlement).'
+    : 'Refunds typically reflect in your original payment account within 5–7 business days.';
+  const reasonLine = payload.reason
+    ? '<div style="color:#666;font-size:14px;margin-top:8px;">Reason: ' + escapeHtml(payload.reason) + '</div>'
+    : '';
+  const html = '<!DOCTYPE html>' +
+    '<html><head><meta charset="utf-8"><title>Refund initiated</title></head>' +
+    '<body style="margin:0;padding:0;background:#f5f5f5;font-family:Verdana,Geneva,sans-serif;color:#1A1A1A;">' +
+      '<table style="width:100%;border-collapse:collapse;background:#f5f5f5;padding:24px 0;">' +
+        '<tr><td align="center">' +
+          '<table style="width:100%;max-width:600px;border-collapse:collapse;background:#fff;border-radius:8px;overflow:hidden;">' +
+            '<tr><td style="background:#F47B20;padding:20px 24px;">' +
+              '<div style="color:#fff;font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:20px;letter-spacing:1px;">Board Game Company</div>' +
+            '</td></tr>' +
+            '<tr><td style="padding:32px 24px;">' +
+              '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:26px;line-height:1.2;color:#1A1A1A;margin-bottom:20px;">Refund initiated, ' + escapeHtml(payload.name) + '</div>' +
+              '<table style="width:100%;border-collapse:collapse;background:#FFF8F0;border:2px solid #1A1A1A;border-radius:8px;">' +
+                '<tr><td style="padding:20px;">' +
+                  '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:20px;color:#1A1A1A;margin-bottom:8px;">' + escapeHtml(payload.item_name) + '</div>' +
+                  '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:22px;color:#F47B20;margin-bottom:8px;">' + amountStr + '</div>' +
+                  '<div style="font-family:monospace;font-size:13px;color:#4B5563;">Refund ID: ' + escapeHtml(payload.refund_id) + '</div>' +
+                  reasonLine +
+                '</td></tr>' +
+              '</table>' +
+              '<div style="color:#1A1A1A;font-size:14px;line-height:1.6;margin-top:20px;">' + timeline + '</div>' +
+              '<div style="color:#666;font-size:14px;margin-top:28px;border-top:1px solid #eee;padding-top:16px;">' +
+                whatsappLine() +
+              '</div>' +
+              '<div style="color:#999;font-size:13px;margin-top:8px;">— BGC Tabletop Experiences LLP · Bangalore</div>' +
+            '</td></tr>' +
+          '</table>' +
+        '</td></tr>' +
+      '</table>' +
+    '</body></html>';
+  return {
+    to: [payload.to],
+    subject: '[BGC] Refund of ' + amountStr + ' initiated — ' + payload.item_name,
+    html,
+  };
+}
+
+// --- Internal admin alert (disputes, late-auth sold out, mismatches) -------
+
+export function renderAdminPaymentAlertEmail(payload: AdminPaymentAlertPayload): RenderedEmail {
+  const lines = Object.entries(payload.details)
+    .filter(([, v]) => v !== undefined && v !== null && v !== '')
+    .map(([k, v]) => `${k}: ${String(v)}`)
+    .join('\n');
+  return {
+    to: payload.to,
+    subject: `[BGC Payments Alert] ${payload.subject}`,
+    text: `${payload.summary}\n\n${lines}\n\nReview in Admin: https://admin.boardgamecompany.in/finance`,
   };
 }

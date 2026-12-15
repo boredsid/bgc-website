@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { prepareSheetImport } from '@/lib/financeImport';
 import { fetchAdmin, showApiError } from '@/lib/api';
+import { formatInr } from '@/lib/currency';
 import { toast } from 'sonner';
 import type { FinanceCategory } from '@/lib/types';
 
@@ -66,7 +67,7 @@ export function FinanceImportDialog({ open, categories, onClose, onImported }: P
           rows: prepared.rows,
         }),
       });
-      toast.success(`Imported ${result.imported} rows · ₹${result.control_total.toLocaleString('en-IN')}`);
+      toast.success(`Imported ${result.imported} rows · ${formatInr(result.control_total)}`);
       setFile(null);
       setPreview(null);
       onImported();
@@ -125,7 +126,7 @@ export function FinanceImportDialog({ open, categories, onClose, onImported }: P
         </div>
         {preview && (
           <div className={`rounded-md border p-3 text-sm ${preview.errors.length ? 'border-destructive/50 bg-destructive/5' : 'bg-muted/30'}`}>
-            <div>{preview.rows} ready · ₹{preview.total.toLocaleString('en-IN')}</div>
+            <div>{preview.rows} ready · {formatInr(preview.total)}</div>
             {preview.errors.length > 0 && (
               <div className="mt-2 space-y-1 text-destructive max-h-32 overflow-y-auto">
                 {preview.errors.slice(0, 20).map((error) => <div key={error}>{error}</div>)}

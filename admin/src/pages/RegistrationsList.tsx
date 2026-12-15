@@ -20,6 +20,7 @@ import { ActionSheet, type ActionItem } from '@/components/ActionSheet';
 import { BulkActionBar, type BulkAction } from '@/components/BulkActionBar';
 import { BulkConfirmDialog } from '@/components/BulkConfirmDialog';
 import { PaymentDetailsDialog } from '@/components/PaymentDetailsDialog';
+import { CancelBookingDialog } from '@/components/CancelBookingDialog';
 import type { PaymentDetailsValue } from '@/components/PaymentDetailsFields';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { useRevalidate } from '@/lib/revalidate';
@@ -42,6 +43,7 @@ export default function RegistrationsList() {
   const [shareSheetOpen, setShareSheetOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState<Registration | null>(null);
   const [paymentTargets, setPaymentTargets] = useState<Registration[]>([]);
   const [viewsVersion, setViewsVersion] = useState(0);
   const navigate = useNavigate();
@@ -176,6 +178,14 @@ export default function RegistrationsList() {
   }
 
   async function changeStatus(reg: Registration, status: Registration['payment_status']) {
+    if (status === 'cancelled' && reg.payment_status !== 'cancelled') {
+      setCancelTarget(reg);
+      return;
+    }
+    if (status === 'pending' && reg.payment_provider === 'razorpay' && reg.payment_status === 'confirmed' && reg.razorpay_payment_id) {
+      toast.error('Verified Razorpay payments cannot be moved back to pending — cancel to credit or refund instead.');
+      return;
+    }
     if (!isGuest && status === 'confirmed' && reg.payment_status !== 'confirmed' && reg.total_amount > 0) {
       setPaymentTargets([reg]);
       return;
@@ -259,6 +269,7 @@ export default function RegistrationsList() {
 
   // ---- Inline status edit (desktop) ----
   function inlineStatus(r: Registration) {
+    const isVerifiedRazorpay = r.payment_provider === 'razorpay' && r.payment_status === 'confirmed' && !!r.razorpay_payment_id;
     return (
       <div onClick={(e) => e.stopPropagation()}>
         <Select
@@ -267,6 +278,10 @@ export default function RegistrationsList() {
             const prev = r.payment_status;
             const next = v as Registration['payment_status'];
             if (next === prev) return;
+            if (next === 'cancelled' && prev !== 'cancelled') {
+              setCancelTarget(r);
+              return;
+            }
             if (!isGuest && next === 'confirmed' && prev !== 'confirmed' && r.total_amount > 0) {
               setPaymentTargets([r]);
               return;
@@ -285,7 +300,7 @@ export default function RegistrationsList() {
         >
           <SelectTrigger className="h-7 w-32 text-xs"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="pending">Pending</SelectItem>
+            {!isVerifiedRazorpay && <SelectItem value="pending">Pending</SelectItem>}
             <SelectItem value="confirmed">Confirmed</SelectItem>
             <SelectItem value="cancelled">Cancelled</SelectItem>
           </SelectContent>
@@ -319,7 +334,22 @@ export default function RegistrationsList() {
       sortable: true, sortValue: (r) => r.seats,
     },
     {
-      key: 'total', header: 'Total', render: (r) => `₹${r.total_amount}`,
+      key: 'total', header: 'Total',
+      render: (r) => (
+        <span className="inline-flex items-center gap-1.5">
+          <span>₹{r.total_amount}</span>
+          {r.payment_provider === 'razorpay' && (
+            <span className="rounded-full bg-blue-100 text-blue-800 px-1.5 py-0.5 text-[10px] font-medium">
+              RZP
+            </span>
+          )}
+          {(r.refund_status === 'full' || r.refund_status === 'partial') && (
+            <span className="rounded-full bg-purple-100 text-purple-800 px-1.5 py-0.5 text-[10px] font-medium">
+              {r.refund_status === 'full' ? 'Refunded' : 'Part refund'}
+            </span>
+          )}
+        </span>
+      ),
       sortable: true, sortValue: (r) => r.total_amount,
     },
     {
@@ -401,9 +431,11 @@ export default function RegistrationsList() {
           >
             <MoreVertical className="h-5 w-5" />
           </Button>
-          <Button asChild variant="outline" className="hidden md:inline-flex">
-            <Link to="/registrations/host">Add community host</Link>
-          </Button>
+          {!isGuest && (
+            <Button asChild variant="outline" className="hidden md:inline-flex">
+              <Link to="/registrations/host">Add community host</Link>
+            </Button>
+          )}
           <Button asChild className="hidden md:inline-flex">
             <Link to="/registrations/new">New manual registration</Link>
           </Button>
@@ -581,6 +613,25 @@ export default function RegistrationsList() {
         }}
         onCancel={() => setPaymentTargets([])}
       />
+
+      {cancelTarget && (
+        <CancelBookingDialog
+          open
+          entityType="registration"
+          entityId={cancelTarget.id}
+          customerName={cancelTarget.name}
+          itemLabel={eventNameById[cancelTarget.event_id] || 'BGC Event'}
+          isPaid={cancelTarget.payment_status === 'confirmed'}
+          baseAmountInr={cancelTarget.total_amount}
+          creditsAppliedInr={cancelTarget.credits_applied || 0}
+          convenienceFeePaise={cancelTarget.convenience_fee_paise}
+          razorpayPaymentId={cancelTarget.razorpay_payment_id}
+          alreadyRefundedPaise={cancelTarget.refunded_amount_paise ?? 0}
+          allowRazorpayRefund={!isGuest}
+          onClose={() => setCancelTarget(null)}
+          onCancelled={refresh}
+        />
+      )}
     </div>
   );
 }

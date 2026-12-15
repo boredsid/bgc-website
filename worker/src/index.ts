@@ -18,6 +18,28 @@ import {
 } from './event-photos';
 import { handleGetLeaderboard, handleGetTournamentLeaderboard } from './leaderboard';
 import { handleCancelRegistration, handleCancelGuildMembership } from './cancel';
+import {
+  handleCancelPaymentHold,
+  handleGetPaymentConfig,
+  handleGetPaymentOrder,
+  handlePaymentCallback,
+  handleVerifyPayment,
+} from './payments';
+import { handleRazorpayWebhook } from './webhooks/razorpay';
+import {
+  handleAdminCreatePaymentLink,
+  handleAdminForceConfirmPayment,
+  handleAdminRazorpayOverview,
+  handleAdminReconcileOrder,
+  handleAdminRefundPayment,
+  handleAdminSyncSettlements,
+} from './admin/payments';
+import {
+  reconcileStaleOrders,
+  releaseExpiredPaymentHolds,
+  syncRecentSettlements,
+} from './payment-holds';
+import { getSupabase } from './supabase';
 import { verifyAccessJwt } from './access-auth';
 import { handleMcp } from './mcp/protocol';
 import { ALL_TOOLS } from './mcp/tools';
@@ -124,6 +146,11 @@ export interface Env {
   EVENT_PHOTOS_FOLDER_ID: string;
   DD_SUBMISSION_EMAILS?: string;
   DD_DEADLINE?: string;
+  // "razorpay" enables online Razorpay checkout/links; unset or "manual_upi" falls back to legacy UPI.
+  PAYMENT_MODE?: string;
+  RAZORPAY_KEY_ID?: string;
+  RAZORPAY_KEY_SECRET?: string;
+  RAZORPAY_WEBHOOK_SECRET?: string;
 }
 
 export type AdminContext =
@@ -236,6 +263,19 @@ export default {
           tournamentId = '';
         }
         response = await handleGetTournamentLeaderboard(tournamentId, env);
+      } else if (url.pathname === '/api/payments/config' && request.method === 'GET') {
+        response = handleGetPaymentConfig(env);
+      } else if (url.pathname === '/api/payments/verify' && request.method === 'POST') {
+        response = await handleVerifyPayment(request, env, ctx);
+      } else if (url.pathname === '/api/payments/callback' && (request.method === 'POST' || request.method === 'GET')) {
+        response = await handlePaymentCallback(request, env, ctx);
+      } else if (url.pathname === '/api/payments/cancel-hold' && request.method === 'POST') {
+        response = await handleCancelPaymentHold(request, env);
+      } else if (/^\/api\/payments\/order\/[^/]+$/.test(url.pathname) && request.method === 'GET') {
+        const orderId = decodeURIComponent(url.pathname.slice('/api/payments/order/'.length));
+        response = await handleGetPaymentOrder(orderId, url, env, ctx);
+      } else if (url.pathname === '/api/webhooks/razorpay' && request.method === 'POST') {
+        response = await handleRazorpayWebhook(request, env, ctx);
       } else if (url.pathname === '/mcp') {
         response = await handleMcp(request, env, ctx, ALL_TOOLS);
       } else if (url.pathname.startsWith('/api/admin/')) {
@@ -247,9 +287,9 @@ export default {
         } else {
           let adminResponse: Response | null = null;
           if (url.pathname === '/api/admin/cancel-registration' && request.method === 'POST') {
-            adminResponse = await handleCancelRegistration(request, env);
+            adminResponse = await handleCancelRegistration(request, env, ctx, gate.admin.email, true);
           } else if (url.pathname === '/api/admin/cancel-guild-membership' && request.method === 'POST') {
-            adminResponse = await handleCancelGuildMembership(request, env);
+            adminResponse = await handleCancelGuildMembership(request, env, ctx, gate.admin.email, true);
           }
 
           if (!adminResponse) {
@@ -367,6 +407,49 @@ export default {
             }
           }
 
+          if (!adminResponse && url.pathname === '/api/admin/finance/razorpay/overview' && request.method === 'GET') {
+            adminResponse = await handleAdminRazorpayOverview(env);
+          }
+
+          if (!adminResponse && url.pathname === '/api/admin/finance/razorpay/sync-settlements' && request.method === 'POST') {
+            adminResponse = await handleAdminSyncSettlements(env);
+          }
+
+          if (!adminResponse) {
+            const refundMatch = url.pathname.match(/^\/api\/admin\/payments\/([^/]+)\/refund$/);
+            if (refundMatch && request.method === 'POST') {
+              adminResponse = await handleAdminRefundPayment(decodeURIComponent(refundMatch[1]), request, env, ctx, gate.admin.email);
+            }
+          }
+
+          if (!adminResponse) {
+            const forceConfirmMatch = url.pathname.match(/^\/api\/admin\/payments\/([^/]+)\/force-confirm$/);
+            if (forceConfirmMatch && request.method === 'POST') {
+              adminResponse = await handleAdminForceConfirmPayment(decodeURIComponent(forceConfirmMatch[1]), env, ctx, gate.admin.email);
+            }
+          }
+
+          if (!adminResponse) {
+            const reconcileOrderMatch = url.pathname.match(/^\/api\/admin\/payments\/orders\/([^/]+)\/reconcile$/);
+            if (reconcileOrderMatch && request.method === 'POST') {
+              adminResponse = await handleAdminReconcileOrder(decodeURIComponent(reconcileOrderMatch[1]), env, ctx);
+            }
+          }
+
+          if (!adminResponse) {
+            const regLinkMatch = url.pathname.match(/^\/api\/admin\/registrations\/([^/]+)\/payment-link$/);
+            if (regLinkMatch && request.method === 'POST') {
+              adminResponse = await handleAdminCreatePaymentLink('registration', regLinkMatch[1], request, env, ctx, gate.admin.email);
+            }
+          }
+
+          if (!adminResponse) {
+            const gmLinkMatch = url.pathname.match(/^\/api\/admin\/guild-members\/([^/]+)\/payment-link$/);
+            if (gmLinkMatch && request.method === 'POST') {
+              adminResponse = await handleAdminCreatePaymentLink('guild', gmLinkMatch[1], request, env, ctx, gate.admin.email);
+            }
+          }
+
           if (!adminResponse && url.pathname === '/api/admin/registrations/manual' && request.method === 'POST') {
             adminResponse = await handleManualRegister(request, env, ctx, gate.admin.email);
           }
@@ -381,7 +464,7 @@ export default {
               const regId = regsMatch[1];
               if (!regId && request.method === 'GET') adminResponse = await handleListRegistrations(url, env);
               else if (regId && regId !== 'manual' && request.method === 'GET') adminResponse = await handleGetRegistration(regId, env);
-              else if (regId && regId !== 'manual' && request.method === 'PATCH') adminResponse = await handleUpdateRegistration(regId, request, env, gate.admin.email);
+              else if (regId && regId !== 'manual' && request.method === 'PATCH') adminResponse = await handleUpdateRegistration(regId, request, env, gate.admin.email, false, ctx);
               else if (regId !== 'manual') adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
             }
           }
@@ -396,7 +479,7 @@ export default {
               const gmId = gmMatch[1];
               if (!gmId && request.method === 'GET') adminResponse = await handleListGuildMembers(url, env);
               else if (gmId && request.method === 'GET') adminResponse = await handleGetGuildMember(gmId, env);
-              else if (gmId && request.method === 'PATCH') adminResponse = await handleUpdateGuildMember(gmId, request, env, gate.admin.email);
+              else if (gmId && request.method === 'PATCH') adminResponse = await handleUpdateGuildMember(gmId, request, env, gate.admin.email, ctx);
               else adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
             }
           }
@@ -736,8 +819,29 @@ export default {
     }
   },
 
-  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (event.cron === '*/10 * * * *') {
+      ctx.waitUntil(
+        (async () => {
+          const supabase = getSupabase(env);
+          const released = await releaseExpiredPaymentHolds(supabase);
+          const reconciled = await reconcileStaleOrders(env, ctx);
+          if (released > 0 || reconciled > 0) {
+            console.log(`[worker] cron hold sweep: released=${released}, reconciled=${reconciled}`);
+          }
+        })().catch((err) => console.error('[worker] payment hold sweep failed:', err)),
+      );
+      return;
+    }
+
     ctx.waitUntil(syncCfAccessGroup(env));
+    ctx.waitUntil(
+      syncRecentSettlements(env, 15)
+        .then((res) => {
+          if (res.synced > 0) console.log(`[worker] daily settlement sync: synced=${res.synced}, reconciled=${res.reconciled}`);
+        })
+        .catch((err) => console.error('[worker] daily settlement sync failed:', err)),
+    );
     if (!env.PAGES_DEPLOY_HOOK) {
       console.warn('[worker] scheduled rebuild skipped: PAGES_DEPLOY_HOOK not set');
       return;

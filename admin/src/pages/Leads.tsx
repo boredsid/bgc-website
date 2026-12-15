@@ -5,10 +5,13 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import { PaymentDetailsFields, type PaymentDetailsValue } from '@/components/PaymentDetailsFields';
 import { toast } from 'sonner';
 import { useWhoAmI } from '@/lib/whoami';
+import type { FinanceAccount, FinanceCategory } from '@/lib/types';
 import {
   Dialog,
   DialogContent,
@@ -74,9 +77,32 @@ export default function Leads() {
   const [convEmail, setConvEmail] = useState('');
   const [convSeats, setConvSeats] = useState('1');
   const [convPayment, setConvPayment] = useState<'pending' | 'confirmed'>('pending');
+  const [convCreateLink, setConvCreateLink] = useState(false);
+  const [convCreatedLink, setConvCreatedLink] = useState<{ url: string; name: string; eventName: string; amount: number } | null>(null);
+  const [financeAccounts, setFinanceAccounts] = useState<FinanceAccount[]>([]);
+  const [convPaymentDetails, setConvPaymentDetails] = useState<PaymentDetailsValue>({
+    payment_account_id: '',
+    paid_at: new Date().toISOString().slice(0, 10),
+    payment_method: 'upi',
+  });
   const [convSubmitting, setConvSubmitting] = useState(false);
   const [convError, setConvError] = useState<string | null>(null);
   const [convCapacityWarning, setConvCapacityWarning] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isGuest) return;
+    fetchAdmin<{ accounts: FinanceAccount[]; categories: FinanceCategory[] }>('/api/admin/finance/bootstrap')
+      .then((data) => {
+        setFinanceAccounts(data.accounts);
+        const remembered = localStorage.getItem('admin.finance.lastAccountId');
+        const account = data.accounts.find((item) => item.is_active && item.id === remembered)
+          || data.accounts.find((item) => item.is_active && item.is_default);
+        if (account) {
+          setConvPaymentDetails((curr) => ({ ...curr, payment_account_id: account.id }));
+        }
+      })
+      .catch(() => {});
+  }, [isGuest]);
 
   function openConvert(lead: Lead) {
     setConvertLead(lead);
@@ -84,6 +110,7 @@ export default function Leads() {
     setConvEmail(lead.email ?? '');
     setConvSeats(String(lead.seats ?? 1));
     setConvPayment('pending');
+    setConvCreateLink(false);
     setConvSubmitting(false);
     setConvError(null);
     setConvCapacityWarning(null);
@@ -98,7 +125,7 @@ export default function Leads() {
     setConvSubmitting(true);
     setConvError(null);
     try {
-      await fetchAdmin('/api/admin/registrations/manual', {
+      const res = await fetchAdmin<{ total_amount?: number; payment_link_url?: string | null }>('/api/admin/registrations/manual', {
         method: 'POST',
         body: JSON.stringify({
           event_id: convertLead.event_id,
@@ -109,13 +136,26 @@ export default function Leads() {
           payment_status: convPayment,
           custom_answers: {},
           allow_overbook: allowOverbook,
+          ...(!isGuest && convPayment === 'confirmed' ? convPaymentDetails : {}),
+          ...(!isGuest && convPayment === 'pending' && convCreateLink ? { create_payment_link: true } : {}),
         }),
       });
       const convertedId = convertLead.id;
+      const eventName = convertLead.events?.name ?? 'the event';
       setLeads((cur) => cur.filter((l) => l.id !== convertedId));
       setConvertLead(null);
       setConvCapacityWarning(null);
-      toast.success('Registered');
+      if (res.payment_link_url) {
+        toast.success('Registered with payment link');
+        setConvCreatedLink({
+          url: res.payment_link_url,
+          name,
+          eventName,
+          amount: res.total_amount ?? 0,
+        });
+      } else {
+        toast.success('Registered');
+      }
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && (e.data as { capacity_exceeded?: boolean } | null)?.capacity_exceeded) {
         setConvCapacityWarning(e.message);
@@ -337,6 +377,34 @@ export default function Leads() {
                 </SelectContent>
               </Select>
             </div>
+            {!isGuest && convPayment === 'pending' && (
+              <label className="flex items-start gap-2 rounded-md border bg-muted/30 p-2.5 text-sm cursor-pointer">
+                <Checkbox
+                  checked={convCreateLink}
+                  onCheckedChange={(c) => setConvCreateLink(!!c)}
+                  className="mt-0.5"
+                />
+                <div>
+                  <div className="font-medium">Generate Razorpay Payment Link (24h)</div>
+                  <div className="text-xs text-muted-foreground">Share the link right away so they can pay online.</div>
+                </div>
+              </label>
+            )}
+            {!isGuest && convPayment === 'confirmed' && (
+              <div className="rounded-md border bg-muted/30 p-3">
+                <div className="text-sm font-medium mb-2">Payment details</div>
+                <PaymentDetailsFields
+                  accounts={financeAccounts}
+                  value={convPaymentDetails}
+                  onChange={(next) => {
+                    setConvPaymentDetails(next);
+                    if (next.payment_account_id) {
+                      localStorage.setItem('admin.finance.lastAccountId', next.payment_account_id);
+                    }
+                  }}
+                />
+              </div>
+            )}
             {convError && <div className="text-sm text-destructive">{convError}</div>}
             {convCapacityWarning && (
               <div className="text-sm rounded-md bg-yellow-50 text-yellow-900 border border-yellow-200 p-2">
@@ -355,6 +423,51 @@ export default function Leads() {
                 {convSubmitting ? 'Registering…' : 'Register'}
               </Button>
             )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!convCreatedLink} onOpenChange={(o) => { if (!o) setConvCreatedLink(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Payment link ready</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <p className="text-muted-foreground">
+              Share this 24-hour Razorpay link with <strong>{convCreatedLink?.name}</strong>
+              {convCreatedLink && convCreatedLink.amount > 0 ? ` (₹${convCreatedLink.amount})` : ''}:
+            </p>
+            <div className="rounded border bg-muted/40 p-2.5 font-mono text-xs break-all">
+              {convCreatedLink?.url}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (!convCreatedLink?.url) return;
+                  navigator.clipboard?.writeText(convCreatedLink.url).then(() => toast.success('Link copied'));
+                }}
+              >
+                Copy link
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (!convCreatedLink?.url) return;
+                  const msg = `Hi ${convCreatedLink.name}! A spot opened up for ${convCreatedLink.eventName} — pay here to lock it in${convCreatedLink.amount > 0 ? ` (₹${convCreatedLink.amount})` : ''}: ${convCreatedLink.url}`;
+                  navigator.clipboard?.writeText(msg).then(() => toast.success('WhatsApp message copied'));
+                }}
+              >
+                Copy WhatsApp message
+              </Button>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button onClick={() => setConvCreatedLink(null)}>Done</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

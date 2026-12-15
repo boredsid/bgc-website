@@ -1,13 +1,17 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Env } from './index';
 import {
+  renderAdminPaymentAlertEmail,
   renderDdSubmissionEmail,
   renderEventRegistrationEmail,
   renderGuildPurchaseEmail,
+  renderRefundEmail,
   renderWaitlistEmail,
+  type AdminPaymentAlertPayload,
   type DdSubmissionEmailPayload,
   type EventEmailPayload,
   type GuildPurchaseEmailPayload,
+  type RefundEmailPayload,
   type RenderedEmail,
   type WaitlistEmailPayload,
 } from './email-templates';
@@ -20,9 +24,11 @@ export interface EmailDeliveryResult {
 }
 
 export type {
+  AdminPaymentAlertPayload,
   DdSubmissionEmailPayload,
   EventEmailPayload,
   GuildPurchaseEmailPayload,
+  RefundEmailPayload,
   WaitlistEmailPayload,
 } from './email-templates';
 
@@ -34,7 +40,13 @@ export type {
 //   - anything else, or unset: the Google Apps Script webhook renders and
 //     sends it, exactly as before Resend existed.
 
-type EmailType = 'event_registration' | 'guild_purchase' | 'event_waitlist' | 'dd_submission';
+type EmailType =
+  | 'event_registration'
+  | 'guild_purchase'
+  | 'event_waitlist'
+  | 'dd_submission'
+  | 'payment_refund'
+  | 'admin_payment_alert';
 
 // When the Apps Script is the fallback it runs after up to 15.5s of Resend
 // attempts, inside a waitUntil that ends 30s after the response, so it gets a
@@ -222,6 +234,67 @@ export async function sendGuildPurchaseEmail(
   env: Env
 ): Promise<void> {
   await deliver('guild_purchase', payload, () => renderGuildPurchaseEmail(payload), env);
+}
+
+export async function sendGuildPurchaseEmailTracked(
+  supabase: SupabaseClient,
+  guildMemberId: string,
+  payload: GuildPurchaseEmailPayload,
+  env: Env,
+): Promise<EmailDeliveryResult> {
+  let result: EmailDeliveryResult;
+  try {
+    result = await deliver('guild_purchase', payload, () => renderGuildPurchaseEmail(payload), env);
+  } catch (err) {
+    console.error('[email] guild send error', err);
+    const reason = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    result = { ok: false, error: redactEmails(reason) };
+  }
+
+  const update = result.ok
+    ? { email_status: 'sent', email_sent_at: new Date().toISOString(), email_error: null }
+    : { email_status: 'failed', email_error: redactEmails(result.error || 'Email delivery failed') };
+
+  try {
+    const { error } = await supabase
+      .from('guild_path_members')
+      .update(update)
+      .eq('id', guildMemberId);
+    if (error) {
+      console.error('[email] failed to update guild email status', error);
+    }
+  } catch (err) {
+    console.error('[email] failed to update guild email status', err);
+  }
+
+  return result;
+}
+
+export async function sendRefundEmail(
+  payload: RefundEmailPayload,
+  env: Env,
+): Promise<void> {
+  await deliver('payment_refund', payload, () => renderRefundEmail(payload), env);
+}
+
+export async function sendAdminPaymentAlertEmail(
+  payload: Omit<AdminPaymentAlertPayload, 'to'>,
+  env: Env,
+): Promise<void> {
+  const recipients = (env.ADMIN_EMAILS ?? '')
+    .split(',')
+    .map((e) => e.trim())
+    .filter(Boolean);
+  if (recipients.length === 0) {
+    console.warn('[email] ADMIN_EMAILS empty; skipping admin payment alert:', payload.subject);
+    return;
+  }
+  await deliver(
+    'admin_payment_alert',
+    { ...payload, to: recipients },
+    () => renderAdminPaymentAlertEmail({ ...payload, to: recipients }),
+    env,
+  );
 }
 
 export async function sendWaitlistEmail(

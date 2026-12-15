@@ -108,7 +108,7 @@ export async function handleGuestRequest(
     if (!body?.registration_id) return jsonResponse({ error: 'registration_id required' }, 400);
     const evId = await registrationEventId(body.registration_id, env);
     if (!evId || !allowed.has(evId)) return jsonResponse({ error: 'Forbidden' }, 403);
-    return handleCancelRegistration(request, env);
+    return handleCancelRegistration(request, env, ctx, guest.email, false);
   }
 
   const regMatch = p.match(/^\/api\/admin\/registrations\/([^/]+)$/);
@@ -117,7 +117,7 @@ export async function handleGuestRequest(
     const evId = await registrationEventId(id, env);
     if (!evId || !allowed.has(evId)) return jsonResponse({ error: 'Forbidden' }, 403);
     if (request.method === 'GET') return handleGetRegistration(id, env);
-    if (request.method === 'PATCH') return handleUpdateRegistration(id, request, env, guest.email, true);
+    if (request.method === 'PATCH') return handleUpdateRegistration(id, request, env, guest.email, true, ctx);
     return jsonResponse({ error: 'Method not allowed' }, 405);
   }
 

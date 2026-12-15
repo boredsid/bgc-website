@@ -58,8 +58,11 @@ function normalizedHeader(value: string): string {
 
 function parseAmount(value: string): number | null {
   const cleaned = value.replace(/[₹,\s]/g, '').replace(/^\((.+)\)$/, '-$1');
+  if (!cleaned) return null;
   const amount = Number(cleaned);
-  return Number.isInteger(amount) && amount > 0 ? amount : null;
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  if (Math.abs(Math.round(amount * 100) - amount * 100) >= 1e-6) return null;
+  return Math.round(amount * 100) / 100;
 }
 
 function parseDisplayedDate(value: string): string | null {

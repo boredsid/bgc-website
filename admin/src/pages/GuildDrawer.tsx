@@ -1,32 +1,64 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { FormDrawer } from '@/components/FormDrawer';
 import { NumberInput } from '@/components/NumberInput';
 import { PaymentDetailsFields } from '@/components/PaymentDetailsFields';
+import { EmailStatusIcon, resolveEmailStatus } from '@/components/EmailStatusIcon';
+import { RazorpayDetailsCard } from '@/components/RazorpayDetailsCard';
+import { CancelBookingDialog } from '@/components/CancelBookingDialog';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { validateGuildMember, type ValidationErrors } from '@/lib/validation';
 import { toast } from 'sonner';
-import type { GuildMember, FinanceAccount, FinanceCategory } from '@/lib/types';
+import type {
+  GuildMember,
+  FinanceAccount,
+  FinanceCategory,
+  PaymentOrderSummary,
+  RazorpayPaymentSummary,
+  RazorpayRefundSummary,
+} from '@/lib/types';
+
+interface GuildDetailResponse {
+  member: GuildMember;
+  payment_orders?: PaymentOrderSummary[];
+  razorpay_payments?: RazorpayPaymentSummary[];
+  razorpay_refunds?: RazorpayRefundSummary[];
+}
 
 export default function GuildDrawer() {
   const navigate = useNavigate();
   const { id } = useParams();
   const [m, setM] = useState<GuildMember | null>(null);
   const [initial, setInitial] = useState<GuildMember | null>(null);
+  const [paymentOrders, setPaymentOrders] = useState<PaymentOrderSummary[]>([]);
+  const [razorpayPayments, setRazorpayPayments] = useState<RazorpayPaymentSummary[]>([]);
+  const [razorpayRefunds, setRazorpayRefunds] = useState<RazorpayRefundSummary[]>([]);
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [financeAccounts, setFinanceAccounts] = useState<FinanceAccount[]>([]);
 
-  useEffect(() => {
+  const loadDetail = useCallback(() => {
     if (!id) return;
-    fetchAdmin<{ member: GuildMember }>(`/api/admin/guild-members/${id}`)
-      .then((r) => { setM(r.member); setInitial(r.member); })
+    fetchAdmin<GuildDetailResponse>(`/api/admin/guild-members/${id}`)
+      .then((r) => {
+        setM(r.member);
+        setInitial(r.member);
+        setPaymentOrders(r.payment_orders || []);
+        setRazorpayPayments(r.razorpay_payments || []);
+        setRazorpayRefunds(r.razorpay_refunds || []);
+      })
       .catch(showApiError);
   }, [id]);
+
+  useEffect(() => {
+    loadDetail();
+  }, [loadDetail]);
 
   useEffect(() => {
     fetchAdmin<{ accounts: FinanceAccount[]; categories: FinanceCategory[] }>('/api/admin/finance/bootstrap')
@@ -93,6 +125,22 @@ export default function GuildDrawer() {
     );
   }
 
+  const isLockedRazorpay =
+    initial?.payment_provider === 'razorpay'
+    && initial?.status === 'paid'
+    && !!initial?.razorpay_payment_id;
+  const capturedPayment = razorpayPayments.find((p) => p.status === 'captured' || p.status === 'refunded') ?? null;
+  const emailInfo = useMemo(
+    () => (m && m.email_status ? resolveEmailStatus({
+      email_status: m.email_status,
+      email: m.user_email,
+      email_sent_at: m.email_sent_at,
+      email_error: m.email_error,
+      created_at: m.created_at || m.starts_at,
+    }) : null),
+    [m],
+  );
+
   return (
     <FormDrawer
       open
@@ -112,6 +160,44 @@ export default function GuildDrawer() {
             <div><span className="text-muted-foreground">Email:</span> {m.user_email || '—'}</div>
             <Link to={`/guild/${m.id}/user`} className="text-xs underline mt-1 inline-block">Edit user details</Link>
           </div>
+
+          {emailInfo && (
+            <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
+              <EmailStatusIcon
+                status={m.email_status}
+                email={m.user_email}
+                sentAt={m.email_sent_at}
+                error={m.email_error}
+                createdAt={m.created_at || m.starts_at}
+              />
+              <div className="min-w-0 pt-0.5">
+                <div className="font-medium text-foreground">{emailInfo.label}</div>
+                {emailInfo.detail && (
+                  <div className={emailInfo.state === 'failed' ? 'text-destructive break-words' : 'text-muted-foreground'}>
+                    {emailInfo.detail}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          <RazorpayDetailsCard
+            entityType="guild"
+            entityId={m.id}
+            customerName={m.user_name || m.user_phone}
+            customerEmail={m.user_email}
+            itemLabel={`Guild Path — ${m.tier.charAt(0).toUpperCase() + m.tier.slice(1)}`}
+            status={initial?.status ?? m.status}
+            baseAmountInr={m.amount}
+            paymentProvider={m.payment_provider}
+            paymentExpiresAt={m.payment_expires_at}
+            orders={paymentOrders}
+            payments={razorpayPayments}
+            refunds={razorpayRefunds}
+            isGuest={false}
+            onChanged={loadDetail}
+          />
+
           {field('tier', 'Tier', (
             <Select value={m.tier} onValueChange={(v) => set('tier', v as GuildMember['tier'])}>
               <SelectTrigger><SelectValue /></SelectTrigger>
@@ -127,6 +213,10 @@ export default function GuildDrawer() {
               value={m.status}
               onValueChange={(v) => {
                 const status = v as GuildMember['status'];
+                if (status === 'cancelled' && initial?.status !== 'cancelled') {
+                  setCancelDialogOpen(true);
+                  return;
+                }
                 setM((current) => {
                   if (!current) return current;
                   if (status !== 'paid' || current.status === 'paid' || current.amount <= 0) {
@@ -147,13 +237,13 @@ export default function GuildDrawer() {
             >
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="pending">Pending</SelectItem>
+                {!isLockedRazorpay && <SelectItem value="pending">Pending</SelectItem>}
                 <SelectItem value="paid">Paid</SelectItem>
                 <SelectItem value="cancelled">Cancelled</SelectItem>
               </SelectContent>
             </Select>
           ))}
-          {m.status === 'paid' && m.amount > 0 && (
+          {!isLockedRazorpay && m.status === 'paid' && m.amount > 0 && (
             <div className="rounded-md border bg-muted/30 p-3">
               <div className="text-sm font-medium mb-2">Payment details</div>
               <PaymentDetailsFields
@@ -171,6 +261,11 @@ export default function GuildDrawer() {
                 }}
               />
             </div>
+          )}
+          {isLockedRazorpay && (
+            <p className="text-xs text-muted-foreground">
+              Amount and payment details are locked to the verified Razorpay transaction. Use <strong>Cancel membership</strong> or <strong>Issue Razorpay refund</strong> to return funds.
+            </p>
           )}
           {m.never_expires && (
             <div className="text-xs rounded-md bg-accent/10 border border-accent/30 p-2">
@@ -190,6 +285,7 @@ export default function GuildDrawer() {
                 value={m.amount}
                 onChange={(n) => set('amount', n ?? 0)}
                 allowRupees
+                disabled={isLockedRazorpay}
                 aria-label="Amount"
               />
             ))}
@@ -201,6 +297,35 @@ export default function GuildDrawer() {
               />
             ))}
           </div>
+
+          {initial && initial.status !== 'cancelled' && (
+            <div className="border-t pt-3 flex items-center justify-between gap-2">
+              <div className="text-xs text-muted-foreground">
+                Cancel this membership with BGC credit{m.razorpay_payment_id ? ', Razorpay refund,' : ''} or no refund.
+              </div>
+              <Button type="button" variant="destructive" size="sm" onClick={() => setCancelDialogOpen(true)}>
+                Cancel membership…
+              </Button>
+            </div>
+          )}
+
+          <CancelBookingDialog
+            open={cancelDialogOpen}
+            entityType="guild"
+            entityId={m.id}
+            customerName={m.user_name || m.user_phone}
+            itemLabel={`Guild Path — ${m.tier.charAt(0).toUpperCase() + m.tier.slice(1)}`}
+            isPaid={initial?.status === 'paid'}
+            baseAmountInr={m.amount}
+            creditsAppliedInr={m.credits_applied || 0}
+            convenienceFeePaise={m.convenience_fee_paise}
+            razorpayPaymentId={m.razorpay_payment_id}
+            capturedAmountPaise={capturedPayment?.amount_paise}
+            alreadyRefundedPaise={capturedPayment?.amount_refunded_paise ?? m.refunded_amount_paise ?? 0}
+            allowRazorpayRefund
+            onClose={() => setCancelDialogOpen(false)}
+            onCancelled={loadDetail}
+          />
         </div>
       )}
     </FormDrawer>

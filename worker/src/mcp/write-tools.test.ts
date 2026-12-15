@@ -61,6 +61,30 @@ describe('register_for_event', () => {
     expect(out.cancellation).toContain('wa.me/919606598024');
   });
 
+  it('returns Razorpay Payment Link details when Razorpay mode is active', async () => {
+    (handleRegister as any).mockResolvedValue(jsonRes({
+      success: true,
+      registration_id: 'R2',
+      payment_mode: 'razorpay',
+      payment_url: 'https://rzp.io/i/bgc123',
+      expires_at: '2026-12-16T12:00:00.000Z',
+    }));
+    (getSupabase as any).mockReturnValue({
+      from: () => ({ select: () => ({ eq: () => ({ single: async () => ({ data: {
+        total_amount: 900, discount_applied: null, credits_applied: 0, seats: 2,
+        events: { name: 'Catan Night' },
+      } }) }) }) }),
+    });
+
+    const out = await tool('register_for_event').handler(args, env, ctx) as any;
+    const forwarded = await ((handleRegister as any).mock.calls[0][0] as Request).json();
+    expect(forwarded.channel).toBe('mcp');
+    expect(out.payment.method).toBe('Razorpay');
+    expect(out.payment.payment_url).toBe('https://rzp.io/i/bgc123');
+    expect(out.payment.payment_page).toBe('https://rzp.io/i/bgc123');
+    expect(out.payment.expires_at).toBe('2026-12-16T12:00:00.000Z');
+  });
+
   it('defaults seats to 1 when omitted', async () => {
     (handleRegister as any).mockResolvedValue(jsonRes({ success: true, registration_id: 'R1' }));
     (getSupabase as any).mockReturnValue({

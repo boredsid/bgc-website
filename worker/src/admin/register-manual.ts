@@ -3,7 +3,7 @@ import { getSupabase } from '../supabase';
 import { sanitizePhone, sanitizeEmail, sanitizeName, jsonResponse, missingRequiredAnswers } from '../validation';
 import { sendEventRegistrationEmailTracked } from '../email';
 import { applyCreditsToTotal, recordCreditEvent } from '../credits';
-import { consumePromoUses, getApplicablePromo } from '../promos';
+import { consumePromoUses, getApplicablePromo, restorePromoUses } from '../promos';
 import { effectiveSeatPrice, applyReplayPassSeats, countPaidSeats, type PricingQuestion } from '../pricing';
 import {
   attachClaims,
@@ -17,6 +17,9 @@ import { currentBangaloreDate } from '../finance-date';
 import { getActiveMembership } from '../guild';
 import { assertCommunityHost } from './community-hosts';
 import { clashMessage, findEventClash } from '../event-clash';
+import { isRazorpayEnabled } from '../razorpay';
+import { createPaymentLinkForEntity } from './payments';
+import { releaseExpiredPaymentHolds } from '../payment-holds';
 
 export async function handleManualRegister(
   request: Request,
@@ -40,6 +43,7 @@ export async function handleManualRegister(
     payment_method?: 'upi' | 'cash' | 'bank_transfer' | 'card' | 'other';
     is_community_host?: boolean;
     companion_phones?: string[];
+    create_payment_link?: boolean;
   }>().catch(() => null);
 
   if (!body) return jsonResponse({ error: 'Invalid request body' }, 400);
@@ -64,6 +68,7 @@ export async function handleManualRegister(
   }
 
   const supabase = getSupabase(env);
+  await releaseExpiredPaymentHolds(supabase);
 
   let hostUser: { id: string; name: string | null; email: string | null } | null = null;
   if (asCommunityHost) {
@@ -269,6 +274,9 @@ export async function handleManualRegister(
   // of the event for good.
   const abort = async (payload: Record<string, unknown>, status: number) => {
     await releaseClaims(supabase, replayClaimIds);
+    if (promoIdUsed && promoSeatsConsumed > 0) {
+      await restorePromoUses(supabase, promoIdUsed, promoSeatsConsumed);
+    }
     return jsonResponse(payload, status);
   };
 
@@ -391,7 +399,29 @@ export async function handleManualRegister(
       .eq('id', membershipIdToUpdate);
   }
 
-  if (email) {
+  const wantsPaymentLink = body.create_payment_link === true
+    && body.payment_status === 'pending'
+    && totalAmount > 0
+    && isRazorpayEnabled(env);
+
+  let paymentLinkUrl: string | null = null;
+  let paymentOrderId: string | null = null;
+  let paymentLinkExpiresAt: string | null = null;
+
+  if (wantsPaymentLink) {
+    try {
+      const linkRes = await createPaymentLinkForEntity(env, ctx, 'registration', reg.id, adminEmail, Boolean(email));
+      if (linkRes.ok) {
+        paymentLinkUrl = linkRes.payment_link_url;
+        paymentOrderId = linkRes.payment_order_id;
+        paymentLinkExpiresAt = linkRes.expires_at;
+      }
+    } catch (err) {
+      console.error('[register-manual] payment link creation failed:', err);
+    }
+  }
+
+  if (email && !paymentLinkUrl) {
     const customForEmail = customQuestions
       .map((q) => ({ id: q.id, label: q.label, answer: (body.custom_answers || {})[q.id] }))
       .filter((q) => q.answer !== undefined && q.answer !== null && q.answer !== '' && q.answer !== false);
@@ -422,5 +452,14 @@ export async function handleManualRegister(
     );
   }
 
-  return jsonResponse({ success: true, registration_id: reg.id });
+  return jsonResponse({
+    success: true,
+    registration_id: reg.id,
+    total_amount: totalAmount,
+    ...(paymentLinkUrl ? {
+      payment_link_url: paymentLinkUrl,
+      payment_order_id: paymentOrderId,
+      payment_expires_at: paymentLinkExpiresAt,
+    } : {}),
+  });
 }

@@ -13,6 +13,12 @@ import CustomQuestion from './CustomQuestion';
 import PaymentSheet from './PaymentSheet';
 import { useLeadCapture } from '../lib/use-lead-capture';
 import { capacityProblem, optionSeatLimit, unansweredRequired } from '../lib/option-capacity';
+import {
+  formatCountdown,
+  openRazorpayCheckout,
+  type RazorpayCheckoutPayload,
+  type RazorpayPaymentSuccess,
+} from '../lib/razorpay-checkout';
 
 const WORKER_URL = import.meta.env.PUBLIC_WORKER_URL;
 
@@ -100,7 +106,22 @@ function companionNote(
   return null;
 }
 
-type Step = 'form' | 'payment' | 'success';
+type Step = 'form' | 'payment' | 'checkout_pending' | 'verifying' | 'under_review' | 'success';
+
+interface ActiveOrderState {
+  paymentOrderId: string;
+  registrationId: string;
+  expiresAt: string;
+  totalAmount: number;
+  razorpay: RazorpayCheckoutPayload;
+}
+
+interface VerifiedReceipt {
+  payment_id: string;
+  method: string;
+  amount_paid_display: string;
+  convenience_fee_paise?: number;
+}
 
 export default function RegistrationForm() {
   const [eventId, setEventId] = useState<string | null>(null);
@@ -108,6 +129,12 @@ export default function RegistrationForm() {
   const [spots, setSpots] = useState<EventSpots | null>(null);
   const [loading, setLoading] = useState(true);
   const [step, setStep] = useState<Step>('form');
+  const [paymentMode, setPaymentMode] = useState<'razorpay' | 'manual_upi'>('manual_upi');
+  const [activeOrder, setActiveOrder] = useState<ActiveOrderState | null>(null);
+  const [receipt, setReceipt] = useState<VerifiedReceipt | null>(null);
+  const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
+  const [countdown, setCountdown] = useState<string | null>(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
 
   const [phone, setPhone] = useState('');
   const [name, setName] = useState('');
@@ -128,7 +155,33 @@ export default function RegistrationForm() {
   const [error, setError] = useState<string | null>(null);
   const [waitlistJoined, setWaitlistJoined] = useState(false);
   const [waitlistSubmitting, setWaitlistSubmitting] = useState(false);
-  const [, setRegistrationId] = useState<string | null>(null);
+  const [registrationId, setRegistrationId] = useState<string | null>(null);
+
+  // Resolve payment mode dynamically from the Worker so switching modes needs no Pages rebuild.
+  useEffect(() => {
+    fetch(`${WORKER_URL}/api/payments/config`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.mode === 'razorpay' || data?.mode === 'manual_upi') {
+          setPaymentMode(data.mode);
+        }
+      })
+      .catch(() => {
+        // stay on default
+      });
+  }, []);
+
+  // Tick the 15-minute hold countdown while an unpaid Razorpay checkout hold is active.
+  useEffect(() => {
+    if (step !== 'checkout_pending' || !activeOrder) {
+      setCountdown(null);
+      return;
+    }
+    const tick = () => setCountdown(formatCountdown(activeOrder.expiresAt));
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [step, activeOrder]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -528,9 +581,176 @@ export default function RegistrationForm() {
 
     if (total === 0) {
       await submitRegistration('confirmed');
+    } else if (paymentMode === 'razorpay') {
+      await startRazorpayRegistration();
     } else {
       setStep('payment');
     }
+  }
+
+  async function verifyRazorpayPayment(order: ActiveOrderState, response: RazorpayPaymentSuccess) {
+    setStep('verifying');
+    setCheckoutNotice(null);
+    try {
+      const res = await fetch(`${WORKER_URL}/api/payments/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(response),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setRegistrationId(order.registrationId);
+        setReceipt(data.receipt || null);
+        setActiveOrder(null);
+        setStep('success');
+        return;
+      }
+      if (res.status === 202 || data.status === 'under_review') {
+        setCheckoutNotice(data.message || 'Payment received — our team is reviewing your spot.');
+        setStep('under_review');
+        return;
+      }
+      setCheckoutNotice(
+        data.error || 'We could not confirm your payment yet. If money was deducted, click "Already paid? Check status" below.',
+      );
+      setStep('checkout_pending');
+    } catch {
+      setCheckoutNotice('Connection interrupted while verifying payment. Click "Already paid? Check status" below.');
+      setStep('checkout_pending');
+    }
+  }
+
+  async function launchCheckout(order: ActiveOrderState) {
+    setStep('checkout_pending');
+    setCheckoutNotice(null);
+    try {
+      const outcome = await openRazorpayCheckout(order.razorpay, WORKER_URL);
+      if (outcome.status === 'paid') {
+        await verifyRazorpayPayment(order, outcome.response);
+      } else if (outcome.status === 'failed') {
+        setCheckoutNotice(
+          outcome.error.description || 'Payment did not go through. You can retry while your spot is held.',
+        );
+      } else if (outcome.status === 'dismissed') {
+        setCheckoutNotice('Payment window closed — your spot is still held until the timer runs out.');
+      }
+    } catch (err) {
+      setCheckoutNotice(err instanceof Error ? err.message : 'Could not open Razorpay Checkout. Please retry.');
+    }
+  }
+
+  async function startRazorpayRegistration() {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await fetch(`${WORKER_URL}/api/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event_id: eventId,
+          name,
+          phone,
+          email,
+          seats,
+          custom_answers: customAnswers,
+          payment_status: 'pending',
+          companion_phones: companionDigits,
+          source: getSource(),
+          channel: 'web',
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        refreshSpots();
+        setError(data.error || 'Registration failed');
+        setSubmitting(false);
+        return;
+      }
+
+      // Free / fully covered or worker in manual_upi fallback
+      if (!data.payment_required) {
+        setRegistrationId(data.registration_id);
+        setStep('success');
+        setSubmitting(false);
+        return;
+      }
+
+      if (data.payment_mode !== 'razorpay' || !data.razorpay) {
+        // Worker switched to manual_upi fallback mid-session
+        setPaymentMode('manual_upi');
+        setRegistrationId(data.registration_id);
+        setStep('success');
+        setSubmitting(false);
+        return;
+      }
+
+      const order: ActiveOrderState = {
+        paymentOrderId: data.payment_order_id,
+        registrationId: data.registration_id,
+        expiresAt: data.expires_at,
+        totalAmount: data.total_amount ?? total,
+        razorpay: data.razorpay,
+      };
+      setActiveOrder(order);
+      setSubmitting(false);
+      await launchCheckout(order);
+    } catch {
+      setError('Something went wrong starting payment. Please try again.');
+      setSubmitting(false);
+    }
+  }
+
+  async function checkActiveOrderStatus() {
+    if (!activeOrder) return;
+    setCheckingStatus(true);
+    setCheckoutNotice(null);
+    try {
+      const res = await fetch(`${WORKER_URL}/api/payments/order/${encodeURIComponent(activeOrder.paymentOrderId)}?check=1`);
+      const data = await res.json();
+      const ord = data?.order;
+      if (ord?.status === 'confirmed') {
+        setRegistrationId(activeOrder.registrationId);
+        setReceipt(ord.receipt || null);
+        setActiveOrder(null);
+        setStep('success');
+      } else if (ord?.status === 'under_review') {
+        setCheckoutNotice('We received your payment and alerted our team to confirm your spot.');
+        setStep('under_review');
+      } else if (ord?.status === 'expired' || ord?.status === 'cancelled') {
+        setActiveOrder(null);
+        setError('Your reservation hold expired before payment completed. Please submit again to book.');
+        setStep('form');
+        refreshSpots();
+      } else {
+        setCheckoutNotice('No completed payment found yet — tap Retry Payment below to try again.');
+      }
+    } catch {
+      setCheckoutNotice('Could not check payment status right now. Please try again.');
+    }
+    setCheckingStatus(false);
+  }
+
+  async function cancelActiveHold() {
+    if (!activeOrder) {
+      setStep('form');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await fetch(`${WORKER_URL}/api/payments/cancel-hold`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ payment_order_id: activeOrder.paymentOrderId }),
+      });
+    } catch {
+      // best effort
+    }
+    setActiveOrder(null);
+    setCheckoutNotice(null);
+    setSubmitting(false);
+    setStep('form');
+    refreshSpots();
   }
 
   async function submitRegistration(paymentStatus: 'pending' | 'confirmed') {
@@ -618,6 +838,88 @@ export default function RegistrationForm() {
     setWaitlistSubmitting(false);
   }
 
+  if (step === 'verifying') {
+    return (
+      <div className="card-brutal p-8 text-center" style={{ background: '#FFF8E7' }}>
+        <div className="text-5xl mb-4">⏳</div>
+        <h1 className="font-heading text-2xl font-bold mb-2">Verifying your payment…</h1>
+        <p className="text-sm text-[#1A1A1A]/70">
+          Hold tight — confirming your spot with Razorpay. Please don't close this tab.
+        </p>
+      </div>
+    );
+  }
+
+  if (step === 'under_review') {
+    return (
+      <div className="card-brutal p-8 text-center" style={{ background: '#FFD166' }}>
+        <div className="text-5xl mb-4">🙌</div>
+        <h1 className="font-heading text-2xl font-bold mb-3">Payment received — confirming your spot</h1>
+        <p className="text-sm text-[#1A1A1A]/85 leading-relaxed mb-4">
+          {checkoutNotice || 'Your payment came through after the hold timer ended, so our team has been alerted and will confirm your spot or refund you right away.'}
+        </p>
+        <a
+          href="https://wa.me/919606598024"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-block btn btn-black no-underline text-sm"
+        >
+          Message us on WhatsApp →
+        </a>
+      </div>
+    );
+  }
+
+  if (step === 'checkout_pending' && activeOrder) {
+    const expired = countdown === '0:00';
+    return (
+      <div className="card-brutal p-8 text-center" style={{ background: '#FFF8E7' }}>
+        <span className="pill pill-yellow inline-block mb-3">
+          {expired ? 'Hold expired' : countdown ? `Spot held for ${countdown}` : 'Spot reserved'}
+        </span>
+        <h1 className="font-heading text-2xl font-bold mb-2">Complete payment for {event.name}</h1>
+        <p className="font-heading font-bold text-4xl my-3" style={{ color: '#F47B20' }}>
+          ₹{activeOrder.totalAmount}
+        </p>
+        <p className="text-sm text-[#1A1A1A]/70 mb-4">
+          {seats} {seats === 1 ? 'seat' : 'seats'} · UPI, Cards, Netbanking via Razorpay
+        </p>
+        {checkoutNotice && (
+          <div className="card-brutal p-3 mb-5 text-sm text-left" style={{ background: '#FFFFFF', boxShadow: '3px 3px 0 #1A1A1A' }}>
+            {checkoutNotice}
+          </div>
+        )}
+        <div className="flex flex-col gap-3">
+          {!expired && (
+            <button
+              type="button"
+              onClick={() => launchCheckout(activeOrder)}
+              className="btn btn-primary w-full"
+            >
+              Pay ₹{activeOrder.totalAmount} with Razorpay
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={checkingStatus}
+            onClick={checkActiveOrderStatus}
+            className="btn btn-black w-full disabled:opacity-50"
+          >
+            {checkingStatus ? 'Checking with Razorpay…' : 'Already paid? Check status'}
+          </button>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={cancelActiveHold}
+            className="text-sm underline text-[#1A1A1A]/70 bg-transparent border-0 cursor-pointer py-2"
+          >
+            Edit details / cancel reservation hold
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (step === 'success') {
     return (
       <div className="card-brutal p-8 text-center" style={{ background: '#A8E6CF' }}>
@@ -630,6 +932,27 @@ export default function RegistrationForm() {
         <p className="text-sm text-[#1A1A1A]/70">
           {event.venue_name}, {event.venue_area}
         </p>
+        {receipt && (
+          <div
+            className="card-brutal p-4 mt-5 text-left text-sm max-w-sm mx-auto"
+            style={{ background: '#FFFFFF', boxShadow: '4px 4px 0 #1A1A1A' }}
+          >
+            <div className="text-xs font-heading font-bold uppercase tracking-wider text-[#166534] mb-1">
+              Payment confirmed
+            </div>
+            <div className="font-heading font-bold text-base">
+              {receipt.amount_paid_display} via {receipt.method}
+            </div>
+            <div className="font-mono text-xs text-[#1A1A1A]/60 mt-1">
+              Ref: {receipt.payment_id}
+            </div>
+          </div>
+        )}
+        {registrationId && !receipt && (
+          <p className="text-xs text-[#1A1A1A]/60 mt-3">
+            A confirmation email is on its way to <strong>{email}</strong>.
+          </p>
+        )}
         <a
           href="https://chat.whatsapp.com/GL1h4jipksfCW4vm7OtZjp"
           target="_blank"
@@ -1063,14 +1386,21 @@ export default function RegistrationForm() {
 
               <button type="submit" disabled={submitting} className="btn btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed">
                 {submitting
-                  ? 'Submitting...'
+                  ? 'Please wait...'
                   : total === 0
                     ? 'Get my spot'
-                    : 'Proceed to Pay'}
+                    : paymentMode === 'razorpay'
+                      ? `Pay ₹${total}`
+                      : 'Proceed to Pay'}
               </button>
               {total > 0 && (
-                <p className="text-center text-xs text-[#1A1A1A]/60 mt-3">
-                  You'll be able to pay via UPI in the next step
+                <p className="text-center text-xs text-[#1A1A1A]/60 mt-3 leading-relaxed">
+                  {paymentMode === 'razorpay'
+                    ? 'Secured by Razorpay · UPI, Cards & Netbanking (applicable payment gateway fees shown at checkout).'
+                    : "You'll be able to pay via UPI in the next step."}{' '}
+                  By continuing you agree to our{' '}
+                  <a href="/terms" className="underline text-[#1A1A1A]/80">Terms</a> &amp;{' '}
+                  <a href="/refund-policy" className="underline text-[#1A1A1A]/80">Refund Policy</a>.
                 </p>
               )}
             </>

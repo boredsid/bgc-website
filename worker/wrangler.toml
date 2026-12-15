@@ -11,7 +11,7 @@ pattern = "api.boardgamecompany.in"
 custom_domain = true
 
 [triggers]
-crons = ["30 21 * * *"]
+crons = ["30 21 * * *", "*/10 * * * *"]
 
 # Keep worker logs (Cloudflare dashboard → Workers → bgc-api → Logs). Email is
 # sent in the background after the response, so these logs are the only place
@@ -24,6 +24,9 @@ enabled = true
 [observability.logs]
 invocation_logs = false
 
+[observability.traces]
+enabled = true
+
 [vars]
 SUPABASE_URL = "https://yhgtwqdsnrslcgdvmunz.supabase.co"
 UPI_ID = "suranjanadatta24-1@okaxis"
@@ -34,8 +37,16 @@ CF_ACCESS_AUD = "01dff74c40a2bbed21dda3d555f4c8f6072e5bf162a0f94cf30fcf6ed5f68c4
 ENVIRONMENT = "production"
 EVENT_PHOTOS_FOLDER_ID = "11e-Aibjt3IztaW-Qd1BU24T-V1ECPXn-"
 DD_SUBMISSION_EMAILS = "boardgamecompany2024@gmail.com,saxenasrijan130@gmail.com"
+# Switch to "razorpay" after configuring RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET,
+# RAZORPAY_WEBHOOK_SECRET, and applying migration 031_razorpay_payments.sql.
+PAYMENT_MODE = "manual_upi"
+# Public Razorpay Key ID (rzp_test_... or rzp_live_...):
+# RAZORPAY_KEY_ID = ""
 
 # Set secrets via: wrangler secret put SUPABASE_SERVICE_KEY
+# Razorpay secrets:
+#   wrangler secret put RAZORPAY_KEY_SECRET
+#   wrangler secret put RAZORPAY_WEBHOOK_SECRET
 # Google Drive API key (event photos): wrangler secret put DRIVE_API_KEY
 # Email: wrangler secret put RESEND_API_KEY, and EMAIL_PROVIDER = "resend" to send
 #   through Resend. Unset EMAIL_PROVIDER falls back to the Apps Script webhook:

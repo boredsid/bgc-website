@@ -1,6 +1,7 @@
 import type { Env } from './index';
 import { getSupabase } from './supabase';
 import { jsonResponse } from './validation';
+import { releaseExpiredPaymentHolds } from './payment-holds';
 
 export async function handleEventSpots(eventId: string, env: Env): Promise<Response> {
   if (!eventId) {
@@ -8,6 +9,7 @@ export async function handleEventSpots(eventId: string, env: Env): Promise<Respo
   }
 
   const supabase = getSupabase(env);
+  await releaseExpiredPaymentHolds(supabase);
 
   const [eventResult, regsResult] = await Promise.all([
     supabase

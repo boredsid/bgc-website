@@ -1,0 +1,95 @@
+---
+import Layout from '../layouts/Layout.astro';
+const lastUpdated = '15 December 2026';
+---
+
+<Layout title="Terms & Conditions" description="Terms and conditions for events, Guild Path memberships, and payments at Board Game Company.">
+  <section class="py-14" style="background: #FFF8E7;">
+    <div class="max-w-[800px] mx-auto px-6 text-center">
+      <span class="section-tag">Legal</span>
+      <h1 class="font-heading font-bold" style="font-size: clamp(2.4rem, 5vw, 3.8rem); letter-spacing: -1px;">
+        Terms &amp; Conditions
+      </h1>
+      <p class="text-sm text-[#1A1A1A]/60 mt-3">Last updated: {lastUpdated}</p>
+    </div>
+  </section>
+
+  <section class="py-12">
+    <div class="max-w-[760px] mx-auto px-6 prose-bgc">
+      <p>
+        These Terms &amp; Conditions govern your use of <strong>boardgamecompany.in</strong> and your registration for
+        events or purchase of Guild Path memberships operated by <strong>BGC Tabletop Experiences LLP</strong>
+        ("Board Game Company", "BGC", "we", "us"). By booking an event or purchasing a membership, you agree to these
+        terms.
+      </p>
+
+      <h2>1. Event Registrations &amp; Attendance</h2>
+      <ul>
+        <li>All event bookings are confirmed only upon successful payment (or immediate confirmation for ₹0 / credit-covered / member-covered seats).</li>
+        <li>When you begin online checkout, your seats are temporarily held for 15 minutes (or up to the expiry shown on a payment link). If payment is not completed within that window, the hold expires automatically and the seats return to the public pool.</li>
+        <li>All prices are listed in Indian Rupees (INR). Where applicable, payment gateway convenience fees shown at Razorpay Checkout are borne by the buyer.</li>
+        <li>No physical goods are shipped for event registrations or memberships. Confirmations are delivered digitally via email and on-screen receipt immediately upon payment.</li>
+        <li>Attendees are expected to treat fellow players, hosts, venue staff, and game components with respect. BGC reserves the right to refuse entry or remove disruptive participants without refund.</li>
+      </ul>
+
+      <h2>2. Guild Path Memberships</h2>
+      <ul>
+        <li>Guild Path memberships are personal, non-transferable, and tied to your registered phone number.</li>
+        <li>Membership benefits apply from the activation date through the expiry date shown on your confirmation email, subject to the per-event ticket cap and benefit terms active at the time of purchase (currently up to ₹1,000 per ticket, inclusive of cover charges, excluding partner/REPLAY tickets unless expressly included).</li>
+        <li>Tag-along seats included in a membership may be redeemed according to the allowance on your plan before your membership expires.</li>
+      </ul>
+
+      <h2>3. Cancellations &amp; Refunds</h2>
+      <p>
+        Cancellations, BGC store credits, and refunds to your original payment method are governed by our
+        <a href="/refund-policy">Cancellation &amp; Refund Policy</a>.
+      </p>
+
+      <h2>4. Venue Changes &amp; Event Modifications</h2>
+      <p>
+        Occasionally, we may need to reschedule an event, adjust a venue, or cancel a session due to unforeseen
+        circumstances. If BGC cancels an event, registered attendees may choose either 100% BGC store credit or a full
+        refund to their original payment method.
+      </p>
+
+      <h2>5. Third-Party Links &amp; Partner Events</h2>
+      <p>
+        Some events listed on our calendar are managed by external partners, and our Store page links to third-party
+        retailers. Purchases or registrations completed on external websites are governed by those partners' own terms
+        and privacy policies.
+      </p>
+
+      <h2>6. Limitation of Liability</h2>
+      <p>
+        To the maximum extent permitted by Indian law, BGC Tabletop Experiences LLP is not liable for indirect or
+        consequential damages arising from event attendance or use of this website. Our maximum liability for any
+        booking is limited to the amount actually paid by you for that booking.
+      </p>
+
+      <h2>7. Governing Law &amp; Jurisdiction</h2>
+      <p>
+        These terms are governed by the laws of India, and any disputes shall be subject to the exclusive jurisdiction
+        of the courts in Bengaluru, Karnataka.
+      </p>
+
+      <h2>8. Contact</h2>
+      <p>
+        <strong>BGC Tabletop Experiences LLP</strong><br />
+        No. 42T/7, Balaji Arcade, AVS Compound, Koramangala,<br />
+        Bengaluru, Karnataka 560095, India<br />
+        Email: <a href="mailto:hello@boardgamecompany.in">hello@boardgamecompany.in</a><br />
+        Phone / WhatsApp: <a href="tel:+919606598024">+91 96065 98024</a>
+      </p>
+    </div>
+  </section>
+
+  <style is:global>
+    .prose-bgc { color: #1A1A1A; line-height: 1.7; }
+    .prose-bgc h2 { font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 1.5rem; margin-top: 2.5rem; margin-bottom: 0.75rem; letter-spacing: -0.5px; }
+    .prose-bgc p { margin: 0.75rem 0; }
+    .prose-bgc ul { margin: 0.75rem 0 0.75rem 1.25rem; padding: 0; }
+    .prose-bgc li { margin: 0.4rem 0; }
+    .prose-bgc a { color: #F47B20; text-decoration: underline; text-underline-offset: 3px; }
+    .prose-bgc a:hover { color: #1A1A1A; }
+  </style>
+</Layout>

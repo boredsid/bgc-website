@@ -57,9 +57,11 @@ describe('validateFinanceTransaction', () => {
     }, true)).toContain('do not use');
   });
 
-  it('requires positive whole-rupee amounts', () => {
+  it('requires positive amounts with up to two decimal places', () => {
     expect(validateFinanceTransaction(valid({ amount: 0 }), true)).toContain('greater than zero');
-    expect(validateFinanceTransaction(valid({ amount: 12.5 }), true)).toContain('whole number');
+    expect(validateFinanceTransaction(valid({ amount: 12.5 }), true)).toBeNull();
+    expect(validateFinanceTransaction(valid({ amount: 12.55 }), true)).toBeNull();
+    expect(validateFinanceTransaction(valid({ amount: 12.345 }), true)).toContain('two decimal places');
   });
 
   it('rejects impossible dates and unsupported payment methods', () => {

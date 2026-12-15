@@ -3,7 +3,7 @@ import { getSupabase } from './supabase';
 import { sanitizePhone, sanitizeEmail, sanitizeName, sanitizeSource, jsonResponse } from './validation';
 import { sendEventRegistrationEmailTracked } from './email';
 import { applyCreditsToTotal, recordCreditEvent } from './credits';
-import { consumePromoUses, getApplicablePromo } from './promos';
+import { consumePromoUses, getApplicablePromo, restorePromoUses } from './promos';
 import { effectiveSeatPrice, applyReplayPassSeats, countPaidSeats } from './pricing';
 import {
   attachClaims,
@@ -15,6 +15,17 @@ import {
 } from './replay-pass-claims';
 import { getActiveMembership } from './guild';
 import { clashMessage, findEventClash } from './event-clash';
+import {
+  buildReceipt,
+  cancelRazorpayPaymentLink,
+  createRazorpayOrder,
+  createRazorpayPaymentLink,
+  isRazorpayEnabled,
+} from './razorpay';
+import { releaseExpiredPaymentHolds, releaseUnpaidHold } from './payment-holds';
+
+const WEB_HOLD_TTL_MS = 15 * 60_000; // 15 minutes for live website checkout
+const MCP_LINK_TTL_MS = 2 * 60 * 60_000; // 2 hours for MCP payment links
 
 export async function handleRegister(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const body = await request.json<{
@@ -27,6 +38,7 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
     payment_status: 'pending' | 'confirmed';
     companion_phones?: string[];
     source?: string;
+    channel?: 'web' | 'mcp';
   }>();
 
   // Validate inputs
@@ -50,6 +62,9 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
   const source = sanitizeSource(body.source);
 
   const supabase = getSupabase(env);
+
+  // Free any expired Razorpay checkout holds before checking clashes or spots.
+  await releaseExpiredPaymentHolds(supabase);
 
   // Fetch event
   const { data: event } = await supabase
@@ -309,8 +324,15 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
   totalAmount = finalAmount;
 
   // Insert registration
-  // Public callers never verify a positive payment. Only the gated admin
-  // workflow can mark money as received and supply the finance metadata.
+  // Public callers never verify a positive payment. In Razorpay mode, paid
+  // registrations start as a short-lived hold and confirm automatically via
+  // /api/payments/verify or Razorpay webhooks.
+  const razorpayActive = isRazorpayEnabled(env);
+  const needsRazorpay = razorpayActive && totalAmount > 0;
+  const channel: 'web' | 'mcp' = body.channel === 'mcp' ? 'mcp' : 'web';
+  const holdTtlMs = channel === 'mcp' ? MCP_LINK_TTL_MS : WEB_HOLD_TTL_MS;
+  const expiresAtIso = needsRazorpay ? new Date(Date.now() + holdTtlMs).toISOString() : null;
+
   const paymentStatus = totalAmount > 0 ? 'pending' : 'confirmed';
   const { data: registration, error: regError } = await supabase
     .from('registrations')
@@ -329,22 +351,204 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
       credits_applied: creditsApplied,
       promo_id: promoIdUsed,
       promo_uses_consumed: promoSeatsConsumed,
-      email_status: 'sending',
+      // Wait to send confirmation email until Razorpay actually captures payment
+      // (unless free ₹0 or running in legacy manual UPI mode).
+      email_status: needsRazorpay ? null : 'sending',
+      ...(needsRazorpay ? { payment_provider: 'razorpay', payment_expires_at: expiresAtIso } : {}),
       source,
     })
     .select('id')
     .single();
 
-  if (regError) {
-    // The claims were staked on a booking that never happened — hand those
-    // passes back so they can still be used for this event.
+  if (regError || !registration) {
+    // Roll back staked claims AND consumed promo uses so failed inserts never strand perks.
     await releaseClaims(supabase, replayClaimIds);
+    if (promoIdUsed && promoSeatsConsumed > 0) {
+      await restorePromoUses(supabase, promoIdUsed, promoSeatsConsumed);
+    }
     return jsonResponse({ error: 'Registration failed' }, 500);
   }
 
   // Adopt the claims now that there is a registration to attach them to.
   await attachClaims(supabase, replayClaimIds, registration.id);
 
+  if (creditsApplied > 0) {
+    await recordCreditEvent(supabase, {
+      user_id: userId,
+      amount: -creditsApplied,
+      reason: 'registration_use',
+      registration_id: registration.id,
+    });
+  }
+
+  if (membershipIdToUpdate && plusOnesToConsume > 0) {
+    await supabase
+      .from('guild_path_members')
+      .update({ plus_ones_used: membershipNewPlusOnesUsed })
+      .eq('id', membershipIdToUpdate);
+  }
+
+  // --- Razorpay checkout order / MCP payment link flow ---------------------
+  if (needsRazorpay && expiresAtIso) {
+    const receipt = buildReceipt('reg', registration.id);
+    const amountPaise = totalAmount * 100;
+    const description = `${event.name} (${seats} ${seats === 1 ? 'seat' : 'seats'})`;
+    const notes = {
+      entity_type: 'registration',
+      entity_id: registration.id,
+      event_id: body.event_id,
+      event_name: event.name,
+      phone,
+    };
+
+    try {
+      if (channel === 'mcp') {
+        const expireByUnix = Math.floor(new Date(expiresAtIso).getTime() / 1000);
+        const callbackUrl = env.ENVIRONMENT === 'development'
+          ? `${(env.BGC_SITE_URL || 'https://boardgamecompany.in').replace(/\/$/, '')}/api/payments/callback`
+          : 'https://api.boardgamecompany.in/api/payments/callback';
+
+        const plink = await createRazorpayPaymentLink(env, {
+          amountPaise,
+          description,
+          referenceId: receipt,
+          expireByUnix,
+          customer: { name, email, contact: phone },
+          callbackUrl,
+          notes,
+        });
+
+        const { data: orderRow, error: orderErr } = await supabase
+          .from('payment_orders')
+          .insert({
+            entity_type: 'registration',
+            registration_id: registration.id,
+            user_id: userId,
+            channel: 'mcp',
+            razorpay_order_id: plink.order_id ?? null,
+            razorpay_payment_link_id: plink.id,
+            razorpay_payment_link_url: plink.short_url,
+            receipt,
+            amount_paise: amountPaise,
+            currency: 'INR',
+            status: 'created',
+            expires_at: expiresAtIso,
+          })
+          .select('id')
+          .single();
+
+        if (orderErr || !orderRow) {
+          await cancelRazorpayPaymentLink(env, plink.id);
+          throw new Error('Failed to persist payment order');
+        }
+
+        // Send a payment-link email for MCP bookings so the user also has the link in their inbox.
+        const customQuestionsForEmail = customQuestions
+          .filter((q) => {
+            const a = customAnswers[q.id];
+            return a !== undefined && a !== null && a !== '' && a !== false;
+          })
+          .map((q) => ({ id: q.id, label: q.label, answer: customAnswers[q.id] as string | boolean }));
+
+        ctx.waitUntil(
+          sendEventRegistrationEmailTracked(
+            supabase,
+            registration.id,
+            {
+              to: email,
+              name,
+              event: {
+                name: event.name,
+                date: event.date,
+                end_date: event.end_date ?? null,
+                is_all_day: !!event.is_all_day,
+                venue_name: event.venue_name,
+                venue_area: event.venue_area ?? null,
+                price_includes: event.price_includes ?? null,
+              },
+              seats,
+              total_amount: totalAmount,
+              discount_applied: discountApplied,
+              custom_questions: customQuestionsForEmail,
+              upi: { id: env.UPI_ID || '', payee_name: 'Board Game Company' },
+              payment_url: plink.short_url,
+              payment_link: { url: plink.short_url, expires_at: expiresAtIso },
+            },
+            env,
+          ),
+        );
+
+        return jsonResponse({
+          success: true,
+          registration_id: registration.id,
+          total_amount: totalAmount,
+          payment_required: true,
+          payment_mode: 'razorpay',
+          payment_order_id: orderRow.id,
+          payment_url: plink.short_url,
+          expires_at: expiresAtIso,
+        });
+      }
+
+      // Standard Checkout Order for live web browsers
+      const rzpOrder = await createRazorpayOrder(env, {
+        amountPaise,
+        receipt,
+        notes,
+      });
+
+      const { data: orderRow, error: orderErr } = await supabase
+        .from('payment_orders')
+        .insert({
+          entity_type: 'registration',
+          registration_id: registration.id,
+          user_id: userId,
+          channel: 'web',
+          razorpay_order_id: rzpOrder.id,
+          receipt,
+          amount_paise: amountPaise,
+          currency: 'INR',
+          status: 'created',
+          expires_at: expiresAtIso,
+        })
+        .select('id')
+        .single();
+
+      if (orderErr || !orderRow) {
+        throw new Error('Failed to persist payment order');
+      }
+
+      const siteUrl = (env.BGC_SITE_URL || 'https://boardgamecompany.in').replace(/\/$/, '');
+      return jsonResponse({
+        success: true,
+        registration_id: registration.id,
+        total_amount: totalAmount,
+        payment_required: true,
+        payment_mode: 'razorpay',
+        payment_order_id: orderRow.id,
+        payment_url: `${siteUrl}/pay?order=${orderRow.id}`,
+        expires_at: expiresAtIso,
+        razorpay: {
+          key_id: env.RAZORPAY_KEY_ID,
+          order_id: rzpOrder.id,
+          amount_paise: amountPaise,
+          currency: 'INR',
+          name: 'Board Game Company',
+          description,
+          prefill: { name, email, contact: `+91${phone}` },
+        },
+      });
+    } catch (err) {
+      console.error('[register] Razorpay order creation failed; rolling back hold:', err);
+      await releaseUnpaidHold(supabase, 'registration', registration.id, 'payment_failed');
+      return jsonResponse(
+        { error: 'Could not start payment right now. Your seats and credits were not charged — please try again.' },
+        502,
+      );
+    }
+  }
+
+  // --- Free (₹0) or Legacy Manual UPI mode ---------------------------------
   // Convert any open lead matching this phone+event. Best-effort — failures here
   // must not fail the registration.
   try {
@@ -361,22 +565,6 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
       .is('junk_at', null);
   } catch {
     // swallow
-  }
-
-  if (creditsApplied > 0) {
-    await recordCreditEvent(supabase, {
-      user_id: userId,
-      amount: -creditsApplied,
-      reason: 'registration_use',
-      registration_id: registration.id,
-    });
-  }
-
-  if (membershipIdToUpdate && plusOnesToConsume > 0) {
-    await supabase
-      .from('guild_path_members')
-      .update({ plus_ones_used: membershipNewPlusOnesUsed })
-      .eq('id', membershipIdToUpdate);
   }
 
   const customQuestionsForEmail = customQuestions
@@ -424,5 +612,11 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
     )
   );
 
-  return jsonResponse({ success: true, registration_id: registration.id });
+  return jsonResponse({
+    success: true,
+    registration_id: registration.id,
+    total_amount: totalAmount,
+    payment_required: totalAmount > 0,
+    payment_mode: totalAmount > 0 ? 'manual_upi' : 'free',
+  });
 }
