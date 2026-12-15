@@ -30,6 +30,14 @@ interface PlansResponse {
 
 type Step = 'idle' | 'form' | 'payment' | 'submitting' | 'success';
 
+/**
+ * The "RECOMMENDED" band on top of a plan card. Its height (h-11, border
+ * included) is exactly how far cards without a badge are pushed down
+ * (md:mt-11), so every card's own top edge — and the name and price under
+ * it — lines up along a row, with the band standing above it.
+ */
+const BADGE_BAND = 'h-11 flex items-center justify-center px-7 bg-[#1A1A1A] text-white font-heading font-bold text-sm uppercase tracking-[0.18em]';
+
 async function fetchPlans(): Promise<PlansResponse> {
   const res = await fetch(`${WORKER_URL}/api/guild-plans`);
   if (!res.ok) throw new Error('plans unavailable');
@@ -202,6 +210,7 @@ export default function GuildPurchase() {
   }
 
   const count = plans ? Math.max(1, Math.min(4, plans.length)) : 4;
+  const anyBadge = !!plans?.some((p) => p.badge);
 
   return (
     <>
@@ -227,37 +236,39 @@ export default function GuildPurchase() {
         {plans?.map((plan) => (
           <div
             key={plan.id}
-            className="card-brutal p-7 flex flex-col relative"
+            className={`card-brutal flex flex-col relative overflow-hidden${!plan.badge && anyBadge ? ' md:mt-11' : ''}`}
             style={{ background: plan.color }}
           >
             {plan.badge && (
-              <span className="pill pill-black absolute top-4 right-4">
+              <div className={BADGE_BAND} style={{ borderBottom: 'var(--border-thick)' }}>
                 {plan.badge}
-              </span>
+              </div>
             )}
-            <span className="pill pill-black mb-4 self-start">{plan.name}</span>
-            <div className="flex flex-wrap items-baseline gap-x-1 mb-4">
-              <span className="font-heading font-bold text-4xl">{plan.price_label}</span>
-              <span className="text-sm text-[#1A1A1A]/70">/ {plan.period_label}</span>
+            <div className="p-7 flex flex-col flex-1">
+              <span className="pill pill-black mb-4 self-start">{plan.name}</span>
+              <div className="flex flex-wrap items-baseline gap-x-1 mb-4">
+                <span className="font-heading font-bold text-4xl">{plan.price_label}</span>
+                <span className="text-sm text-[#1A1A1A]/70">/ {plan.period_label}</span>
+              </div>
+              <p className="font-heading font-bold text-xs uppercase tracking-wide mb-3 text-[#1A1A1A]/60">
+                Benefits
+              </p>
+              <ul className="flex-1 space-y-2 mb-6 list-none p-0">
+                {plan.benefits.map((benefit, i) => (
+                  <li key={i} className="flex gap-2 text-sm">
+                    <span aria-hidden="true">✓</span>
+                    <span>{benefit}</span>
+                  </li>
+                ))}
+              </ul>
+              <button
+                onClick={() => selectTier(plan)}
+                className="btn btn-black w-full"
+                aria-label={`Select ${plan.name}`}
+              >
+                Select Plan
+              </button>
             </div>
-            <p className="font-heading font-bold text-xs uppercase tracking-wide mb-3 text-[#1A1A1A]/60">
-              Benefits
-            </p>
-            <ul className="flex-1 space-y-2 mb-6 list-none p-0">
-              {plan.benefits.map((benefit, i) => (
-                <li key={i} className="flex gap-2 text-sm">
-                  <span aria-hidden="true">✓</span>
-                  <span>{benefit}</span>
-                </li>
-              ))}
-            </ul>
-            <button
-              onClick={() => selectTier(plan)}
-              className="btn btn-black w-full"
-              aria-label={`Select ${plan.name}`}
-            >
-              Select Plan
-            </button>
           </div>
         ))}
       </div>
