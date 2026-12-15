@@ -191,6 +191,80 @@ describe('handleRazorpayWebhook', () => {
     expect(calls.webhookUpdates[0]?.status).toBe('processed');
   });
 
+  it('records payment.authorized with entity linkage and skips downgrading captured payments', async () => {
+    const { client, calls } = makeSupabaseMock({
+      orderLookup: {
+        id: 'po_1',
+        entity_type: 'registration',
+        registration_id: 'reg_42',
+        guild_member_id: null,
+      },
+      paymentLookup: null,
+    });
+    (getSupabase as any).mockReturnValue(client);
+
+    const req = await signedRequest({
+      entity: 'event',
+      event: 'payment.authorized',
+      payload: {
+        payment: {
+          entity: {
+            id: 'pay_auth',
+            order_id: 'order_1',
+            amount: 36000,
+            status: 'authorized',
+            method: 'upi',
+            created_at: 1700000000,
+          },
+        },
+      },
+    }, 'evt_auth_1');
+
+    const res = await handleRazorpayWebhook(req, env, ctx);
+    expect(res.status).toBe(200);
+    expect(calls.paymentUpserts).toHaveLength(1);
+    expect(calls.paymentUpserts[0]).toMatchObject({
+      payment_order_id: 'po_1',
+      entity_type: 'registration',
+      registration_id: 'reg_42',
+      guild_member_id: null,
+      status: 'authorized',
+    });
+
+    // Out-of-order payment.authorized after capture must NOT overwrite captured status.
+    const { client: capturedClient, calls: capturedCalls } = makeSupabaseMock({
+      orderLookup: {
+        id: 'po_1',
+        entity_type: 'registration',
+        registration_id: 'reg_42',
+        guild_member_id: null,
+      },
+      paymentLookup: { status: 'captured' },
+    });
+    (getSupabase as any).mockReturnValue(capturedClient);
+
+    const reqLate = await signedRequest({
+      entity: 'event',
+      event: 'payment.authorized',
+      payload: {
+        payment: {
+          entity: {
+            id: 'pay_auth',
+            order_id: 'order_1',
+            amount: 36000,
+            status: 'authorized',
+            method: 'upi',
+            created_at: 1700000000,
+          },
+        },
+      },
+    }, 'evt_auth_late');
+
+    const resLate = await handleRazorpayWebhook(reqLate, env, ctx);
+    expect(resLate.status).toBe(200);
+    expect(capturedCalls.paymentUpserts).toHaveLength(0);
+  });
+
   it('records payment.failed diagnostics without releasing the active hold', async () => {
     const { client, calls } = makeSupabaseMock({ orderLookup: { id: 'po_1' } });
     (getSupabase as any).mockReturnValue(client);

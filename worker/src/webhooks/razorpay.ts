@@ -37,48 +37,63 @@ interface RazorpayWebhookEnvelope {
   };
 }
 
-async function resolvePaymentOrderId(
+interface ResolvedPaymentOrder {
+  id: string;
+  entity_type?: 'registration' | 'guild' | null;
+  registration_id?: string | null;
+  guild_member_id?: string | null;
+}
+
+async function resolvePaymentOrder(
   supabase: SupabaseClient,
   opts: { razorpayOrderId?: string | null; paymentLinkId?: string | null; notes?: Record<string, string> | unknown[] },
-): Promise<string | null> {
+): Promise<ResolvedPaymentOrder | null> {
   if (opts.razorpayOrderId) {
     const { data } = await supabase
       .from('payment_orders')
-      .select('id')
+      .select('id, entity_type, registration_id, guild_member_id')
       .eq('razorpay_order_id', opts.razorpayOrderId)
       .maybeSingle();
-    if (data?.id) return data.id;
+    if (data?.id) return data as ResolvedPaymentOrder;
   }
   if (opts.paymentLinkId) {
     const { data } = await supabase
       .from('payment_orders')
-      .select('id')
+      .select('id, entity_type, registration_id, guild_member_id')
       .eq('razorpay_payment_link_id', opts.paymentLinkId)
       .maybeSingle();
-    if (data?.id) return data.id;
+    if (data?.id) return data as ResolvedPaymentOrder;
   }
   if (opts.notes && !Array.isArray(opts.notes)) {
     const notes = opts.notes as Record<string, string>;
-    if (notes.payment_order_id) return notes.payment_order_id;
+    if (notes.payment_order_id) {
+      const { data } = await supabase
+        .from('payment_orders')
+        .select('id, entity_type, registration_id, guild_member_id')
+        .eq('id', notes.payment_order_id)
+        .maybeSingle();
+      if (data?.id) return data as ResolvedPaymentOrder;
+      return { id: notes.payment_order_id };
+    }
     if (notes.entity_type === 'registration' && notes.entity_id) {
       const { data } = await supabase
         .from('payment_orders')
-        .select('id')
+        .select('id, entity_type, registration_id, guild_member_id')
         .eq('registration_id', notes.entity_id)
         .order('created_at', { ascending: false })
         .limit(1)
         .maybeSingle();
-      if (data?.id) return data.id;
+      if (data?.id) return data as ResolvedPaymentOrder;
     }
     if (notes.entity_type === 'guild' && notes.entity_id) {
       const { data } = await supabase
         .from('payment_orders')
-        .select('id')
+        .select('id, entity_type, registration_id, guild_member_id')
         .eq('guild_member_id', notes.entity_id)
         .order('created_at', { ascending: false })
         .limit(1)
         .maybeSingle();
-      if (data?.id) return data.id;
+      if (data?.id) return data as ResolvedPaymentOrder;
     }
   }
   return null;
@@ -177,17 +192,17 @@ export async function handleRazorpayWebhook(
           return jsonResponse({ ok: true, ignored: true });
         }
 
-        const paymentOrderId = await resolvePaymentOrderId(supabase, {
+        const resolvedOrder = await resolvePaymentOrder(supabase, {
           razorpayOrderId: payment.order_id || order?.id,
           notes: payment.notes ?? order?.notes,
         });
 
-        if (!paymentOrderId) {
+        if (!resolvedOrder) {
           await markEvent('ignored', 'Payment order not found in BGC');
           return jsonResponse({ ok: true, ignored: true });
         }
 
-        await confirmPaymentAndNotify(supabase, env, ctx, paymentOrderId, payment);
+        await confirmPaymentAndNotify(supabase, env, ctx, resolvedOrder.id, payment);
         await markEvent('processed');
         return jsonResponse({ ok: true });
       }
@@ -198,35 +213,47 @@ export async function handleRazorpayWebhook(
           await markEvent('ignored');
           return jsonResponse({ ok: true });
         }
-        const paymentOrderId = await resolvePaymentOrderId(supabase, {
+        const resolvedOrder = await resolvePaymentOrder(supabase, {
           razorpayOrderId: payment.order_id,
           notes: payment.notes,
         });
-        if (paymentOrderId) {
+        if (resolvedOrder) {
           const fields = extractPaymentFields(payment);
-          await supabase
+          const { data: existingPay } = await supabase
             .from('razorpay_payments')
-            .upsert(
-              {
-                payment_order_id: paymentOrderId,
-                razorpay_payment_id: fields.razorpayPaymentId,
-                razorpay_order_id: fields.razorpayOrderId,
-                amount_paise: fields.amountPaise,
-                status: 'authorized',
-                method: fields.rawMethod,
-                vpa: fields.vpa,
-                bank: fields.bank,
-                wallet: fields.wallet,
-                acquirer_rrn: fields.acquirerRrn,
-                raw_payload: payment,
-                updated_at: new Date().toISOString(),
-              },
-              { onConflict: 'razorpay_payment_id' },
-            );
+            .select('status')
+            .eq('razorpay_payment_id', fields.razorpayPaymentId)
+            .maybeSingle();
+
+          // Never downgrade an already captured or refunded payment on out-of-order delivery.
+          if (existingPay?.status !== 'captured' && existingPay?.status !== 'refunded') {
+            await supabase
+              .from('razorpay_payments')
+              .upsert(
+                {
+                  payment_order_id: resolvedOrder.id,
+                  entity_type: resolvedOrder.entity_type ?? null,
+                  registration_id: resolvedOrder.registration_id ?? null,
+                  guild_member_id: resolvedOrder.guild_member_id ?? null,
+                  razorpay_payment_id: fields.razorpayPaymentId,
+                  razorpay_order_id: fields.razorpayOrderId,
+                  amount_paise: fields.amountPaise,
+                  status: 'authorized',
+                  method: fields.rawMethod,
+                  vpa: fields.vpa,
+                  bank: fields.bank,
+                  wallet: fields.wallet,
+                  acquirer_rrn: fields.acquirerRrn,
+                  raw_payload: payment,
+                  updated_at: new Date().toISOString(),
+                },
+                { onConflict: 'razorpay_payment_id' },
+              );
+          }
           await supabase
             .from('payment_orders')
             .update({ status: 'attempted', updated_at: new Date().toISOString() })
-            .eq('id', paymentOrderId)
+            .eq('id', resolvedOrder.id)
             .eq('status', 'created');
         }
         await markEvent('processed');
@@ -238,38 +265,49 @@ export async function handleRazorpayWebhook(
         // the customer can still retry inside their 15-minute checkout window.
         const payment = envelope.payload?.payment?.entity;
         if (payment) {
-          const paymentOrderId = await resolvePaymentOrderId(supabase, {
+          const resolvedOrder = await resolvePaymentOrder(supabase, {
             razorpayOrderId: payment.order_id,
             notes: payment.notes,
           });
           const fields = extractPaymentFields(payment);
-          await supabase
+          const { data: existingPay } = await supabase
             .from('razorpay_payments')
-            .upsert(
-              {
-                payment_order_id: paymentOrderId,
-                razorpay_payment_id: fields.razorpayPaymentId,
-                razorpay_order_id: fields.razorpayOrderId,
-                amount_paise: fields.amountPaise,
-                status: 'failed',
-                method: fields.rawMethod,
-                vpa: fields.vpa,
-                bank: fields.bank,
-                wallet: fields.wallet,
-                error_code: payment.error_code ?? null,
-                error_description: payment.error_description ?? null,
-                error_source: payment.error_source ?? null,
-                error_reason: payment.error_reason ?? null,
-                raw_payload: payment,
-                updated_at: new Date().toISOString(),
-              },
-              { onConflict: 'razorpay_payment_id' },
-            );
-          if (paymentOrderId) {
+            .select('status')
+            .eq('razorpay_payment_id', fields.razorpayPaymentId)
+            .maybeSingle();
+
+          if (existingPay?.status !== 'captured' && existingPay?.status !== 'refunded') {
+            await supabase
+              .from('razorpay_payments')
+              .upsert(
+                {
+                  payment_order_id: resolvedOrder?.id ?? null,
+                  entity_type: resolvedOrder?.entity_type ?? null,
+                  registration_id: resolvedOrder?.registration_id ?? null,
+                  guild_member_id: resolvedOrder?.guild_member_id ?? null,
+                  razorpay_payment_id: fields.razorpayPaymentId,
+                  razorpay_order_id: fields.razorpayOrderId,
+                  amount_paise: fields.amountPaise,
+                  status: 'failed',
+                  method: fields.rawMethod,
+                  vpa: fields.vpa,
+                  bank: fields.bank,
+                  wallet: fields.wallet,
+                  error_code: payment.error_code ?? null,
+                  error_description: payment.error_description ?? null,
+                  error_source: payment.error_source ?? null,
+                  error_reason: payment.error_reason ?? null,
+                  raw_payload: payment,
+                  updated_at: new Date().toISOString(),
+                },
+                { onConflict: 'razorpay_payment_id' },
+              );
+          }
+          if (resolvedOrder) {
             await supabase
               .from('payment_orders')
               .update({ status: 'attempted', updated_at: new Date().toISOString() })
-              .eq('id', paymentOrderId)
+              .eq('id', resolvedOrder.id)
               .eq('status', 'created');
           }
         }
@@ -284,12 +322,12 @@ export async function handleRazorpayWebhook(
           await markEvent('ignored');
           return jsonResponse({ ok: true });
         }
-        const paymentOrderId = await resolvePaymentOrderId(supabase, {
+        const resolvedOrder = await resolvePaymentOrder(supabase, {
           paymentLinkId: plink.id,
           razorpayOrderId: plink.order_id || payment?.order_id,
           notes: plink.notes ?? payment?.notes,
         });
-        if (!paymentOrderId) {
+        if (!resolvedOrder) {
           await markEvent('ignored', 'Payment link not found in BGC');
           return jsonResponse({ ok: true });
         }
@@ -297,7 +335,7 @@ export async function handleRazorpayWebhook(
           payment = await fetchRazorpayPayment(env, plink.payments[0].payment_id);
         }
         if (payment) {
-          await confirmPaymentAndNotify(supabase, env, ctx, paymentOrderId, payment);
+          await confirmPaymentAndNotify(supabase, env, ctx, resolvedOrder.id, payment);
         }
         await markEvent('processed');
         return jsonResponse({ ok: true });
