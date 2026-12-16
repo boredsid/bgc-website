@@ -40,7 +40,7 @@ export async function handleListLeads(request: Request, env: Env, eventScope?: s
 
   let query = supabase
     .from('leads')
-    .select('id, phone, name, email, seats, event_id, last_step, source, user_agent, converted_at, registration_id, junk_at, waitlist_at, created_at, updated_at, events(name, date)');
+    .select('id, phone, name, email, seats, event_id, last_step, source, user_agent, converted_at, registration_id, junk_at, waitlist_at, created_at, updated_at, events(name, date, ends_at)');
 
   query = applyListFilters(query, url);
   if (eventScope) query = query.in('event_id', eventScope);

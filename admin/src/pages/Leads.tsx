@@ -41,10 +41,18 @@ interface Lead {
   junk_at: string | null;
   waitlist_at: string | null;
   created_at: string;
-  events: { name: string; date: string } | null;
+  events: { name: string; date: string; ends_at?: string | null } | null;
 }
 
-type DropOffTab = 'week' | 'waitlist' | 'older';
+type DropOffTab = 'week' | 'later' | 'waitlist' | 'past';
+
+/** End of the 7th calendar day from now in Bangalore time (Asia/Kolkata). */
+function endOfThisWeekIstMs(): number {
+  const istNow = new Date(Date.now() + 330 * 60_000);
+  const target = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate() + 7));
+  const ymd = target.toISOString().slice(0, 10);
+  return Date.parse(`${ymd}T23:59:59+05:30`);
+}
 
 function relativeTime(iso: string): string {
   const ms = Date.now() - new Date(iso).getTime();
@@ -120,7 +128,7 @@ export default function Leads() {
     setLoading(true);
     setError(null);
     try {
-      const since = new Date(Date.now() - 60 * 86400_000).toISOString();
+      const since = new Date(Date.now() - 90 * 86400_000).toISOString();
       const data = await fetchAdmin<{ leads: Lead[] }>(`/api/admin/leads?since=${encodeURIComponent(since)}`);
       setLeads(data.leads ?? []);
     } catch (e) {
@@ -132,26 +140,35 @@ export default function Leads() {
 
   useEffect(() => { load(); }, [load]);
 
-  const weekCutoff = Date.now() - 7 * 86400_000;
-
-  const { weekDropOffs, waitlistLeads, olderDropOffs } = useMemo(() => {
+  const { weekDropOffs, laterDropOffs, waitlistLeads, pastDropOffs } = useMemo(() => {
+    const now = Date.now();
+    const weekEndMs = endOfThisWeekIstMs();
     const wl: Lead[] = [];
     const week: Lead[] = [];
-    const older: Lead[] = [];
+    const later: Lead[] = [];
+    const past: Lead[] = [];
     for (const l of leads) {
       if (l.waitlist_at) {
         wl.push(l);
-      } else if (Date.parse(l.created_at) >= weekCutoff) {
+        continue;
+      }
+      const startMs = l.events?.date ? Date.parse(l.events.date) : NaN;
+      const endMs = l.events?.ends_at
+        ? Date.parse(l.events.ends_at)
+        : startMs;
+      if (Number.isNaN(endMs) || endMs < now) {
+        past.push(l);
+      } else if (startMs <= weekEndMs) {
         week.push(l);
       } else {
-        older.push(l);
+        later.push(l);
       }
     }
-    return { weekDropOffs: week, waitlistLeads: wl, olderDropOffs: older };
-  }, [leads, weekCutoff]);
+    return { weekDropOffs: week, laterDropOffs: later, waitlistLeads: wl, pastDropOffs: past };
+  }, [leads]);
 
   const dropOffGroupsForTab = useMemo(() => {
-    const list = tab === 'older' ? olderDropOffs : weekDropOffs;
+    const list = tab === 'past' ? pastDropOffs : tab === 'later' ? laterDropOffs : weekDropOffs;
     const map = new Map<string, { eventId: string; eventName: string; eventDate: string | null; items: Lead[] }>();
     for (const l of list) {
       const existing = map.get(l.event_id) ?? {
@@ -163,8 +180,12 @@ export default function Leads() {
       existing.items.push(l);
       map.set(l.event_id, existing);
     }
-    return [...map.values()].sort((a, b) => b.items.length - a.items.length);
-  }, [tab, weekDropOffs, olderDropOffs]);
+    return [...map.values()].sort((a, b) => {
+      const da = a.eventDate ? Date.parse(a.eventDate) : 0;
+      const db = b.eventDate ? Date.parse(b.eventDate) : 0;
+      return tab === 'past' ? db - da : da - db;
+    });
+  }, [tab, weekDropOffs, laterDropOffs, pastDropOffs]);
 
   const needsYouGroups = summary?.needs_you?.drop_off_groups ?? [];
 
@@ -248,8 +269,9 @@ export default function Leads() {
 
   const filterItems = [
     { value: 'week', label: 'This week', count: weekDropOffs.length },
+    { value: 'later', label: 'Later', count: laterDropOffs.length },
     { value: 'waitlist', label: 'Waitlist', count: waitlistLeads.length },
-    { value: 'older', label: 'Older', count: olderDropOffs.length },
+    { value: 'past', label: 'Past events', count: pastDropOffs.length },
   ];
 
   return (
@@ -363,7 +385,13 @@ export default function Leads() {
       {!loading && tab !== 'waitlist' && (
         dropOffGroupsForTab.length === 0 ? (
           <div className="fr-card p-8 text-center space-y-1">
-            <div className="font-semibold text-[#1A1A1A]">No drop-offs here</div>
+            <div className="font-semibold text-[#1A1A1A]">
+              {tab === 'week'
+                ? 'No drop-offs for events happening this week'
+                : tab === 'later'
+                  ? 'No drop-offs for later upcoming events'
+                  : 'No drop-offs for past events'}
+            </div>
             <p className="text-sm text-[#5E574C]">Everyone who started booking finished it.</p>
           </div>
         ) : (
