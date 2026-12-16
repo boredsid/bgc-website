@@ -225,11 +225,11 @@ export function ManualPaymentLinkDialog({
             </DialogHeader>
 
             <div className="space-y-3 py-1">
-              <div className="rounded-md border bg-muted/40 p-3 space-y-1">
-                <div className="text-lg font-semibold">{formatPaise(created.amount_paise)}</div>
-                <div className="text-sm font-medium">{created.title}</div>
+              <div className="fr-card-teal p-4 space-y-1">
+                <div className="sg text-[22px] font-bold text-[#1A1A1A] tabular-nums">{formatPaise(created.amount_paise)}</div>
+                <div className="text-[15px] font-semibold text-[#1A1A1A]">{created.title}</div>
                 {(created.customer_name || created.customer_phone) && (
-                  <div className="text-xs text-muted-foreground">
+                  <div className="text-[13px] text-[#1F5048]">
                     {[created.customer_name, created.customer_phone].filter(Boolean).join(' · ')}
                   </div>
                 )}
@@ -310,7 +310,7 @@ export function ManualPaymentLinkDialog({
 
             <div className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
+                <div className="min-w-0 space-y-1.5">
                   <Label htmlFor="mpl-amount">Amount (₹) *</Label>
                   <NumberInput
                     id="mpl-amount"
@@ -320,14 +320,15 @@ export function ManualPaymentLinkDialog({
                     min={1}
                     placeholder="e.g. 5000"
                     autoFocus
+                    className="h-11"
                   />
                   {amount !== null && !amountValid && (
-                    <p className="text-xs text-red-600">Enter ₹1 to ₹10,00,000 (up to 2 decimals).</p>
+                    <p className="text-[13px] text-[#991B1B]">Enter ₹1 to ₹10,00,000 (up to 2 decimals).</p>
                   )}
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label htmlFor="mpl-category">Finance category *</Label>
+                <div className="min-w-0 space-y-1.5">
+                  <Label htmlFor="mpl-category">Category *</Label>
                   <Select
                     value={categoryId}
                     onValueChange={(val) => {
@@ -335,7 +336,7 @@ export function ManualPaymentLinkDialog({
                       setCategoryTouched(true);
                     }}
                   >
-                    <SelectTrigger id="mpl-category"><SelectValue placeholder="Choose category" /></SelectTrigger>
+                    <SelectTrigger id="mpl-category" className="h-11"><SelectValue placeholder="Choose category" /></SelectTrigger>
                     <SelectContent>
                       {incomeCategories.map((c) => (
                         <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
@@ -353,39 +354,46 @@ export function ManualPaymentLinkDialog({
                   onChange={(e) => setTitle(e.target.value)}
                   maxLength={200}
                   placeholder="e.g. Corporate Game Night — Acme Corp, or Catan purchase"
+                  className="h-11"
                 />
-                <p className="text-xs text-muted-foreground">
-                  Shown to the payer on Razorpay and used as the Finance transaction title.
+                <p className="text-[13px] text-[#5E574C]">
+                  Shown to the payer on Razorpay and used as the ledger title.
                 </p>
               </div>
 
               <div className="space-y-1.5">
                 <Label>Link expiry</Label>
-                <div className="flex flex-wrap gap-1.5">
-                  {EXPIRY_OPTIONS.map((opt) => (
-                    <Button
-                      key={opt.label}
-                      type="button"
-                      size="sm"
-                      variant={expiresInDays === opt.days ? 'default' : 'outline'}
-                      onClick={() => setExpiresInDays(opt.days)}
-                    >
-                      {opt.label}
-                    </Button>
-                  ))}
+                <div className="flex flex-wrap gap-2">
+                  {EXPIRY_OPTIONS.map((opt) => {
+                    const active = expiresInDays === opt.days;
+                    return (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() => setExpiresInDays(opt.days)}
+                        className={`min-h-[36px] px-3.5 rounded-full border text-[13px] font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#1A1A1A] text-[#FFF8F0] border-[#1A1A1A]'
+                            : 'bg-white text-[#1A1A1A] border-[#CDBFA9] hover:bg-[#FBF7F1]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
-              <div className="rounded-md border p-3 space-y-3">
+              <div className="fr-card p-4 space-y-3">
                 <div className="flex items-center justify-between">
-                  <div className="text-xs font-medium text-muted-foreground">
-                    Payer details (optional — prefills Razorpay checkout)
+                  <div className="fr-lbl">
+                    Payer details (optional)
                   </div>
-                  {lookingUpPhone && <span className="text-xs text-muted-foreground">Looking up…</span>}
+                  {lookingUpPhone && <span className="text-[12px] text-[#5E574C]">Looking up…</span>}
                 </div>
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <Label htmlFor="mpl-phone" className="text-xs">Phone</Label>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="min-w-0 space-y-1.5">
+                    <Label htmlFor="mpl-phone" className="text-[13px]">Phone</Label>
                     <Input
                       id="mpl-phone"
                       type="tel"
@@ -394,11 +402,11 @@ export function ManualPaymentLinkDialog({
                       placeholder="10-digit mobile"
                     />
                     {!phoneValid && (
-                      <p className="text-[11px] text-red-600">Enter a 10-digit mobile number.</p>
+                      <p className="text-[12px] text-[#991B1B]">Enter a 10-digit mobile number.</p>
                     )}
                   </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="mpl-name" className="text-xs">Name</Label>
+                  <div className="min-w-0 space-y-1.5">
+                    <Label htmlFor="mpl-name" className="text-[13px]">Name</Label>
                     <Input
                       id="mpl-name"
                       value={customerName}
@@ -407,8 +415,8 @@ export function ManualPaymentLinkDialog({
                     />
                   </div>
                 </div>
-                <div className="space-y-1">
-                  <Label htmlFor="mpl-email" className="text-xs">Email (also sends BGC payment receipt)</Label>
+                <div className="min-w-0 space-y-1.5">
+                  <Label htmlFor="mpl-email" className="text-[13px]">Email (also sends BGC payment receipt)</Label>
                   <Input
                     id="mpl-email"
                     type="email"
@@ -417,28 +425,30 @@ export function ManualPaymentLinkDialog({
                     placeholder="Optional"
                   />
                   {!emailValid && (
-                    <p className="text-[11px] text-red-600">Enter a valid email address.</p>
+                    <p className="text-[12px] text-[#991B1B]">Enter a valid email address.</p>
                   )}
                 </div>
 
                 {(phoneDigits.length >= 10 || customerEmail.trim()) && (
-                  <div className="flex flex-wrap gap-4 pt-1 text-xs">
+                  <div className="flex flex-wrap gap-4 pt-1 text-[13px]">
                     {phoneDigits.length >= 10 && (
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={notifySms}
                           onChange={(e) => setNotifySms(e.target.checked)}
+                          className="accent-[#1A1A1A]"
                         />
                         <span>Send SMS via Razorpay</span>
                       </label>
                     )}
                     {customerEmail.trim() && emailValid && (
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={notifyEmail}
                           onChange={(e) => setNotifyEmail(e.target.checked)}
+                          className="accent-[#1A1A1A]"
                         />
                         <span>Send Email via Razorpay</span>
                       </label>
@@ -450,17 +460,17 @@ export function ManualPaymentLinkDialog({
               <div>
                 <button
                   type="button"
-                  className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                  className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#5E574C] hover:text-[#1A1A1A] cursor-pointer"
                   onClick={() => setShowMore((v) => !v)}
                 >
-                  {showMore ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                  Link to event / corporate event or add internal notes
+                  {showMore ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                  Link to event / corporate showcase or add notes
                 </button>
                 {showMore && (
-                  <div className="mt-2.5 space-y-3 rounded-md border p-3">
-                    <div className="grid gap-2.5 sm:grid-cols-2">
-                      <div className="space-y-1">
-                        <Label className="text-xs">Community event (optional)</Label>
+                  <div className="mt-2.5 fr-card p-4 space-y-3">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="min-w-0 space-y-1.5">
+                        <Label className="text-[13px]">Community event (optional)</Label>
                         <Select
                           value={eventId || 'none'}
                           onValueChange={(v) => setEventId(v === 'none' ? '' : v)}
@@ -474,8 +484,8 @@ export function ManualPaymentLinkDialog({
                           </SelectContent>
                         </Select>
                       </div>
-                      <div className="space-y-1">
-                        <Label className="text-xs">Corporate event (optional)</Label>
+                      <div className="min-w-0 space-y-1.5">
+                        <Label className="text-[13px]">Corporate showcase (optional)</Label>
                         <Select
                           value={corporateEventId || 'none'}
                           onValueChange={(v) => {
@@ -498,14 +508,14 @@ export function ManualPaymentLinkDialog({
                         </Select>
                       </div>
                     </div>
-                    <div className="space-y-1">
-                      <Label htmlFor="mpl-notes" className="text-xs">Internal notes (not shown to payer)</Label>
+                    <div className="min-w-0 space-y-1.5">
+                      <Label htmlFor="mpl-notes" className="text-[13px]">Internal notes (not shown to payer)</Label>
                       <Textarea
                         id="mpl-notes"
                         rows={2}
                         value={notes}
                         onChange={(e) => setNotes(e.target.value)}
-                        placeholder="Invoice number, deposit terms, etc."
+                        placeholder="Invoice number, deposit terms…"
                       />
                     </div>
                   </div>

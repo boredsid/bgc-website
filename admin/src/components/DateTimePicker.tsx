@@ -42,25 +42,25 @@ export function DateTimePicker({ value, onChange, className, dateOnly, emptyTime
         type="date"
         value={date}
         onChange={(e) => onChange(combine(e.target.value, '00:00'))}
-        className={`min-w-0 ${className || ''}`}
+        className={`h-11 min-w-0 text-sm ${className || ''}`}
       />
     );
   }
 
   return (
-    <div className={`grid grid-cols-1 sm:grid-cols-2 gap-2 ${className || ''}`}>
+    <div className={`grid grid-cols-2 gap-3 ${className || ''}`}>
       <Input
         aria-label="Date"
         type="date"
         value={date}
         onChange={(e) => onChange(combine(e.target.value, time || '00:00'))}
-        className="min-w-0"
+        className="h-11 min-w-0 text-sm"
       />
       <select
         aria-label="Time"
         value={time}
         onChange={(e) => onChange(combine(date, e.target.value))}
-        className="flex h-10 w-full min-w-0 rounded-xl border border-input bg-white px-3 py-1.5 text-base shadow-xs md:text-sm"
+        className="flex h-11 w-full min-w-0 rounded-xl border border-input bg-white px-3 py-1.5 text-sm text-[#1A1A1A] shadow-xs outline-none focus-visible:border-primary focus-visible:ring-[3px] focus-visible:ring-ring/35"
       >
         <option value="">{emptyTimeLabel || '—'}</option>
         {TIMES.map((t) => <option key={t} value={t}>{t}</option>)}

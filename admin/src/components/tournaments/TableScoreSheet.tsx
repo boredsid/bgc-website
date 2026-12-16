@@ -414,28 +414,32 @@ export function TableScoreSheet({
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent
           side="bottom"
-          className="!h-[92vh] md:!h-full md:!right-0 md:!left-auto md:!top-0 md:!bottom-0 md:!w-full md:!max-w-xl rounded-t-xl md:rounded-none flex flex-col p-0 gap-0"
+          className="!h-[95dvh] md:!h-full md:!right-0 md:!left-auto md:!top-0 md:!bottom-0 md:!w-full md:!max-w-xl rounded-t-[20px] md:rounded-none flex flex-col p-0 gap-0 bg-[#FFF8F0] border-l border-[#E8DECF]"
         >
-          <SheetHeader className="px-4 pt-4 md:px-6 md:pt-6 pb-3 border-b">
+          <SheetHeader className="px-4 pt-4 md:px-6 md:pt-5 pb-3.5 border-b border-[#E8DECF] bg-white shrink-0">
             <div className="flex items-center gap-2 pr-8 flex-wrap">
-              <Badge variant="outline">{headerRoundBadge}</Badge>
-              {format !== 'open_play' && <Badge variant="outline">Table {table.table_number}</Badge>}
-              <Badge variant="secondary">{scoringMeta.label}</Badge>
+              <Badge variant="outline" className="bg-[#F5EFE5] border-[#E3D8C6] text-[#3B362F]">{headerRoundBadge}</Badge>
+              {format !== 'open_play' && (
+                <Badge variant="outline" className="bg-[#F5EFE5] border-[#E3D8C6] text-[#3B362F]">
+                  Table {table.table_number}
+                </Badge>
+              )}
+              <Badge variant="secondary" className="bg-[#E3EFEC] text-[#1F5048] border-0">{scoringMeta.label}</Badge>
               {koAdvances !== null && (
-                <Badge variant="outline" className="border-primary/40 text-primary">
+                <Badge variant="outline" className="border-[#F4C9A3] bg-[#FFF4EA] text-[#9A3F05]">
                   Top {koAdvances} advance{koAdvances === 1 ? 's' : ''}
                 </Badge>
               )}
             </div>
-            <SheetTitle className="text-lg">{table.game_title}</SheetTitle>
-            <SheetDescription>{scoringMeta.description}</SheetDescription>
+            <SheetTitle className="sg text-[22px] font-bold text-[#1A1A1A] mt-1">{table.game_title}</SheetTitle>
+            <SheetDescription className="text-[14px] text-[#5E574C]">{scoringMeta.description}</SheetDescription>
           </SheetHeader>
 
           <div className="flex-1 overflow-y-auto px-4 md:px-6 py-4 space-y-4">
             {serverError && (
               <div
                 role="alert"
-                className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2.5 text-xs text-destructive flex items-start gap-2"
+                className="rounded-[12px] border border-[#E9B4B4] bg-[#FEE2E2] px-3.5 py-2.5 text-[13px] text-[#7F1D1D] flex items-start gap-2"
               >
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>{serverError}</span>
@@ -449,7 +453,7 @@ export function TableScoreSheet({
               table.scoring_type === 'team_vp' ||
               table.scoring_type === 'individual_rank') && (
               <div
-                className="rounded-md border bg-muted/40 px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
+                className="fr-card-teal px-3.5 py-2.5 text-[13px] text-[#1F5048] flex flex-wrap items-center justify-between gap-2"
                 data-testid="live-summary-bar"
               >
                 {isMatchPoints && rrCfg ? (
@@ -1041,42 +1045,40 @@ export function TableScoreSheet({
             )}
 
             {/* Optional table notes */}
-            <div className="pt-2 border-t">
-              <Label htmlFor="table-score-notes" className="text-xs text-muted-foreground">
-                Table notes (optional)
+            <div className="pt-3 border-t border-[#E8DECF] space-y-1.5">
+              <Label htmlFor="table-score-notes">
+                Note (optional)
               </Label>
               <Input
                 id="table-score-notes"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Tie-breaker note, rule ruling, etc."
-                className="mt-1"
+                placeholder="Tie-breaker, rule ruling…"
               />
             </div>
           </div>
 
           <div
-            className="border-t bg-background px-4 md:px-6 py-3 flex items-center justify-between gap-2"
+            className="border-t border-[#E8DECF] bg-white px-4 md:px-6 py-3 flex items-center justify-between gap-2 shrink-0"
             style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))' }}
           >
             <div>
               {table.scored_at && format !== 'open_play' && (
                 <Button
                   type="button"
-                  variant="ghost"
+                  variant="destructive"
                   size="sm"
-                  className="text-destructive hover:text-destructive"
                   onClick={() => setConfirmClearOpen(true)}
                   disabled={saving || clearing}
                 >
-                  <Trash2 className="h-4 w-4 mr-1" /> Clear scores
+                  <Trash2 className="h-4 w-4" /> Clear scores
                 </Button>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 ml-auto">
               <Button
                 type="button"
-                variant="ghost"
+                variant="outline"
                 onClick={() => onOpenChange(false)}
                 disabled={saving}
               >
@@ -1099,13 +1101,13 @@ export function TableScoreSheet({
           <DialogHeader>
             <DialogTitle>Clear Table {table.table_number} scores?</DialogTitle>
           </DialogHeader>
-          <p className="text-sm text-muted-foreground">
-            This will remove all entered scores for {table.game_title} in Round{' '}
-            {table.round_number} and recalculate tournament standings.
+          <p className="text-[14px] text-[#5E574C] leading-relaxed">
+            This removes all entered scores for {table.game_title} in Round{' '}
+            {table.round_number} and recalculates tournament standings.
           </p>
-          <DialogFooter>
+          <DialogFooter className="gap-2">
             <Button
-              variant="ghost"
+              variant="outline"
               onClick={() => setConfirmClearOpen(false)}
               disabled={clearing}
             >

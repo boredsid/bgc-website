@@ -158,9 +158,9 @@ export function FinanceReconcileDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
-          <div className="flex gap-2">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+        <div className="fr-card-needs p-3.5 text-[14px] text-[#7A3806]">
+          <div className="flex gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#9A3F05]" />
             <span>
               Do not select a payment already represented by an imported Income row. That would count the same income twice.
             </span>
@@ -168,7 +168,7 @@ export function FinanceReconcileDialog({
         </div>
 
         <div className="grid gap-3 sm:grid-cols-3">
-          <div>
+          <div className="min-w-0 space-y-1.5">
             <Label>Received in</Label>
             <Select value={accountId} onValueChange={setAccountId} disabled={saving}>
               <SelectTrigger><SelectValue placeholder="Choose account" /></SelectTrigger>
@@ -181,7 +181,7 @@ export function FinanceReconcileDialog({
               </SelectContent>
             </Select>
           </div>
-          <div>
+          <div className="min-w-0 space-y-1.5">
             <Label>Payment method</Label>
             <Select value={method} onValueChange={(value) => setMethod(value as FinancePaymentMethod)} disabled={saving}>
               <SelectTrigger><SelectValue /></SelectTrigger>
@@ -194,7 +194,7 @@ export function FinanceReconcileDialog({
               </SelectContent>
             </Select>
           </div>
-          <div>
+          <div className="min-w-0 space-y-1.5">
             <Label>Payment date</Label>
             <Select value={dateRule} onValueChange={(value) => setDateRule(value as 'source' | 'chosen')} disabled={saving}>
               <SelectTrigger><SelectValue /></SelectTrigger>
@@ -206,53 +206,54 @@ export function FinanceReconcileDialog({
           </div>
         </div>
         {dateRule === 'chosen' && (
-          <div className="max-w-48">
+          <div className="max-w-48 space-y-1.5">
             <Label>Chosen date</Label>
             <Input type="date" value={chosenDate} onChange={(event) => setChosenDate(event.target.value)} disabled={saving} />
           </div>
         )}
 
-        <div className="rounded-md border">
-          <div className="flex items-center gap-3 border-b bg-muted/30 px-3 py-2 text-sm">
+        <div className="fr-card overflow-hidden">
+          <div className="flex items-center gap-3 border-b border-[#F0E8DC] bg-[#FBF7F1] px-3.5 py-2.5 text-[14px]">
             <Checkbox
               checked={allSelected ? true : selected.size > 0 ? 'indeterminate' : false}
               onCheckedChange={(checked) => setSelected(checked ? new Set(rows.map((row) => row.key)) : new Set())}
               aria-label="Select all legacy payments"
               disabled={saving}
             />
-            <span className="font-medium">{selected.size} of {rows.length} selected</span>
+            <span className="font-semibold text-[#1A1A1A]">{selected.size} of {rows.length} selected</span>
           </div>
-          <div className="max-h-64 overflow-y-auto divide-y">
+          <div className="max-h-64 overflow-y-auto divide-y divide-[#F0E8DC]">
             {rows.map((row) => (
-              <label key={row.key} className="flex cursor-pointer items-center gap-3 px-3 py-2.5 text-sm">
+              <label key={row.key} className="flex cursor-pointer items-center gap-3 px-3.5 py-2.5 text-[14px] hover:bg-[#FBF7F1]">
                 <Checkbox
                   checked={selected.has(row.key)}
                   onCheckedChange={(checked) => toggle(row.key, checked === true)}
                   disabled={saving}
                 />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{row.label}</span>
-                  <span className="block truncate text-xs text-muted-foreground">
+                  <span className="block truncate font-semibold text-[#1A1A1A]">{row.label}</span>
+                  <span className="block truncate text-[12px] text-[#5E574C]">
                     {row.detail} · {row.sourceDate}
                   </span>
                 </span>
-                <span className="font-medium">₹{row.amount.toLocaleString('en-IN')}</span>
+                <span className="sg font-bold text-[#1A1A1A] tabular-nums">₹{row.amount.toLocaleString('en-IN')}</span>
               </label>
             ))}
           </div>
         </div>
 
-        <label className="flex items-start gap-2 text-sm">
+        <label className="flex items-start gap-2.5 text-[14px] cursor-pointer">
           <Checkbox
             checked={duplicateChecked}
             onCheckedChange={(checked) => setDuplicateChecked(checked === true)}
             disabled={saving}
+            className="mt-0.5"
           />
-          <span>I checked that the selected payments are not already included in imported income.</span>
+          <span className="text-[#3B362F]">I checked that the selected payments are not already included in imported income.</span>
         </label>
 
-        <DialogFooter>
-          <Button variant="ghost" onClick={onClose} disabled={saving}>Cancel</Button>
+        <DialogFooter className="gap-2">
+          <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
           <Button
             onClick={reconcile}
             disabled={saving || selected.size === 0 || !accountId || !duplicateChecked || (dateRule === 'chosen' && !chosenDate)}

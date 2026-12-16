@@ -24,7 +24,7 @@ export function BulkConfirmDialog({ open, title, count, sampleNames, confirmLabe
         </DialogHeader>
         <p className="text-sm text-muted-foreground">{description}</p>
         <DialogFooter>
-          <Button variant="ghost" onClick={onCancel}>Keep</Button>
+          <Button variant="outline" onClick={onCancel}>Keep</Button>
           <Button variant="destructive" onClick={onConfirm}>{confirmLabel}</Button>
         </DialogFooter>
       </DialogContent>

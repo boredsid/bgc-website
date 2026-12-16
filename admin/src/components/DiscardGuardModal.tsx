@@ -18,7 +18,7 @@ export function DiscardGuardModal({ open, onCancel, onDiscard }: Props) {
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <Button variant="ghost" onClick={onCancel}>Keep editing</Button>
+          <Button variant="outline" onClick={onCancel}>Keep editing</Button>
           <Button variant="destructive" onClick={onDiscard}>Discard</Button>
         </DialogFooter>
       </DialogContent>

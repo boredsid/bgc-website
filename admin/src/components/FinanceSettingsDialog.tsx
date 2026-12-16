@@ -83,27 +83,27 @@ export function FinanceSettingsDialog({ open, accounts, categories, onClose, onC
         <DialogHeader><DialogTitle>Finance settings</DialogTitle></DialogHeader>
         <section className="space-y-3">
           <div>
-            <h3 className="font-medium">Accounts</h3>
-            <p className="text-xs text-muted-foreground">Where BGC money is received or spent.</p>
+            <h3 className="fr-lbl">Accounts</h3>
+            <p className="text-[13px] text-[#5E574C] mt-0.5">Where BGC money is received or spent.</p>
           </div>
           <div className="space-y-2">
             {accounts.map((account) => (
-              <div key={account.id} className="flex flex-wrap items-center gap-2 rounded-md border p-2">
+              <div key={account.id} className="fr-card flex flex-wrap items-center gap-2 p-3">
                 <div className="min-w-0 flex-1">
-                  <div className="font-medium truncate flex items-center gap-1.5">
+                  <div className="font-semibold text-[#1A1A1A] truncate flex items-center gap-2">
                     <span className="truncate">{account.name}</span>
                     {account.system_role === 'razorpay_clearing' && (
-                      <span className="rounded-full bg-blue-100 text-blue-800 px-2 py-0.5 text-[10px] font-medium shrink-0">
+                      <span className="rounded-full bg-[#F5EFE5] text-[#3B362F] px-2.5 py-0.5 text-[11px] font-bold shrink-0">
                         Razorpay clearing
                       </span>
                     )}
                     {account.system_role === 'primary_bank' && (
-                      <span className="rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-medium shrink-0">
+                      <span className="rounded-full bg-[#E3EFEC] text-[#1F5048] px-2.5 py-0.5 text-[11px] font-bold shrink-0">
                         Settlement bank
                       </span>
                     )}
                   </div>
-                  <div className="text-xs text-muted-foreground">
+                  <div className="text-[12px] text-[#5E574C] mt-0.5">
                     {ACCOUNT_TYPE_LABELS[account.account_type] ?? account.account_type}
                     {account.is_default ? ' · default for guest confirmations' : ''}
                     {account.system_role === 'razorpay_clearing' ? ' · holds online payments until settled' : ''}
@@ -136,9 +136,9 @@ export function FinanceSettingsDialog({ open, accounts, categories, onClose, onC
               </div>
             ))}
           </div>
-          <div className="grid gap-2 sm:grid-cols-[1fr_160px_auto]">
-            <div><Label>New account</Label><Input value={accountName} onChange={(event) => setAccountName(event.target.value)} /></div>
-            <div>
+          <div className="grid gap-2.5 sm:grid-cols-[1fr_160px_auto]">
+            <div className="min-w-0 space-y-1.5"><Label>New account</Label><Input value={accountName} onChange={(event) => setAccountName(event.target.value)} /></div>
+            <div className="min-w-0 space-y-1.5">
               <Label>Type</Label>
               <Select value={accountType} onValueChange={(value) => setAccountType(value as FinanceAccount['account_type'])}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
@@ -153,21 +153,21 @@ export function FinanceSettingsDialog({ open, accounts, categories, onClose, onC
           </div>
         </section>
 
-        <section className="space-y-3 border-t pt-4">
+        <section className="space-y-3 border-t border-[#E8DECF] pt-4">
           <div>
-            <h3 className="font-medium">Categories</h3>
-            <p className="text-xs text-muted-foreground">Existing categories stay available for historical reporting.</p>
+            <h3 className="fr-lbl">Categories</h3>
+            <p className="text-[13px] text-[#5E574C] mt-0.5">Existing categories stay available for historical reporting.</p>
           </div>
           <div className="flex flex-wrap gap-1.5">
             {categories.map((category) => (
-              <span key={category.id} className="rounded-full border px-2 py-1 text-xs">
+              <span key={category.id} className="rounded-full border border-[#E3D8C6] bg-white px-2.5 py-1 text-[12px] font-medium text-[#3B362F]">
                 {category.name} · {category.transaction_type}
               </span>
             ))}
           </div>
-          <div className="grid gap-2 sm:grid-cols-[1fr_140px_auto]">
-            <div><Label>New category</Label><Input value={categoryName} onChange={(event) => setCategoryName(event.target.value)} /></div>
-            <div>
+          <div className="grid gap-2.5 sm:grid-cols-[1fr_140px_auto]">
+            <div className="min-w-0 space-y-1.5"><Label>New category</Label><Input value={categoryName} onChange={(event) => setCategoryName(event.target.value)} /></div>
+            <div className="min-w-0 space-y-1.5">
               <Label>For</Label>
               <Select value={categoryType} onValueChange={(value) => setCategoryType(value as 'income' | 'expense')}>
                 <SelectTrigger><SelectValue /></SelectTrigger>

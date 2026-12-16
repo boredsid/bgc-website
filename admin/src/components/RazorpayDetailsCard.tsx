@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { NumberInput } from '@/components/NumberInput';
+import { StatusChip } from '@/components/fr';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { formatInr, formatPaise, isValidDecimalRupee } from '@/lib/currency';
 import { toast } from 'sonner';
@@ -36,12 +37,12 @@ function describePaymentInstrument(p: RazorpayPaymentSummary): string {
 
 function describeAttentionReason(reason: string | null): string {
   if (reason === 'late_auth_sold_out') {
-    return 'Payment arrived after the checkout hold expired and the event is now at capacity.';
+    return 'Payment arrived after the checkout hold expired and the event is now full.';
   }
   if (reason === 'late_auth_cancelled') {
     return 'Payment arrived after this booking had already been cancelled.';
   }
-  return reason || 'Payment needs manual admin review.';
+  return reason || 'Payment needs a quick admin decision.';
 }
 
 export function RazorpayRefundDialog({
@@ -103,87 +104,138 @@ export function RazorpayRefundDialog({
     }
   }
 
+  const targetAmountLabel = partialMode === 'partial' && amountRupees && !invalid
+    ? formatInr(amountRupees)
+    : formatPaise(refundablePaise);
+
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next && !saving) onClose(); }}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-[460px] max-h-[92vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Issue Razorpay refund</DialogTitle>
+          <span className="fr-lbl">Razorpay refund</span>
+          <DialogTitle>Refund {customerName}</DialogTitle>
           <DialogDescription>
-            {customerName} · {razorpayPaymentId}
+            Back to their original UPI / card · <span className="font-mono text-[13px]">{razorpayPaymentId}</span>
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-3">
-          <div className="flex gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant={partialMode === 'full' ? 'default' : 'outline'}
-              onClick={() => { setPartialMode('full'); setAmountRupees(refundablePaise / 100); }}
-            >
-              Full ({formatPaise(refundablePaise)})
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={partialMode === 'partial' ? 'default' : 'outline'}
-              onClick={() => setPartialMode('partial')}
-            >
-              Partial amount
-            </Button>
-          </div>
-          {partialMode === 'partial' && (
-            <div>
-              <Label>Amount (₹)</Label>
-              <NumberInput value={amountRupees} onChange={setAmountRupees} allowRupees aria-label="Refund amount" />
-              {invalid && (
-                <div className="text-xs text-destructive mt-1">
-                  Enter between ₹0.01 and {formatPaise(refundablePaise)} (max 2 decimal places).
+
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <div className="fr-lbl">How much</div>
+            <div className="space-y-2">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={partialMode === 'full'}
+                onClick={() => { setPartialMode('full'); setAmountRupees(refundablePaise / 100); }}
+                className={`w-full text-left rounded-[12px] border p-3.5 flex items-start gap-3 transition-colors cursor-pointer ${
+                  partialMode === 'full'
+                    ? 'border-2 border-[#1A1A1A] bg-[#FBF7F1]'
+                    : 'border-[#CDBFA9] bg-white hover:bg-[#FBF7F1]'
+                }`}
+              >
+                <span className="mt-0.5 size-5 rounded-full border-2 border-[#1A1A1A] flex items-center justify-center shrink-0">
+                  {partialMode === 'full' && <span className="size-2.5 rounded-full bg-[#1A1A1A]" />}
+                </span>
+                <div>
+                  <div className="text-[15px] font-semibold text-[#1A1A1A]">
+                    All of it · {formatPaise(refundablePaise)}
+                  </div>
+                  <div className="text-[13px] text-[#5E574C]">Full refundable amount</div>
                 </div>
-              )}
-            </div>
-          )}
-          <div className="space-y-1.5">
-            <Label>Speed</Label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setSpeed('normal')}
-                className={`rounded-md border p-2 text-left text-xs ${
-                  speed === 'normal' ? 'border-primary bg-primary/5 font-medium' : 'text-muted-foreground'
+              </button>
+
+              <div
+                onClick={() => setPartialMode('partial')}
+                className={`w-full text-left rounded-[12px] border p-3.5 transition-colors cursor-pointer ${
+                  partialMode === 'partial'
+                    ? 'border-2 border-[#1A1A1A] bg-[#FBF7F1]'
+                    : 'border-[#CDBFA9] bg-white hover:bg-[#FBF7F1]'
                 }`}
               >
-                <div>Normal (Free)</div>
-                <div className="text-[11px] font-normal text-muted-foreground">5–7 business days</div>
+                <div className="flex items-start gap-3">
+                  <span className="mt-0.5 size-5 rounded-full border-2 border-[#1A1A1A] flex items-center justify-center shrink-0">
+                    {partialMode === 'partial' && <span className="size-2.5 rounded-full bg-[#1A1A1A]" />}
+                  </span>
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div>
+                      <div className="text-[15px] font-semibold text-[#1A1A1A]">Part of it</div>
+                      <div className="text-[13px] text-[#5E574C]">Up to {formatPaise(refundablePaise)}</div>
+                    </div>
+                    {partialMode === 'partial' && (
+                      <div className="space-y-1" onClick={(e) => e.stopPropagation()}>
+                        <NumberInput
+                          value={amountRupees}
+                          onChange={setAmountRupees}
+                          allowRupees
+                          aria-label="Refund amount"
+                        />
+                        {invalid && (
+                          <div className="text-[13px] text-[#991B1B]">
+                            Enter between ₹0.01 and {formatPaise(refundablePaise)} (max 2 decimal places).
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="fr-lbl">How fast</div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={speed === 'normal'}
+                onClick={() => setSpeed('normal')}
+                className={`rounded-[12px] border p-3 text-left transition-colors cursor-pointer ${
+                  speed === 'normal'
+                    ? 'border-2 border-[#1A1A1A] bg-[#FBF7F1]'
+                    : 'border-[#CDBFA9] bg-white hover:bg-[#FBF7F1]'
+                }`}
+              >
+                <div className="text-[14px] font-semibold text-[#1A1A1A]">Normal · free</div>
+                <div className="text-[12px] text-[#5E574C] mt-0.5">5–7 working days</div>
               </button>
               <button
                 type="button"
+                role="radio"
+                aria-checked={speed === 'optimum'}
                 onClick={() => setSpeed('optimum')}
-                className={`rounded-md border p-2 text-left text-xs ${
-                  speed === 'optimum' ? 'border-primary bg-primary/5 font-medium' : 'text-muted-foreground'
+                className={`rounded-[12px] border p-3 text-left transition-colors cursor-pointer ${
+                  speed === 'optimum'
+                    ? 'border-2 border-[#1A1A1A] bg-[#FBF7F1]'
+                    : 'border-[#CDBFA9] bg-white hover:bg-[#FBF7F1]'
                 }`}
               >
-                <div>Instant (Optimum)</div>
-                <div className="text-[11px] font-normal text-muted-foreground">Minutes · extra fee</div>
+                <div className="text-[14px] font-semibold text-[#1A1A1A]">Instant</div>
+                <div className="text-[12px] text-[#5E574C] mt-0.5">Minutes · Razorpay fee</div>
               </button>
             </div>
           </div>
-          <div>
+
+          <div className="space-y-1.5">
             <Label>Reason (optional)</Label>
             <Input
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="e.g. Partial seat reduction or sold-out late payment"
+              placeholder="e.g. Partial seat reduction or late payment"
               maxLength={200}
             />
           </div>
-          <div className="rounded bg-amber-50 border border-amber-200 px-2.5 py-2 text-xs text-amber-900">
-            Razorpay&apos;s original gateway processing fee is non-refundable. The refund will be logged in Finance once processed.
+
+          <div className="fr-card-needs px-3.5 py-2.5 text-[13px] text-[#7A3806]">
+            Razorpay’s original gateway fee is non-refundable. The ledger records this refund automatically once processed.
           </div>
         </div>
-        <DialogFooter>
-          <Button variant="ghost" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button variant="destructive" onClick={submit} disabled={saving || invalid}>
-            {saving ? 'Refunding…' : 'Send refund'}
+
+        <DialogFooter className="gap-2">
+          <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button onClick={submit} disabled={saving || invalid}>
+            {saving ? 'Refunding…' : `Refund ${targetAmountLabel}`}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -311,7 +363,7 @@ export function RazorpayDetailsCard({
       await fetchAdmin(`/api/admin/payments/${encodeURIComponent(paymentId)}/force-confirm`, {
         method: 'POST',
       });
-      toast.success('Squeezed in & confirmed! Confirmation email sent.');
+      toast.success('Seated & confirmed! Confirmation email sent.');
       onChanged();
     } catch (err) {
       showApiError(err);
@@ -325,18 +377,16 @@ export function RazorpayDetailsCard({
     : 0;
 
   return (
-    <div className="rounded-md border bg-muted/20 p-3 space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-sm font-medium flex items-center gap-2">
-          <span>Online Payment</span>
+    <div className="fr-card p-4 space-y-3">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2">
+          <span className="fr-lbl">Online payment</span>
           {paymentProvider === 'razorpay' && (
-            <span className="rounded-full bg-blue-100 text-blue-800 px-2 py-0.5 text-[11px] font-medium">
-              Razorpay
-            </span>
+            <StatusChip tone="neutral">Razorpay</StatusChip>
           )}
         </div>
         {paymentExpiresAt && status === 'pending' && (
-          <span className="text-xs text-muted-foreground">
+          <span className="text-[13px] text-[#5E574C]">
             Hold until {new Date(paymentExpiresAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
           </span>
         )}
@@ -346,37 +396,40 @@ export function RazorpayDetailsCard({
       {attentionPayments.map((p) => {
         const payRefundable = Math.max(0, p.amount_paise - (p.amount_refunded_paise || 0));
         return (
-          <div key={p.id} className="rounded-md border border-amber-300 bg-amber-50 p-3 space-y-2 text-xs text-amber-950">
-            <div className="flex items-start gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700 mt-0.5" />
-              <div className="space-y-0.5">
-                <div className="font-semibold">Needs admin review ({formatPaise(p.amount_paise)} received)</div>
-                <div>{describeAttentionReason(p.attention_reason)}</div>
-                <div className="text-amber-800">
-                  Payment ID: <code className="font-mono">{p.razorpay_payment_id}</code> ({describePaymentInstrument(p)})
+          <div key={p.id} className="fr-card-needs p-3.5 space-y-2.5 text-[14px]">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[#9A3F05] mt-0.5" />
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-semibold text-[#1A1A1A]">
+                  Needs you · {formatPaise(p.amount_paise)} held
+                </div>
+                <div className="text-[#3B362F] text-[13px]">{describeAttentionReason(p.attention_reason)}</div>
+                <div className="text-[12px] text-[#5E574C] break-all">
+                  <code className="font-mono">{p.razorpay_payment_id}</code> ({describePaymentInstrument(p)})
                 </div>
               </div>
             </div>
             {!isGuest && (
-              <div className="flex flex-wrap gap-2 pt-1">
+              <div className="flex flex-wrap gap-2">
                 <Button
                   type="button"
                   size="sm"
+                  variant="decision"
                   onClick={() => forceConfirm(p.razorpay_payment_id)}
                   disabled={forceConfirmingId === p.razorpay_payment_id}
                 >
-                  <Check className="h-3.5 w-3.5 mr-1" />
-                  {forceConfirmingId === p.razorpay_payment_id ? 'Confirming…' : 'Squeeze in & Confirm'}
+                  <Check className="h-3.5 w-3.5" />
+                  {forceConfirmingId === p.razorpay_payment_id ? 'Confirming…' : 'Seat & confirm'}
                 </Button>
                 {payRefundable > 0 && (
                   <Button
                     type="button"
                     size="sm"
-                    variant="destructive"
+                    variant="outline"
                     onClick={() => setRefundDialogPayment(p)}
                   >
-                    <RotateCcw className="h-3.5 w-3.5 mr-1" />
-                    Refund via Razorpay
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Refund {formatPaise(payRefundable)}
                   </Button>
                 )}
               </div>
@@ -387,73 +440,73 @@ export function RazorpayDetailsCard({
 
       {/* Captured payment breakdown */}
       {capturedPayment && (
-        <div className="space-y-1.5 text-xs">
+        <div className="space-y-2 text-[14px]">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">Method</span>
-            <span className="font-medium">{describePaymentInstrument(capturedPayment)}</span>
+            <span className="text-[#5E574C]">Paid via</span>
+            <span className="font-semibold text-[#1A1A1A] text-right">{describePaymentInstrument(capturedPayment)}</span>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">Payment ID</span>
-            <span className="inline-flex items-center gap-1 font-mono">
+            <span className="text-[#5E574C]">Payment ID</span>
+            <span className="inline-flex items-center gap-1.5 font-mono text-[13px] text-[#1A1A1A]">
               {capturedPayment.razorpay_payment_id}
               <button
                 type="button"
-                className="p-0.5 text-muted-foreground hover:text-foreground"
+                className="p-1 text-[#5E574C] hover:text-[#1A1A1A] cursor-pointer"
                 title="Copy Payment ID"
                 onClick={() => copyText(capturedPayment.razorpay_payment_id, 'Payment ID')}
               >
-                <Copy className="h-3 w-3" />
+                <Copy className="h-3.5 w-3.5" />
               </button>
               {!isGuest && (
                 <a
                   href={`https://dashboard.razorpay.com/app/payments/${encodeURIComponent(capturedPayment.razorpay_payment_id)}`}
                   target="_blank"
                   rel="noreferrer"
-                  className="p-0.5 text-muted-foreground hover:text-foreground"
+                  className="p-1 text-[#5E574C] hover:text-[#1A1A1A]"
                   title="Open in Razorpay Dashboard"
                 >
-                  <ExternalLink className="h-3 w-3" />
+                  <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               )}
             </span>
           </div>
           {capturedPayment.acquirer_rrn && (
             <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">Bank RRN</span>
-              <span className="font-mono">{capturedPayment.acquirer_rrn}</span>
+              <span className="text-[#5E574C]">Bank reference</span>
+              <span className="font-mono text-[13px] text-[#1A1A1A]">{capturedPayment.acquirer_rrn}</span>
             </div>
           )}
           <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">Captured</span>
-            <span className="font-medium">
+            <span className="text-[#5E574C]">Captured</span>
+            <span className="font-semibold text-[#1A1A1A] text-right tabular-nums">
               {formatPaise(capturedPayment.amount_paise)}
               {capturedPayment.convenience_fee_paise > 0 && (
-                <span className="text-muted-foreground font-normal">
-                  {' '}(includes {formatPaise(capturedPayment.convenience_fee_paise)} convenience fee)
+                <span className="text-[#5E574C] font-normal text-[13px]">
+                  {' '}(incl. {formatPaise(capturedPayment.convenience_fee_paise)} fee)
                 </span>
               )}
             </span>
           </div>
           {capturedPayment.fee_paise != null && capturedPayment.fee_paise > 0 && (
             <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">Razorpay fee</span>
-              <span>
+              <span className="text-[#5E574C]">Razorpay fee</span>
+              <span className="text-[#1A1A1A] tabular-nums">
                 {formatPaise(capturedPayment.fee_paise)}
                 {capturedPayment.tax_paise != null && capturedPayment.tax_paise > 0 && (
-                  <span className="text-muted-foreground"> (incl. {formatPaise(capturedPayment.tax_paise)} GST)</span>
+                  <span className="text-[#5E574C] text-[13px]"> (incl. {formatPaise(capturedPayment.tax_paise)} GST)</span>
                 )}
               </span>
             </div>
           )}
           {!isGuest && refundablePaise > 0 && (
-            <div className="pt-2">
+            <div className="pt-1.5">
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
                 onClick={() => setRefundDialogPayment(capturedPayment)}
               >
-                <RotateCcw className="h-3.5 w-3.5 mr-1" />
+                <RotateCcw className="h-3.5 w-3.5" />
                 {capturedPayment.amount_refunded_paise > 0
                   ? `Refund remaining (${formatPaise(refundablePaise)})`
                   : 'Issue Razorpay refund'}
@@ -465,30 +518,29 @@ export function RazorpayDetailsCard({
 
       {/* Refund history */}
       {refunds.length > 0 && (
-        <div className="border-t pt-2 space-y-1.5">
-          <div className="text-xs font-medium">Razorpay refunds</div>
+        <div className="border-t border-[#F0E8DC] pt-3 space-y-2">
+          <div className="fr-lbl">Refunds</div>
           {refunds.map((ref) => (
-            <div key={ref.id} className="flex items-center justify-between gap-2 text-xs rounded border bg-background px-2.5 py-1.5">
+            <div
+              key={ref.id}
+              className="flex items-center justify-between gap-2 text-[13px] rounded-xl border border-[#E8DECF] bg-[#FBF7F1] px-3 py-2"
+            >
               <div className="min-w-0">
-                <div className="font-medium">
-                  {formatPaise(ref.amount_paise)} · <span className="font-mono text-[11px] text-muted-foreground">{ref.razorpay_refund_id}</span>
+                <div className="font-semibold text-[#1A1A1A] tabular-nums">
+                  {formatPaise(ref.amount_paise)} ·{' '}
+                  <span className="font-mono font-normal text-[12px] text-[#5E574C]">{ref.razorpay_refund_id}</span>
                 </div>
-                <div className="text-[11px] text-muted-foreground truncate">
+                <div className="text-[12px] text-[#5E574C] truncate">
                   {ref.speed_processed || ref.speed_requested}
                   {ref.reason ? ` · ${ref.reason}` : ''}
                 </div>
               </div>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[11px] font-medium capitalize shrink-0 ${
-                  ref.status === 'processed'
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : ref.status === 'failed'
-                      ? 'bg-red-100 text-red-800'
-                      : 'bg-amber-100 text-amber-800'
-                }`}
+              <StatusChip
+                tone={ref.status === 'processed' ? 'confirmed' : ref.status === 'failed' ? 'cancelled' : 'pending'}
+                className="capitalize shrink-0"
               >
                 {ref.status}
-              </span>
+              </StatusChip>
             </div>
           ))}
         </div>
@@ -496,19 +548,21 @@ export function RazorpayDetailsCard({
 
       {/* Pending payment actions for full admins */}
       {isPendingPaid && !isGuest && (
-        <div className="space-y-2 border-t pt-2.5">
+        <div className="space-y-2.5 border-t border-[#F0E8DC] pt-3">
           {latestLinkOrder?.razorpay_payment_link_url && (
-            <div className="rounded border bg-background p-2 space-y-1.5 text-xs">
-              <div className="text-muted-foreground">Active payment link</div>
-              <div className="font-mono text-[11px] break-all">{latestLinkOrder.razorpay_payment_link_url}</div>
-              <div className="flex flex-wrap gap-1.5">
+            <div className="rounded-xl border border-[#E8DECF] bg-[#FBF7F1] p-3 space-y-2 text-[13px]">
+              <div className="text-[#5E574C] font-medium">Active payment link</div>
+              <div className="font-mono text-[12px] text-[#1A1A1A] break-all">
+                {latestLinkOrder.razorpay_payment_link_url}
+              </div>
+              <div className="flex flex-wrap gap-2">
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   onClick={() => copyText(latestLinkOrder.razorpay_payment_link_url!, 'Payment link')}
                 >
-                  <Copy className="h-3 w-3 mr-1" /> Copy link
+                  <Copy className="h-3.5 w-3.5" /> Copy link
                 </Button>
                 <Button
                   type="button"
@@ -516,7 +570,7 @@ export function RazorpayDetailsCard({
                   variant="outline"
                   onClick={() => copyText(whatsappPaymentMessage(latestLinkOrder.razorpay_payment_link_url!), 'WhatsApp message')}
                 >
-                  <Copy className="h-3 w-3 mr-1" /> Copy WhatsApp text
+                  <Copy className="h-3.5 w-3.5" /> Copy WhatsApp text
                 </Button>
               </div>
             </div>
@@ -530,8 +584,8 @@ export function RazorpayDetailsCard({
               onClick={() => createLink(false)}
               disabled={creatingLink}
             >
-              <Link2 className="h-3.5 w-3.5 mr-1" />
-              {creatingLink ? 'Creating…' : latestLinkOrder ? 'New Payment Link (24h)' : 'Create Payment Link (24h)'}
+              <Link2 className="h-3.5 w-3.5" />
+              {creatingLink ? 'Creating…' : latestLinkOrder ? 'New 24h link' : 'Create 24h link'}
             </Button>
             {customerEmail && (
               <Button
@@ -541,8 +595,8 @@ export function RazorpayDetailsCard({
                 onClick={() => createLink(true)}
                 disabled={creatingLink}
               >
-                <Mail className="h-3.5 w-3.5 mr-1" />
-                Send Link via Email
+                <Mail className="h-3.5 w-3.5" />
+                Email link
               </Button>
             )}
             {openOrder && (
@@ -553,8 +607,8 @@ export function RazorpayDetailsCard({
                 onClick={reconcileOpenOrder}
                 disabled={reconciling}
               >
-                <RefreshCw className={`h-3.5 w-3.5 mr-1 ${reconciling ? 'animate-spin' : ''}`} />
-                {reconciling ? 'Checking…' : 'Check Razorpay Status'}
+                <RefreshCw className={`h-3.5 w-3.5 ${reconciling ? 'animate-spin' : ''}`} />
+                {reconciling ? 'Checking…' : 'Check Razorpay'}
               </Button>
             )}
           </div>

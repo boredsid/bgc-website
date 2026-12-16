@@ -333,11 +333,11 @@ export function LogOpenPlayModal({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="bottom"
-        className="!h-[92vh] md:!h-full md:!right-0 md:!left-auto md:!top-0 md:!bottom-0 md:!w-full md:!max-w-xl rounded-t-xl md:rounded-none flex flex-col p-0 gap-0"
+        className="!h-[95dvh] md:!h-full md:!right-0 md:!left-auto md:!top-0 md:!bottom-0 md:!w-full md:!max-w-xl rounded-t-[20px] md:rounded-none flex flex-col p-0 gap-0 bg-[#FFF8F0] border-l border-[#E8DECF]"
       >
-        <SheetHeader className="px-4 pt-4 md:px-6 md:pt-6 pb-3 border-b">
-          <SheetTitle className="text-lg">Log a finished game</SheetTitle>
-          <SheetDescription>
+        <SheetHeader className="px-4 pt-4 md:px-6 md:pt-5 pb-3.5 border-b border-[#E8DECF] bg-white shrink-0">
+          <SheetTitle className="sg text-[22px] font-bold text-[#1A1A1A]">Log a finished game</SheetTitle>
+          <SheetDescription className="text-[14px] text-[#5E574C]">
             Pick the game, tap the players who played, and enter the scores.
           </SheetDescription>
         </SheetHeader>
@@ -911,16 +911,15 @@ export function LogOpenPlayModal({
               )}
 
               {/* Optional notes */}
-              <div className="pt-1">
-                <Label htmlFor="open-play-notes" className="text-xs text-muted-foreground">
+              <div className="pt-2 space-y-1.5">
+                <Label htmlFor="open-play-notes">
                   Notes (optional)
                 </Label>
                 <Input
                   id="open-play-notes"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Expansion used, tie-breaker note, etc."
-                  className="mt-1"
+                  placeholder="Expansion used, tie-breaker note…"
                 />
               </div>
             </section>
@@ -928,12 +927,12 @@ export function LogOpenPlayModal({
         </div>
 
         <div
-          className="border-t bg-background px-4 md:px-6 py-3 flex items-center justify-end gap-2"
+          className="border-t border-[#E8DECF] bg-white px-4 md:px-6 py-3 flex items-center justify-end gap-2 shrink-0"
           style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))' }}
         >
           <Button
             type="button"
-            variant="ghost"
+            variant="outline"
             onClick={() => onOpenChange(false)}
             disabled={saving}
           >

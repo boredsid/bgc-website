@@ -58,7 +58,7 @@ function SegmentedToggle<T extends string>({
       <div
         role="group"
         aria-label={label}
-        className="grid grid-cols-2 rounded-md border bg-muted/40 p-0.5 gap-0.5"
+        className="grid grid-cols-2 rounded-xl bg-[#EDE3D3] p-1 gap-1"
       >
         {options.map((opt) => {
           const active = value === opt.value;
@@ -71,11 +71,11 @@ function SegmentedToggle<T extends string>({
               aria-pressed={active}
               onClick={() => onChange(opt.value)}
               className={cn(
-                'px-2.5 py-1.5 text-xs font-medium rounded-sm transition-colors',
+                'px-2.5 py-2 text-[13px] font-semibold rounded-[9px] transition-colors cursor-pointer',
                 active
-                  ? 'bg-card text-foreground shadow-2xs'
-                  : 'text-muted-foreground hover:text-foreground',
-                isDisabled && 'opacity-50 cursor-not-allowed hover:text-muted-foreground',
+                  ? 'bg-white text-[#1A1A1A] shadow-xs'
+                  : 'text-[#5E574C] hover:text-[#1A1A1A]',
+                isDisabled && 'opacity-50 cursor-not-allowed hover:text-[#5E574C]',
               )}
             >
               {opt.label}
@@ -106,30 +106,30 @@ function NormalizedScoringSection({
   }, [defaultOpen]);
 
   return (
-    <div className="rounded-md border bg-card">
+    <div className="fr-card overflow-hidden">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium text-left hover:bg-muted/40 rounded-md"
+        className="w-full flex items-center justify-between px-3.5 py-3 text-[14px] font-semibold text-[#1A1A1A] text-left hover:bg-[#FBF7F1] cursor-pointer"
         aria-expanded={open}
       >
         <span className="flex items-center gap-1.5">
           {open ? (
-            <ChevronDown className="h-4 w-4 text-muted-foreground" />
+            <ChevronDown className="h-4 w-4 text-[#5E574C]" />
           ) : (
-            <ChevronRight className="h-4 w-4 text-muted-foreground" />
+            <ChevronRight className="h-4 w-4 text-[#5E574C]" />
           )}
           Normalized scoring rules
         </span>
-        <span className="text-xs font-normal text-muted-foreground">
+        <span className="text-[12px] font-normal text-[#5E574C]">
           {formatScore(config.min_score)}–{formatScore(config.max_score)} pts · +
           {formatScore(config.bonus_points)} at {formatScore(config.bonus_multiplier)}×
         </span>
       </button>
 
-      <div className="px-3 pb-2.5 text-xs text-muted-foreground border-t pt-2 bg-muted/20">
+      <div className="px-3.5 py-2.5 text-[12px] text-[#5E574C] border-t border-[#F0E8DC] bg-[#FBF7F1]">
         4-player table preview:{' '}
-        <span className="text-foreground font-medium">
+        <span className="text-[#1A1A1A] font-semibold">
           {formatFourPlayerBreakdown(config)}
         </span>
       </div>
@@ -204,8 +204,8 @@ export function TournamentConfigFields({
   scoredTablesCount = 0,
 }: TournamentConfigFieldsProps) {
   const recomputeBanner = showRecomputeWarning && scoredTablesCount > 0 && (
-    <div className="rounded-md bg-amber-50 border border-amber-200 p-2.5 text-xs text-amber-950 flex items-start gap-2">
-      <AlertTriangle className="h-3.5 w-3.5 text-amber-700 shrink-0 mt-0.5" />
+    <div className="fr-card-needs px-3.5 py-2.5 text-[13px] text-[#7A3806] flex items-start gap-2">
+      <AlertTriangle className="h-4 w-4 text-[#9A3F05] shrink-0 mt-0.5" />
       <span>
         Saving updated scoring rules will automatically recompute scores for all{' '}
         {scoredTablesCount} already-scored {scoredTablesCount === 1 ? 'table' : 'tables'} and update
@@ -236,7 +236,7 @@ export function TournamentConfigFields({
 
     return (
       <div className="space-y-3">
-        <div className="rounded-md border bg-card p-3 space-y-3">
+        <div className="fr-card p-4 space-y-3">
           <div className="text-sm font-medium">Heats &amp; Final Table</div>
 
           <div>
@@ -318,7 +318,7 @@ export function TournamentConfigFields({
 
     return (
       <div className="space-y-3">
-        <div className="rounded-md border bg-card p-3 space-y-3">
+        <div className="fr-card p-4 space-y-3">
           <div className="text-sm font-medium">Round Robin settings</div>
 
           <div className="flex items-start gap-2.5">
@@ -427,7 +427,7 @@ export function TournamentConfigFields({
 
     return (
       <div className="space-y-3">
-        <div className="rounded-md border bg-card p-3 space-y-3">
+        <div className="fr-card p-4 space-y-3">
           <div className="text-sm font-medium">King of the Hill rules</div>
 
           <div className="grid grid-cols-3 gap-2.5">
@@ -533,7 +533,7 @@ export function TournamentConfigFields({
 
     return (
       <div className="space-y-3">
-        <div className="rounded-md border bg-card p-3 space-y-3">
+        <div className="fr-card p-4 space-y-3">
           <div className="text-sm font-medium">Open Play ladder rules</div>
 
           <SegmentedToggle<'normalized' | 'win_points'>
@@ -650,7 +650,7 @@ export function TournamentConfigFields({
 
   return (
     <div className="space-y-3">
-      <div className="rounded-md border bg-card p-3 space-y-3">
+      <div className="fr-card p-4 space-y-3">
         <div className="text-sm font-medium">Bracket rules</div>
 
         <SegmentedToggle<'single_elimination' | 'double_elimination'>

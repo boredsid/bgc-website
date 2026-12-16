@@ -518,16 +518,16 @@ export default function Corporate() {
         </div>
 
         <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5">
             <Label className="text-[15px] font-semibold">Event date</Label>
             <Input
               type="date"
               value={eventDate}
               onChange={(e) => setEventDate(e.target.value)}
-              className="bg-white border-[#CDBFA9] min-h-[44px]"
+              className="bg-white border-[#CDBFA9] h-11 text-sm"
             />
           </div>
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5">
             <Label className="text-[15px] font-semibold">People (optional)</Label>
             <Input
               type="number"
@@ -536,7 +536,7 @@ export default function Corporate() {
               inputMode="numeric"
               min="1"
               placeholder="e.g. 40"
-              className="bg-white border-[#CDBFA9] min-h-[44px]"
+              className="bg-white border-[#CDBFA9] h-11"
             />
           </div>
         </div>

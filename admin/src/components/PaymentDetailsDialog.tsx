@@ -70,8 +70,8 @@ export function PaymentDetailsDialog({
             Add an active account in Finance before confirming a paid item.
           </p>
         )}
-        <DialogFooter>
-          <Button variant="ghost" onClick={onCancel} disabled={saving}>Cancel</Button>
+        <DialogFooter className="gap-2">
+          <Button variant="outline" onClick={onCancel} disabled={saving}>Cancel</Button>
           <Button
             onClick={confirm}
             disabled={saving || !value.payment_account_id || !value.paid_at}

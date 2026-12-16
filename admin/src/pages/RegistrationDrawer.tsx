@@ -185,10 +185,10 @@ export default function RegistrationDrawer({
   function field(key: string, label: string, control: React.ReactNode) {
     const err = showErrors ? errors[key] : undefined;
     return (
-      <div id={`field-${key}`}>
-        <Label className={err ? 'text-destructive' : undefined}>{label}</Label>
+      <div id={`field-${key}`} className="min-w-0 space-y-1.5">
+        <Label className={err ? 'text-[#991B1B]' : undefined}>{label}</Label>
         {control}
-        {err && <div className="text-xs text-destructive mt-1">{err}</div>}
+        {err && <div className="text-[13px] text-[#991B1B]">{err}</div>}
       </div>
     );
   }
@@ -204,206 +204,261 @@ export default function RegistrationDrawer({
   return (
     <FormDrawer
       open
-      title="Edit registration"
+      title="Edit booking"
+      subtitle={event?.name ? `${event.name}${reg ? ` · ${reg.seats} seat${reg.seats === 1 ? '' : 's'}` : ''}` : undefined}
       dirty={dirty}
       saving={saving}
+      saveLabel="Save changes"
       onCancel={close}
       onSave={save}
       errorCount={showErrors ? errorCount : 0}
       errorMessage={serverError}
     >
-      {!reg ? <p>Loading…</p> : (
+      {!reg ? (
         <div className="space-y-3">
-          {field('name', 'Name', (
-            <Input value={reg.name} onChange={(e) => set('name', e.target.value)} />
-          ))}
-          {field('phone', 'Phone', (
-            <Input value={reg.phone} onChange={(e) => set('phone', e.target.value)} />
-          ))}
-          {field('email', 'Email', (
-            <Input value={reg.email || ''} onChange={(e) => set('email', e.target.value)} />
-          ))}
-          {emailInfo && (
-            <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
-              <EmailStatusIcon
-                status={reg.email_status}
-                email={initial?.email ?? reg.email}
-                sentAt={reg.email_sent_at}
-                error={reg.email_error}
-                createdAt={reg.created_at}
-              />
-              <div className="min-w-0 pt-0.5">
-                <div className="font-medium text-foreground">{emailInfo.label}</div>
-                {emailInfo.detail && (
-                  <div className={emailInfo.state === 'failed' ? 'text-destructive break-words' : 'text-muted-foreground'}>
-                    {emailInfo.detail}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          <RazorpayDetailsCard
-            entityType="registration"
-            entityId={reg.id}
-            customerName={reg.name}
-            customerEmail={reg.email}
-            itemLabel={event?.name || 'BGC Event'}
-            status={initial?.payment_status ?? reg.payment_status}
-            baseAmountInr={reg.total_amount}
-            paymentProvider={reg.payment_provider}
-            paymentExpiresAt={reg.payment_expires_at}
-            orders={paymentOrders}
-            payments={razorpayPayments}
-            refunds={razorpayRefunds}
-            isGuest={isGuest}
-            onChanged={loadDetail}
-          />
-
-          {field('seats', 'Seats', (
-            <NumberInput
-              value={reg.seats}
-              onChange={(n) => set('seats', n ?? 1)}
-              aria-label="Seats"
-            />
-          ))}
-          {field('total_amount', 'Total amount (₹)', (
-            <NumberInput
-              value={reg.total_amount}
-              onChange={(n) => set('total_amount', n ?? 0)}
-              allowRupees
-              disabled={isLockedRazorpay}
-              aria-label="Total amount"
-            />
-          ))}
-          {isLockedRazorpay && (
-            <p className="text-xs text-muted-foreground">
-              Amount and payment details are locked to the verified Razorpay transaction. Use <strong>Cancel registration</strong> or <strong>Issue Razorpay refund</strong> to return funds.
-            </p>
-          )}
-          {field('payment_status', 'Payment status', (
-            <Select
-              value={reg.payment_status}
-              onValueChange={(v) => {
-                const next = v as Registration['payment_status'];
-                if (next === 'cancelled' && initial?.payment_status !== 'cancelled') {
-                  setCancelDialogOpen(true);
-                  return;
-                }
-                setReg((current) => {
-                  if (!current) return current;
-                  if (next !== 'confirmed' || current.payment_status === 'confirmed' || current.total_amount <= 0) {
-                    return { ...current, payment_status: next };
-                  }
-                  const remembered = localStorage.getItem('admin.finance.lastAccountId');
-                  const account = financeAccounts.find((item) => item.is_active && item.id === remembered)
-                    || financeAccounts.find((item) => item.is_active && item.is_default);
-                  return {
-                    ...current,
-                    payment_status: next,
-                    payment_account_id: current.payment_account_id || account?.id || null,
-                    paid_at: current.paid_at || new Date().toISOString().slice(0, 10),
-                    payment_method: current.payment_method || 'upi',
-                  };
-                });
-              }}
-            >
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {!isLockedRazorpay && <SelectItem value="pending">Pending</SelectItem>}
-                <SelectItem value="confirmed">Confirmed</SelectItem>
-                <SelectItem value="cancelled">Cancelled</SelectItem>
-              </SelectContent>
-            </Select>
-          ))}
-          {!isGuest && !isLockedRazorpay && reg.payment_status === 'confirmed' && reg.total_amount > 0 && (
-            <div className="rounded-md border bg-muted/30 p-3">
-              <div className="text-sm font-medium mb-2">Payment details</div>
-              <PaymentDetailsFields
-                accounts={financeAccounts}
-                value={{
-                  payment_account_id: reg.payment_account_id || '',
-                  paid_at: reg.paid_at?.slice(0, 10) || '',
-                  payment_method: reg.payment_method || 'upi',
-                }}
-                onChange={(value) => {
-                  setReg((current) => current ? {
-                    ...current,
-                    ...value,
-                  } : current);
-                  if (value.payment_account_id) {
-                    localStorage.setItem('admin.finance.lastAccountId', value.payment_account_id);
-                  }
-                }}
-              />
-            </div>
-          )}
-          {(() => {
-            const refund = (reg.total_amount || 0) + (reg.credits_applied || 0);
-            const initialStatus = initial?.payment_status;
-            if (reg.payment_status === 'confirmed' && initialStatus === 'cancelled' && refund > 0) {
-              if (userBalance !== null && userBalance < refund) {
-                return <p className="text-xs text-destructive">Cannot reverse — needs ₹{refund} credit, user has ₹{userBalance}.</p>;
-              }
-              return <p className="text-xs text-muted-foreground">Reversing will deduct ₹{refund} from credits (user has ₹{userBalance ?? '?'}).</p>;
-            }
-            return null;
-          })()}
-          {field('source', 'Source', (
-            <Input value={reg.source || ''} onChange={(e) => set('source', e.target.value || null)} />
-          ))}
-
-          {customQuestions.length > 0 && (
-            <div className="space-y-2 pt-2 border-t">
-              <div className="text-sm font-medium">Custom answers</div>
-              {customQuestions.map((q) => (
-                <div key={q.id}>
-                  <Label>{q.label}{q.required && ' *'}</Label>
-                  {q.type === 'text' && (
-                    <Input
-                      value={(answers[q.id] as string) || ''}
-                      onChange={(e) => setAnswer(q.id, e.target.value)}
-                    />
-                  )}
-                  {q.type === 'checkbox' && (
-                    <div className="flex items-center gap-2 mt-1">
-                      <Checkbox
-                        checked={!!answers[q.id]}
-                        onCheckedChange={(c) => setAnswer(q.id, !!c)}
-                      />
-                      <span className="text-sm">Yes</span>
-                    </div>
-                  )}
-                  {(q.type === 'select' || q.type === 'radio') && (
-                    <Select
-                      value={(answers[q.id] as string) || ''}
-                      onValueChange={(v) => setAnswer(q.id, v)}
-                    >
-                      <SelectTrigger><SelectValue placeholder="Pick one" /></SelectTrigger>
-                      <SelectContent>
-                        {(q.options || []).map((o) => (
-                          <SelectItem key={o.value} value={o.value}>{o.value}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  )}
-                </div>
+          <div className="h-11 rounded-xl bg-[#EDE3D3] animate-pulse" />
+          <div className="h-24 fr-card animate-pulse" />
+        </div>
+      ) : (
+        <div className="space-y-6 pb-2">
+          {/* GUEST */}
+          <section className="space-y-3.5">
+            <h2 className="fr-lbl">Guest</h2>
+            {field('name', 'Name', (
+              <Input value={reg.name} onChange={(e) => set('name', e.target.value)} className="h-11" />
+            ))}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {field('phone', 'Phone', (
+                <Input type="tel" value={reg.phone} onChange={(e) => set('phone', e.target.value)} className="h-11" />
+              ))}
+              {field('email', 'Email', (
+                <Input type="email" value={reg.email || ''} onChange={(e) => set('email', e.target.value)} className="h-11" />
               ))}
             </div>
-          )}
-
-          {initial && initial.payment_status !== 'cancelled' && (
-            <div className="border-t pt-3 flex items-center justify-between gap-2">
-              <div className="text-xs text-muted-foreground">
-                Need to cancel? Choose BGC Store Credit (default){!isGuest && reg.razorpay_payment_id ? ' or Razorpay refund' : ''}.
+            {emailInfo && (
+              <div className="fr-card px-3.5 py-2.5 flex items-start gap-2.5 text-[13px]">
+                <EmailStatusIcon
+                  status={reg.email_status}
+                  email={initial?.email ?? reg.email}
+                  sentAt={reg.email_sent_at}
+                  error={reg.email_error}
+                  createdAt={reg.created_at}
+                />
+                <div className="min-w-0 pt-0.5">
+                  <div className="font-semibold text-[#1A1A1A]">{emailInfo.label}</div>
+                  {emailInfo.detail && (
+                    <div className={emailInfo.state === 'failed' ? 'text-[#991B1B] break-words' : 'text-[#5E574C]'}>
+                      {emailInfo.detail}
+                    </div>
+                  )}
+                </div>
               </div>
-              <Button type="button" variant="destructive" size="sm" onClick={() => setCancelDialogOpen(true)}>
-                Cancel registration…
-              </Button>
-            </div>
-          )}
+            )}
+          </section>
 
-          <div className="text-xs text-muted-foreground pt-2">Discount is locked once a registration is created — change via the database if needed.</div>
+          {/* PAYMENT */}
+          <section className="space-y-3.5 pt-5 border-t border-[#E8DECF]">
+            <h2 className="fr-lbl">Seats &amp; payment</h2>
+
+            <RazorpayDetailsCard
+              entityType="registration"
+              entityId={reg.id}
+              customerName={reg.name}
+              customerEmail={reg.email}
+              itemLabel={event?.name || 'BGC Event'}
+              status={initial?.payment_status ?? reg.payment_status}
+              baseAmountInr={reg.total_amount}
+              paymentProvider={reg.payment_provider}
+              paymentExpiresAt={reg.payment_expires_at}
+              orders={paymentOrders}
+              payments={razorpayPayments}
+              refunds={razorpayRefunds}
+              isGuest={isGuest}
+              onChanged={loadDetail}
+            />
+
+            <div className="grid grid-cols-2 gap-3">
+              {field('seats', 'Seats', (
+                <NumberInput
+                  value={reg.seats}
+                  onChange={(n) => set('seats', n ?? 1)}
+                  aria-label="Seats"
+                  className="h-11"
+                />
+              ))}
+              {field('total_amount', 'Amount (₹)', (
+                <NumberInput
+                  value={reg.total_amount}
+                  onChange={(n) => set('total_amount', n ?? 0)}
+                  allowRupees
+                  disabled={isLockedRazorpay}
+                  aria-label="Total amount"
+                  className="h-11"
+                />
+              ))}
+            </div>
+
+            {isLockedRazorpay && (
+              <p className="text-[13px] text-[#5E574C] leading-snug">
+                Amount is locked to the verified Razorpay payment. Use <strong>Cancel booking</strong> or <strong>Issue Razorpay refund</strong> to return funds.
+              </p>
+            )}
+
+            {field('payment_status', 'Status', (
+              <Select
+                value={reg.payment_status}
+                onValueChange={(v) => {
+                  const next = v as Registration['payment_status'];
+                  if (next === 'cancelled' && initial?.payment_status !== 'cancelled') {
+                    setCancelDialogOpen(true);
+                    return;
+                  }
+                  setReg((current) => {
+                    if (!current) return current;
+                    if (next !== 'confirmed' || current.payment_status === 'confirmed' || current.total_amount <= 0) {
+                      return { ...current, payment_status: next };
+                    }
+                    const remembered = localStorage.getItem('admin.finance.lastAccountId');
+                    const account = financeAccounts.find((item) => item.is_active && item.id === remembered)
+                      || financeAccounts.find((item) => item.is_active && item.is_default);
+                    return {
+                      ...current,
+                      payment_status: next,
+                      payment_account_id: current.payment_account_id || account?.id || null,
+                      paid_at: current.paid_at || new Date().toISOString().slice(0, 10),
+                      payment_method: current.payment_method || 'upi',
+                    };
+                  });
+                }}
+              >
+                <SelectTrigger className="h-11"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {!isLockedRazorpay && <SelectItem value="pending">Pending</SelectItem>}
+                  <SelectItem value="confirmed">Confirmed</SelectItem>
+                  <SelectItem value="cancelled">Cancelled</SelectItem>
+                </SelectContent>
+              </Select>
+            ))}
+
+            {!isGuest && !isLockedRazorpay && reg.payment_status === 'confirmed' && reg.total_amount > 0 && (
+              <div className="fr-card p-3.5 space-y-2.5">
+                <div className="fr-lbl">Payment details</div>
+                <PaymentDetailsFields
+                  accounts={financeAccounts}
+                  value={{
+                    payment_account_id: reg.payment_account_id || '',
+                    paid_at: reg.paid_at?.slice(0, 10) || '',
+                    payment_method: reg.payment_method || 'upi',
+                  }}
+                  onChange={(value) => {
+                    setReg((current) => current ? {
+                      ...current,
+                      ...value,
+                    } : current);
+                    if (value.payment_account_id) {
+                      localStorage.setItem('admin.finance.lastAccountId', value.payment_account_id);
+                    }
+                  }}
+                />
+              </div>
+            )}
+
+            {(() => {
+              const refund = (reg.total_amount || 0) + (reg.credits_applied || 0);
+              const initialStatus = initial?.payment_status;
+              if (reg.payment_status === 'confirmed' && initialStatus === 'cancelled' && refund > 0) {
+                if (userBalance !== null && userBalance < refund) {
+                  return (
+                    <div className="rounded-xl border border-[#E9B4B4] bg-[#FEE2E2] px-3.5 py-2.5 text-[13px] text-[#7F1D1D]">
+                      Can’t reverse cancellation — needs ₹{refund} store credit, and they have ₹{userBalance}.
+                    </div>
+                  );
+                }
+                return (
+                  <div className="fr-card-needs px-3.5 py-2.5 text-[13px] text-[#7A3806]">
+                    Reversing this cancellation will deduct ₹{refund} from their store credit (current balance: ₹{userBalance ?? '?'}).
+                  </div>
+                );
+              }
+              return null;
+            })()}
+          </section>
+
+          {/* DETAILS & CUSTOM ANSWERS */}
+          <section className="space-y-3.5 pt-5 border-t border-[#E8DECF]">
+            <h2 className="fr-lbl">Booking details</h2>
+            {field('source', 'Where they found us (optional)', (
+              <Input
+                value={reg.source || ''}
+                onChange={(e) => set('source', e.target.value || null)}
+                placeholder="e.g. instagram, whatsapp, manual"
+              />
+            ))}
+
+            {customQuestions.length > 0 && (
+              <div className="fr-card p-4 space-y-3.5">
+                <div className="fr-lbl">Event questions</div>
+                {customQuestions.map((q) => (
+                  <div key={q.id} className="min-w-0 space-y-1.5">
+                    <Label>{q.label}{q.required && ' *'}</Label>
+                    {q.type === 'text' && (
+                      <Input
+                        value={(answers[q.id] as string) || ''}
+                        onChange={(e) => setAnswer(q.id, e.target.value)}
+                      />
+                    )}
+                    {q.type === 'checkbox' && (
+                      <label className="flex items-center gap-2.5 pt-0.5 cursor-pointer">
+                        <Checkbox
+                          checked={!!answers[q.id]}
+                          onCheckedChange={(c) => setAnswer(q.id, !!c)}
+                        />
+                        <span className="text-[14px] text-[#1A1A1A]">Yes</span>
+                      </label>
+                    )}
+                    {(q.type === 'select' || q.type === 'radio') && (
+                      <Select
+                        value={(answers[q.id] as string) || ''}
+                        onValueChange={(v) => setAnswer(q.id, v)}
+                      >
+                        <SelectTrigger><SelectValue placeholder="Pick one" /></SelectTrigger>
+                        <SelectContent>
+                          {(q.options || []).map((o) => (
+                            <SelectItem key={o.value} value={o.value}>{o.value}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <p className="text-[13px] text-[#5E574C]">
+              Discounts and applied credits stay locked once a booking is created.
+            </p>
+          </section>
+
+          {/* CANCEL */}
+          {initial && initial.payment_status !== 'cancelled' && (
+            <section className="space-y-3 pt-5 border-t border-[#E8DECF]">
+              <h2 className="fr-lbl">Cancel booking</h2>
+              <div className="fr-card border-[#E9B4B4] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-[14px] text-[#3B362F] leading-snug">
+                  Return seats to the event and choose BGC store credit{!isGuest && reg.razorpay_payment_id ? ', a Razorpay refund,' : ''} or no refund.
+                </p>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  className="shrink-0 self-start sm:self-center"
+                  onClick={() => setCancelDialogOpen(true)}
+                >
+                  Cancel booking…
+                </Button>
+              </div>
+            </section>
+          )}
 
           <CancelBookingDialog
             open={cancelDialogOpen}

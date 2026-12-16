@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Trophy } from 'lucide-react';
+import { Plus, Trash2, Trophy } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
@@ -21,6 +21,8 @@ import type { Event, CustomQuestion, EventDeletability, TournamentListItem } fro
 
 interface Props { mode: 'create' | 'edit' }
 
+type SectionId = 'basics' | 'tickets' | 'questions' | 'rules' | 'website';
+
 /** Sensible first guess when an admin turns the end on: next day, or +3 hours. */
 function defaultEnd(startIso: string | null | undefined, allDay: boolean): string {
   const from = startIso && !Number.isNaN(Date.parse(startIso)) ? startIso : new Date().toISOString();
@@ -34,6 +36,36 @@ const empty: Partial<Event> = {
   is_published: false, guild_path_exclusive: false, replay_pass_free: false, is_collaboration: false,
   externally_managed: false, external_registration_url: '', google_photos_url: '',
 };
+
+function SwitchRow({
+  title,
+  description,
+  checked,
+  onCheckedChange,
+  ariaLabel,
+}: {
+  title: string;
+  description?: string;
+  checked: boolean;
+  onCheckedChange: (next: boolean) => void;
+  ariaLabel?: string;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 py-3 first:pt-2.5 last:pb-2.5">
+      <div className="min-w-0 flex-1">
+        <div className="text-[15px] font-semibold text-[#1A1A1A] leading-snug">{title}</div>
+        {description && (
+          <p className="text-[13px] text-[#5E574C] mt-0.5 leading-snug">{description}</p>
+        )}
+      </div>
+      <Switch
+        checked={checked}
+        onCheckedChange={onCheckedChange}
+        aria-label={ariaLabel || title}
+      />
+    </div>
+  );
+}
 
 export default function EventDrawer({ mode }: Props) {
   const navigate = useNavigate();
@@ -55,6 +87,7 @@ export default function EventDrawer({ mode }: Props) {
   const [tournamentsLoaded, setTournamentsLoaded] = useState(false);
   const [askDelete, setAskDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [activeSection, setActiveSection] = useState<SectionId>('basics');
 
   useEffect(() => {
     let cancelled = false;
@@ -132,7 +165,7 @@ export default function EventDrawer({ mode }: Props) {
         .catch(() => {});
     }
     return () => { cancelled = true; };
-  }, [mode, id]);
+  }, [mode, id, copyFromId]);
 
   const errors: ValidationErrors = useMemo(() => validateEvent(form), [form]);
   const errorCount = Object.keys(errors).length;
@@ -146,10 +179,26 @@ export default function EventDrawer({ mode }: Props) {
     else navigate('/events');
   }
 
-  async function save() {
+  function addGuestEmail() {
+    const email = guestInput.trim().toLowerCase();
+    if (!email) return;
+    if (!email.includes('@')) {
+      toast.error('Enter a valid email address');
+      return;
+    }
+    if (!guestAdmins.includes(email)) {
+      setGuestAdmins((list) => [...list, email]);
+    }
+    setGuestInput('');
+  }
+
+  async function save(publishOverride?: boolean) {
+    const nextPublished = publishOverride ?? !!form.is_published;
+    const candidateForm = publishOverride === undefined ? form : { ...form, is_published: nextPublished };
+    const candidateErrors = validateEvent(candidateForm);
     setShowErrors(true);
-    if (errorCount > 0) {
-      const first = Object.keys(errors)[0];
+    if (Object.keys(candidateErrors).length > 0) {
+      const first = Object.keys(candidateErrors)[0];
       const el = document.getElementById(`field-${first}`);
       el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       el?.focus();
@@ -158,13 +207,14 @@ export default function EventDrawer({ mode }: Props) {
     setSaving(true);
     setServerError(null);
     try {
-      const external = form.externally_managed === true;
+      const external = candidateForm.externally_managed === true;
       const payload = {
-        ...form,
-        date: form.date ? new Date(form.date).toISOString() : '',
-        end_date: form.end_date ? new Date(form.end_date).toISOString() : null,
-        is_all_day: !!form.is_all_day,
-        google_photos_url: form.google_photos_url?.trim() || null,
+        ...candidateForm,
+        is_published: nextPublished,
+        date: candidateForm.date ? new Date(candidateForm.date).toISOString() : '',
+        end_date: candidateForm.end_date ? new Date(candidateForm.end_date).toISOString() : null,
+        is_all_day: !!candidateForm.is_all_day,
+        google_photos_url: candidateForm.google_photos_url?.trim() || null,
         ...(external
           ? {
               capacity: 0,
@@ -174,24 +224,29 @@ export default function EventDrawer({ mode }: Props) {
               guild_path_exclusive: false,
               replay_pass_free: false,
               is_collaboration: false,
-              external_registration_url: form.external_registration_url?.trim() || null,
+              external_registration_url: candidateForm.external_registration_url?.trim() || null,
             }
           : {
-              custom_questions: form.custom_questions || [],
+              custom_questions: candidateForm.custom_questions || [],
               external_registration_url: null,
             }),
         ...(mode === 'edit'
-          ? { guest_admins: !external && form.is_collaboration ? guestAdmins : [] }
+          ? { guest_admins: !external && candidateForm.is_collaboration ? guestAdmins : [] }
           : {}),
       };
       if (mode === 'create') {
-        await fetchAdmin('/api/admin/events', { method: 'POST', body: JSON.stringify(payload) });
-        toast.success('Event created');
+        const res = await fetchAdmin<{ event?: Event }>('/api/admin/events', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        toast.success(nextPublished ? 'Event published' : 'Event draft saved');
+        if (res.event?.id) navigate(`/events/${res.event.id}`);
+        else navigate('/events');
       } else {
         await fetchAdmin(`/api/admin/events/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
-        toast.success('Event updated');
+        toast.success(publishOverride === true ? 'Event published' : 'Event updated');
+        navigate(id ? `/events/${id}` : '/events');
       }
-      navigate('/events');
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Something went wrong.');
     } finally {
@@ -218,373 +273,539 @@ export default function EventDrawer({ mode }: Props) {
 
   function set<K extends keyof Event>(k: K, v: Event[K]) { setForm((f) => ({ ...f, [k]: v })); }
 
-  // Deleting is only offered for an unsaved-to-the-world draft that hasn't
-  // happened yet; the server decides, since the form's copy can be stale.
-  // Published / past events simply don't show the option — the two reasons an
-  // admin wouldn't expect (registrations, money) are spelled out instead.
-  const justUnpublished = deletable?.blocked_by === 'published' && !form.is_published;
-  const deleteSection = mode === 'edit' && deletable && (deletable.allowed || justUnpublished || deletable.blocked_by === 'registrations' || deletable.blocked_by === 'finance' || deletable.blocked_by === 'tournaments') ? (
-    <div className="rounded-md border border-destructive/40 p-3 space-y-2">
-      <Label className="block">Delete this event</Label>
-      {deletable.allowed ? (
-        <>
-          <p className="text-xs text-muted-foreground">
-            It's a draft that hasn't happened yet, so it was never on the website and nobody registered.
-          </p>
-          <Button variant="destructive" size="sm" onClick={() => setAskDelete(true)} disabled={saving}>
-            Delete event
-          </Button>
-          <Dialog open={askDelete} onOpenChange={(o) => { if (!o && !deleting) setAskDelete(false); }}>
-            <DialogContent>
-              <DialogHeader>
-                <DialogTitle>Delete “{form.name || 'this event'}”?</DialogTitle>
-              </DialogHeader>
-              <div className="text-sm text-muted-foreground space-y-2">
-                <p>The event and everything set up on it goes for good. This can't be undone.</p>
-                {!!deletable?.leads && (
-                  <p>
-                    {deletable.leads === 1
-                      ? '1 person started registering and left their phone number — that will be deleted too.'
-                      : `${deletable.leads} people started registering and left their phone numbers — those will be deleted too.`}
-                  </p>
-                )}
-                {!!deletable?.guest_admins && (
-                  <p>
-                    {deletable.guest_admins === 1
-                      ? '1 guest admin will lose access to this event.'
-                      : `${deletable.guest_admins} guest admins will lose access to this event.`}
-                  </p>
-                )}
-                <p>No one has registered for it, so nobody will be affected.</p>
-              </div>
-              <DialogFooter>
-                <Button variant="ghost" onClick={() => setAskDelete(false)} disabled={deleting}>Keep it</Button>
-                <Button variant="destructive" onClick={remove} disabled={deleting}>
-                  {deleting ? 'Deleting…' : 'Delete event'}
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-        </>
-      ) : (
-        <p className="text-xs text-muted-foreground">
-          {justUnpublished ? 'Save this change first, then you can delete the event.' : deletable.reason}
-        </p>
-      )}
-    </div>
-  ) : null;
+  function jumpTo(section: SectionId) {
+    setActiveSection(section);
+    const el = document.getElementById(`event-sec-${section}`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 
-  function field(key: string, label: string, control: React.ReactNode) {
+  function field(key: string, label: string, control: React.ReactNode, hint?: string) {
     const err = showErrors ? errors[key] : undefined;
     return (
-      <div id={`field-${key}`}>
-        <Label className={err ? 'text-destructive' : undefined}>{label}</Label>
+      <div id={`field-${key}`} className="min-w-0 space-y-1.5">
+        <Label className={err ? 'text-[#991B1B]' : undefined}>{label}</Label>
         {control}
-        {err && <div className="text-xs text-destructive mt-1">{err}</div>}
+        {hint && !err && <p className="text-[13px] text-[#5E574C] leading-snug">{hint}</p>}
+        {err && <div className="text-[13px] text-[#991B1B]">{err}</div>}
       </div>
     );
   }
 
+  const questionCount = (form.custom_questions || []).length;
+  const sections: Array<{ id: SectionId; label: string }> = [
+    { id: 'basics', label: 'Basics' },
+    { id: 'tickets', label: 'Tickets' },
+    ...(!form.externally_managed
+      ? [{ id: 'questions' as const, label: questionCount > 0 ? `Questions · ${questionCount}` : 'Questions' }]
+      : []),
+    ...(!form.externally_managed ? [{ id: 'rules' as const, label: 'Who can book' }] : []),
+    { id: 'website', label: 'Website' },
+  ];
+
+  // Deleting is only offered for an unsaved-to-the-world draft that hasn't
+  // happened yet; the server decides, since the form's copy can be stale.
+  const justUnpublished = deletable?.blocked_by === 'published' && !form.is_published;
+  const showDeleteSection =
+    mode === 'edit' &&
+    deletable &&
+    (deletable.allowed ||
+      justUnpublished ||
+      deletable.blocked_by === 'registrations' ||
+      deletable.blocked_by === 'finance' ||
+      deletable.blocked_by === 'tournaments');
+
+  const isDraft = !form.is_published;
+  const subtitle = mode === 'create'
+    ? 'Drafts stay hidden from the website until you publish'
+    : loading
+      ? 'Loading event…'
+      : `${form.name || 'Untitled'} · ${form.is_published ? 'live on the website' : 'draft, not on the website'}`;
+
   return (
-    <FormDrawer
-      open
-      size="lg"
-      title={mode === 'create' ? 'New event' : 'Edit event'}
-      subtitle={mode === 'create' ? 'Drafts stay hidden from the website until you publish' : undefined}
-      dirty={dirty}
-      saving={saving}
-      onCancel={close}
-      onSave={save}
-      errorCount={showErrors ? errorCount : 0}
-      errorMessage={serverError}
-    >
-      {loading ? <p>Loading…</p> : (
-        <>
-          {field('name', 'Name', (
-            <Input value={form.name || ''} onChange={(e) => set('name', e.target.value)} />
-          ))}
-          {field('description', 'Description', (
-            <Textarea value={form.description || ''} onChange={(e) => set('description', e.target.value)} rows={4} />
-          ))}
-          <div className="rounded-md border p-3 space-y-3">
-            <div className="flex items-center gap-2">
-              <Switch
-                checked={!!form.is_all_day}
-                onCheckedChange={(c) => setForm((f) => ({
-                  ...f,
-                  is_all_day: c,
-                  date: c && f.date ? istMidnight(f.date) : f.date,
-                  end_date: c && f.end_date ? istMidnight(f.end_date) : f.end_date,
-                }))}
-              />
-              <Label>All day (no start time)</Label>
-            </div>
-            {field('date', form.end_date ? 'Starts' : 'When', (
-              <DateTimePicker
-                value={form.date || ''}
-                onChange={(iso) => set('date', iso)}
-                dateOnly={!!form.is_all_day}
-              />
-            ))}
-            <div className="flex items-start gap-2">
-              <Switch
-                checked={!!form.end_date}
-                onCheckedChange={(c) => set('end_date', c ? defaultEnd(form.date, !!form.is_all_day) : null)}
-              />
-              <div className="flex-1">
-                <Label>Set an end</Label>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Turn this on for an event that runs across several days, or to show when a
-                  single session wraps up. The event stays listed as upcoming until it ends.
-                </p>
-              </div>
-            </div>
-            {form.end_date && field('end_date', 'Ends', (
-              <DateTimePicker
-                value={form.end_date || ''}
-                onChange={(iso) => set('end_date', iso)}
-                dateOnly={!!form.is_all_day}
-              />
-            ))}
+    <>
+      <FormDrawer
+        open
+        size="lg"
+        title={mode === 'create' ? 'New event' : 'Edit event'}
+        subtitle={subtitle}
+        dirty={dirty}
+        saving={saving}
+        onCancel={close}
+        onSave={() => save(isDraft ? true : undefined)}
+        saveLabel={isDraft ? 'Publish' : 'Save changes'}
+        secondaryAction={
+          isDraft
+            ? { label: 'Save draft', onClick: () => save(false) }
+            : undefined
+        }
+        extraFooter={
+          mode === 'edit' && deletable?.allowed ? (
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              className="hidden sm:inline-flex"
+              onClick={() => setAskDelete(true)}
+              disabled={saving}
+            >
+              Delete draft
+            </Button>
+          ) : undefined
+        }
+        errorCount={showErrors ? errorCount : 0}
+        errorMessage={serverError}
+        headerExtra={
+          !loading ? (
+            <nav
+              aria-label="Editor sections"
+              className="flex items-center gap-4 lg:gap-5 overflow-x-auto no-scrollbar -mb-px"
+            >
+              {sections.map((sec) => {
+                const active = activeSection === sec.id;
+                return (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    onClick={() => jumpTo(sec.id)}
+                    className={`shrink-0 py-2.5 text-[14px] font-semibold border-b-[3px] transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'border-[#1A1A1A] text-[#1A1A1A]'
+                        : 'border-transparent text-[#5E574C] hover:text-[#1A1A1A]'
+                    }`}
+                  >
+                    {sec.label}
+                  </button>
+                );
+              })}
+            </nav>
+          ) : undefined
+        }
+      >
+        {loading ? (
+          <div className="space-y-3">
+            <div className="h-11 rounded-xl bg-[#EDE3D3] animate-pulse" />
+            <div className="h-24 rounded-xl bg-[#EDE3D3] animate-pulse" />
+            <div className="h-32 fr-card animate-pulse" />
           </div>
-          <div className="flex items-start gap-2">
-            <Switch
-              checked={!!form.externally_managed}
-              onCheckedChange={(c) => set('externally_managed', c)}
-            />
-            <div className="flex-1">
-              <Label>Registrations managed externally</Label>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                A partner handles registration. BGC will list the event and send visitors to their website.
-              </p>
-            </div>
-          </div>
-          {form.externally_managed ? (
-            <div className="rounded-md border p-3 space-y-2">
-              {field('external_registration_url', 'Partner registration URL', (
+        ) : (
+          <div className="space-y-7 pb-2">
+            {/* BASICS */}
+            <section id="event-sec-basics" className="space-y-4 scroll-mt-4">
+              <h2 className="fr-lbl">Basics</h2>
+
+              {field('name', 'Name', (
                 <Input
-                  type="url"
-                  inputMode="url"
-                  placeholder="https://partner.example/register"
-                  value={form.external_registration_url || ''}
-                  onChange={(e) => set('external_registration_url', e.target.value)}
+                  value={form.name || ''}
+                  onChange={(e) => set('name', e.target.value)}
+                  placeholder="e.g. Tabletop Tour, Mind Games"
+                  className="h-11"
                 />
               ))}
-              <p className="text-xs text-muted-foreground">
-                Capacity, price, Guild Path access, and custom questions are not used for this event.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-2 gap-3">
-              {field('capacity', 'Capacity', (
-                <NumberInput value={form.capacity ?? null} onChange={(n) => set('capacity', n ?? 0)} aria-label="Capacity" />
+
+              {field(
+                'description',
+                'Short description',
+                (
+                  <Textarea
+                    value={form.description || ''}
+                    onChange={(e) => set('description', e.target.value)}
+                    rows={3}
+                    placeholder="What games you’re playing and what to expect"
+                  />
+                ),
+                'Shown on the website and in the confirmation email',
+              )}
+
+              {field('date', form.end_date ? 'Starts' : 'When', (
+                <DateTimePicker
+                  value={form.date || ''}
+                  onChange={(iso) => set('date', iso)}
+                  dateOnly={!!form.is_all_day}
+                />
               ))}
-              {field('price', 'Price (₹)', (
-                <NumberInput value={form.price ?? null} onChange={(n) => set('price', n ?? 0)} allowRupees aria-label="Price" />
+
+              <div className="fr-card px-4 divide-y divide-[#F0E8DC]">
+                <SwitchRow
+                  title="All day"
+                  description="No start time, like a convention day"
+                  checked={!!form.is_all_day}
+                  onCheckedChange={(c) => setForm((f) => ({
+                    ...f,
+                    is_all_day: c,
+                    date: c && f.date ? istMidnight(f.date) : f.date,
+                    end_date: c && f.end_date ? istMidnight(f.end_date) : f.end_date,
+                  }))}
+                />
+                <SwitchRow
+                  title="Runs over several days"
+                  description="Adds an end date or finish time. Stays listed as upcoming until it ends."
+                  checked={!!form.end_date}
+                  onCheckedChange={(c) => set('end_date', c ? defaultEnd(form.date, !!form.is_all_day) : null)}
+                />
+              </div>
+
+              {form.end_date && field('end_date', 'Ends', (
+                <DateTimePicker
+                  value={form.end_date || ''}
+                  onChange={(iso) => set('end_date', iso)}
+                  dateOnly={!!form.is_all_day}
+                />
               ))}
-            </div>
-          )}
-          {field('venue_name', 'Venue name', (
-            <>
-              <Input list="venue-suggestions" value={form.venue_name || ''} onChange={(e) => set('venue_name', e.target.value)} />
-              <datalist id="venue-suggestions">
-                {venueSuggestions.map((v) => <option key={v} value={v} />)}
-              </datalist>
-            </>
-          ))}
-          {field('venue_area', 'Venue area', (
-            <Input value={form.venue_area || ''} onChange={(e) => set('venue_area', e.target.value)} />
-          ))}
-          {!form.externally_managed && field('price_includes', 'Price includes', (
-            <Input value={form.price_includes || ''} onChange={(e) => set('price_includes', e.target.value)} />
-          ))}
-          {field('llm_notes', 'Notes for DM agent', (
-            <Textarea
-              rows={4}
-              placeholder="Anything the Instagram DM agent should know that isn't in the other fields (e.g. BYOB, side-entrance for wheelchairs, kid-friendly until 8pm)."
-              value={form.llm_notes || ''}
-              onChange={(e) => set('llm_notes', e.target.value)}
-            />
-          ))}
-          <div className="flex items-center gap-2">
-            <Switch checked={!!form.is_published} onCheckedChange={(c) => set('is_published', c)} />
-            <Label>Published</Label>
-          </div>
-          {!form.externally_managed && (
-            <div className="flex items-start gap-2">
-              <Switch
-                checked={!!form.guild_path_exclusive}
-                onCheckedChange={(c) => set('guild_path_exclusive', c)}
-              />
-              <div>
-                <Label>Guild Path Exclusive</Label>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Only current Guild Path members can register on the public site.
-                </p>
-              </div>
-            </div>
-          )}
-          {!form.externally_managed && (
-            <div className="flex items-start gap-2">
-              <Switch
-                checked={!!form.replay_pass_free}
-                onCheckedChange={(c) => set('replay_pass_free', c)}
-              />
-              <div>
-                <Label>Free for REPLAY pass holders</Label>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Anyone with a confirmed pass for the latest REPLAY gets their own seat free —
-                  including people they book seats for, if those numbers hold a pass too.
-                  One pass covers one seat. Seats without a pass cost full price.
-                </p>
-              </div>
-            </div>
-          )}
-          {!form.externally_managed && (
-            <div className="flex items-start gap-2">
-              <Switch
-                checked={!!form.is_collaboration}
-                onCheckedChange={(c) => set('is_collaboration', c)}
-              />
-              <div className="flex-1">
-                <Label>Collaboration event</Label>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Lets guest admins from a partner community manage this event's registrations only.
-                  Access auto-expires 2 days after the event date.
-                </p>
-              </div>
-            </div>
-          )}
-          {!form.externally_managed && form.is_collaboration && mode === 'edit' && (
-            <div className="rounded-md border p-3 space-y-2">
-              <Label className="block">Guest admin emails</Label>
-              <div className="flex flex-wrap gap-1">
-                {guestAdmins.map((email) => (
-                  <span key={email} className="inline-flex items-center gap-1 text-xs bg-muted rounded px-2 py-1">
-                    {email}
-                    <button
-                      type="button"
-                      className="text-muted-foreground hover:text-destructive"
-                      onClick={() => setGuestAdmins((list) => list.filter((e) => e !== email))}
-                      aria-label={`Remove ${email}`}
-                    >
-                      ×
-                    </button>
-                  </span>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {field('venue_name', 'Venue', (
+                  <>
+                    <Input
+                      list="venue-suggestions"
+                      value={form.venue_name || ''}
+                      onChange={(e) => set('venue_name', e.target.value)}
+                      placeholder="e.g. Zolives"
+                      className="h-11"
+                    />
+                    <datalist id="venue-suggestions">
+                      {venueSuggestions.map((v) => <option key={v} value={v} />)}
+                    </datalist>
+                  </>
                 ))}
-                {guestAdmins.length === 0 && <span className="text-xs text-muted-foreground">No guests yet.</span>}
+                {field('venue_area', 'Area', (
+                  <Input
+                    value={form.venue_area || ''}
+                    onChange={(e) => set('venue_area', e.target.value)}
+                    placeholder="e.g. Indiranagar"
+                    className="h-11"
+                  />
+                ))}
               </div>
-              <div className="flex gap-2">
-                <Input
-                  value={guestInput}
-                  placeholder="partner@community.in"
-                  onChange={(e) => setGuestInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      const email = guestInput.trim().toLowerCase();
-                      if (email.includes('@') && !guestAdmins.includes(email)) {
-                        setGuestAdmins((list) => [...list, email]);
-                      }
-                      setGuestInput('');
-                    }
-                  }}
+            </section>
+
+            {/* TICKETS */}
+            <section id="event-sec-tickets" className="space-y-4 pt-5 border-t border-[#E8DECF] scroll-mt-4">
+              <h2 className="fr-lbl">Tickets</h2>
+
+              {!form.externally_managed && (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    {field('capacity', 'Seats', (
+                      <NumberInput
+                        value={form.capacity ?? null}
+                        onChange={(n) => set('capacity', n ?? 0)}
+                        aria-label="Capacity"
+                        className="h-11"
+                      />
+                    ))}
+                    {field('price', 'Price per seat (₹)', (
+                      <NumberInput
+                        value={form.price ?? null}
+                        onChange={(n) => set('price', n ?? 0)}
+                        allowRupees
+                        aria-label="Price"
+                        className="h-11"
+                      />
+                    ))}
+                  </div>
+                  {field('price_includes', 'Price includes (optional)', (
+                    <Input
+                      value={form.price_includes || ''}
+                      onChange={(e) => set('price_includes', e.target.value)}
+                      placeholder="e.g. ₹200 cover charge, game teach-ins"
+                      className="h-11"
+                    />
+                  ))}
+                </>
+              )}
+
+              <div className="fr-card px-4">
+                <SwitchRow
+                  title="A partner takes the bookings"
+                  description="Show their link on the website instead of our booking form."
+                  checked={!!form.externally_managed}
+                  onCheckedChange={(c) => set('externally_managed', c)}
                 />
               </div>
-              <p className="text-xs text-muted-foreground">Press Enter to add. They log in at this admin URL with the email you list.</p>
-            </div>
-          )}
-          {!form.externally_managed && (
-            <div>
-              <Label className="block mb-2">Custom questions</Label>
-              <CustomQuestionsEditor
-                value={form.custom_questions || []}
-                onChange={(qs: CustomQuestion[]) => set('custom_questions', qs)}
-              />
-            </div>
-          )}
-          <div className="space-y-1">
-            {field('google_photos_url', 'Google Photos album (optional)', (
-              <Input
-                type="url"
-                inputMode="url"
-                placeholder="https://photos.app.goo.gl/…"
-                value={form.google_photos_url || ''}
-                onChange={(e) => set('google_photos_url', e.target.value)}
-              />
-            ))}
-            <p className="text-xs text-muted-foreground">
-              In Google Photos, open the album, tap Share → Create link, and paste it here. Once the
-              event is published, the album shows on the website's Photos page alongside the Drive folders.
-            </p>
-          </div>
-          {mode === 'edit' && id && tournamentsLoaded && (
-            tournaments.length === 0 ? (
-              <div className="rounded-md border bg-muted/30 p-3 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-sm font-medium flex items-center gap-1.5">
-                    <Trophy className="h-4 w-4 text-primary shrink-0" />
-                    Tournament
-                  </div>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    Run a tournament using this event’s confirmed attendees.
+
+              {form.externally_managed && (
+                <div className="fr-card p-4 space-y-2.5">
+                  {field('external_registration_url', 'Partner booking URL', (
+                    <Input
+                      type="url"
+                      inputMode="url"
+                      placeholder="https://partner.example/register"
+                      value={form.external_registration_url || ''}
+                      onChange={(e) => set('external_registration_url', e.target.value)}
+                      className="h-11"
+                    />
+                  ))}
+                  <p className="text-[13px] text-[#5E574C]">
+                    Seats, price, Guild Path access, and custom questions aren’t used for partner-managed events.
                   </p>
                 </div>
-                <Button asChild variant="outline" size="sm" className="shrink-0">
-                  <Link to={`/tournaments/new?event=${id}`}>Create tournament</Link>
-                </Button>
-              </div>
-            ) : tournaments.length === 1 ? (
-              <div className="rounded-md border bg-muted/30 p-3 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-sm font-medium flex items-center gap-1.5 min-w-0">
-                    <Trophy className="h-4 w-4 text-primary shrink-0" />
-                    <span className="truncate">{tournaments[0].name}</span>
-                  </div>
-                  <div className="flex items-center gap-2 mt-1 flex-wrap">
-                    <TournamentStatusBadge status={tournaments[0].status} />
-                    <span className="text-xs text-muted-foreground">
-                      {TOURNAMENT_FORMAT_META[tournaments[0].format]?.label ?? tournaments[0].format}
-                    </span>
-                  </div>
+              )}
+            </section>
+
+            {/* QUESTIONS FOR GUESTS */}
+            {!form.externally_managed && (
+              <section id="event-sec-questions" className="space-y-3 pt-5 border-t border-[#E8DECF] scroll-mt-4">
+                <div>
+                  <h2 className="fr-lbl">Questions for guests</h2>
+                  <p className="text-[13px] text-[#5E574C] mt-1">
+                    Extra questions asked during booking. Radio and dropdown options can override seat price or set per-option caps.
+                  </p>
                 </div>
-                <Button asChild variant="outline" size="sm" className="shrink-0">
-                  <Link to={`/tournaments/${tournaments[0].id}`}>Open tournament</Link>
-                </Button>
-              </div>
-            ) : (
-              <div className="rounded-md border bg-muted/30 p-3 space-y-2.5">
-                <div className="text-sm font-medium flex items-center gap-1.5">
-                  <Trophy className="h-4 w-4 text-primary shrink-0" />
-                  Tournaments ({tournaments.length})
+                <CustomQuestionsEditor
+                  value={form.custom_questions || []}
+                  onChange={(qs: CustomQuestion[]) => set('custom_questions', qs)}
+                />
+              </section>
+            )}
+
+            {/* WHO CAN BOOK & PARTNERS */}
+            {!form.externally_managed && (
+              <section id="event-sec-rules" className="space-y-4 pt-5 border-t border-[#E8DECF] scroll-mt-4">
+                <h2 className="fr-lbl">Who can book</h2>
+
+                <div className="fr-card px-4 divide-y divide-[#F0E8DC]">
+                  <SwitchRow
+                    title="Guild members only"
+                    description="Others see the event on the website, but only active Guild members can book."
+                    checked={!!form.guild_path_exclusive}
+                    onCheckedChange={(c) => set('guild_path_exclusive', c)}
+                  />
+                  <SwitchRow
+                    title="Free for REPLAY pass holders"
+                    description="One free seat per confirmed pass from the latest REPLAY. Extra seats without a pass pay full price."
+                    checked={!!form.replay_pass_free}
+                    onCheckedChange={(c) => set('replay_pass_free', c)}
+                  />
+                  <SwitchRow
+                    title="Partner event access"
+                    description="Let guest admins from a partner community view and manage this event’s guest list until 2 days after it ends."
+                    checked={!!form.is_collaboration}
+                    onCheckedChange={(c) => set('is_collaboration', c)}
+                  />
                 </div>
-                <div className="divide-y">
-                  {tournaments.map((t) => (
-                    <div
-                      key={t.id}
-                      className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium truncate">{t.name}</div>
-                        <div className="flex items-center gap-2 mt-1 flex-wrap">
-                          <TournamentStatusBadge status={t.status} />
-                          <span className="text-xs text-muted-foreground">
-                            {TOURNAMENT_FORMAT_META[t.format]?.label ?? t.format}
-                          </span>
-                        </div>
-                      </div>
-                      <Button asChild variant="outline" size="sm" className="shrink-0">
-                        <Link to={`/tournaments/${t.id}`}>Open</Link>
+
+                {form.is_collaboration && mode === 'edit' && (
+                  <div className="fr-card p-4 space-y-3">
+                    <div>
+                      <Label>Partner emails</Label>
+                      <p className="text-[13px] text-[#5E574C] mt-0.5">
+                        They sign in at this admin URL with the email listed below.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {guestAdmins.map((email) => (
+                        <span
+                          key={email}
+                          className="inline-flex items-center gap-1.5 text-[13px] font-medium bg-[#F5EFE5] border border-[#E3D8C6] text-[#1A1A1A] rounded-full px-3 py-1"
+                        >
+                          {email}
+                          <button
+                            type="button"
+                            className="text-[#5E574C] hover:text-[#991B1B] cursor-pointer"
+                            onClick={() => setGuestAdmins((list) => list.filter((e) => e !== email))}
+                            aria-label={`Remove ${email}`}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      {guestAdmins.length === 0 && (
+                        <span className="text-[13px] text-[#5E574C]">No partner emails added yet.</span>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <Input
+                        type="email"
+                        value={guestInput}
+                        placeholder="partner@community.in"
+                        onChange={(e) => setGuestInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addGuestEmail();
+                          }
+                        }}
+                      />
+                      <Button type="button" variant="outline" onClick={addGuestEmail}>
+                        <Plus className="h-4 w-4" /> Add
                       </Button>
                     </div>
-                  ))}
-                </div>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* ON THE WEBSITE, PHOTOS, DM NOTES & TOURNAMENT */}
+            <section id="event-sec-website" className="space-y-4 pt-5 border-t border-[#E8DECF] scroll-mt-4">
+              <h2 className="fr-lbl">On the website</h2>
+
+              <div className="fr-card px-4">
+                <SwitchRow
+                  title="Show on the website"
+                  description={form.is_published ? 'Live on boardgamecompany.in/calendar' : 'Draft until you switch this on'}
+                  checked={!!form.is_published}
+                  onCheckedChange={(c) => set('is_published', c)}
+                />
               </div>
-            )
-          )}
-          {deleteSection}
-        </>
-      )}
-    </FormDrawer>
+
+              {field(
+                'google_photos_url',
+                'Photo album link (optional)',
+                (
+                  <Input
+                    type="url"
+                    inputMode="url"
+                    placeholder="https://photos.app.goo.gl/…"
+                    value={form.google_photos_url || ''}
+                    onChange={(e) => set('google_photos_url', e.target.value)}
+                    className="h-11"
+                  />
+                ),
+                'In Google Photos, tap Share → Create link and paste it here. Shown on /photos once published.',
+              )}
+
+              {field(
+                'llm_notes',
+                'Notes for DM agent (optional)',
+                (
+                  <Textarea
+                    rows={3}
+                    placeholder="Anything the Instagram DM agent should know (e.g. BYOB, wheelchair access, kid-friendly until 8pm)."
+                    value={form.llm_notes || ''}
+                    onChange={(e) => set('llm_notes', e.target.value)}
+                  />
+                ),
+              )}
+
+              {mode === 'edit' && id && tournamentsLoaded && (
+                tournaments.length === 0 ? (
+                  <div className="fr-card p-4 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-semibold text-[#1A1A1A] flex items-center gap-1.5">
+                        <Trophy className="h-4 w-4 text-[#9A3F05] shrink-0" />
+                        Tournament
+                      </div>
+                      <p className="text-[13px] text-[#5E574C] mt-0.5">
+                        Run a tournament using this event’s confirmed attendees.
+                      </p>
+                    </div>
+                    <Button asChild variant="outline" size="sm" className="shrink-0">
+                      <Link to={`/tournaments/new?event=${id}`}>Create tournament</Link>
+                    </Button>
+                  </div>
+                ) : tournaments.length === 1 ? (
+                  <div className="fr-card p-4 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-semibold text-[#1A1A1A] flex items-center gap-1.5 min-w-0">
+                        <Trophy className="h-4 w-4 text-[#9A3F05] shrink-0" />
+                        <span className="truncate">{tournaments[0].name}</span>
+                      </div>
+                      <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+                        <TournamentStatusBadge status={tournaments[0].status} />
+                        <span className="text-[13px] text-[#5E574C]">
+                          {TOURNAMENT_FORMAT_META[tournaments[0].format]?.label ?? tournaments[0].format}
+                        </span>
+                      </div>
+                    </div>
+                    <Button asChild variant="outline" size="sm" className="shrink-0">
+                      <Link to={`/tournaments/${tournaments[0].id}`}>Open tournament</Link>
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="fr-card p-4 space-y-2.5">
+                    <div className="text-[15px] font-semibold text-[#1A1A1A] flex items-center gap-1.5">
+                      <Trophy className="h-4 w-4 text-[#9A3F05] shrink-0" />
+                      Tournaments ({tournaments.length})
+                    </div>
+                    <div className="divide-y divide-[#F0E8DC]">
+                      {tournaments.map((t) => (
+                        <div
+                          key={t.id}
+                          className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[15px] font-semibold text-[#1A1A1A] truncate">{t.name}</div>
+                            <div className="flex items-center gap-2 mt-1 flex-wrap">
+                              <TournamentStatusBadge status={t.status} />
+                              <span className="text-[13px] text-[#5E574C]">
+                                {TOURNAMENT_FORMAT_META[t.format]?.label ?? t.format}
+                              </span>
+                            </div>
+                          </div>
+                          <Button asChild variant="outline" size="sm" className="shrink-0">
+                            <Link to={`/tournaments/${t.id}`}>Open</Link>
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
+              )}
+            </section>
+
+            {/* DELETE */}
+            {showDeleteSection && (
+              <section className="space-y-3 pt-5 border-t border-[#E8DECF]">
+                <h2 className="fr-lbl">Delete</h2>
+                <div className="fr-card border-[#E9B4B4] p-4 space-y-3">
+                  {deletable.allowed ? (
+                    <>
+                      <p className="text-[14px] text-[#3B362F] leading-relaxed">
+                        {form.name || 'This event'} is a draft with no bookings, so it can still be deleted. Its drop-offs and partner access go with it.
+                      </p>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        onClick={() => setAskDelete(true)}
+                        disabled={saving}
+                      >
+                        <Trash2 className="h-4 w-4" /> Delete this draft
+                      </Button>
+                    </>
+                  ) : (
+                    <p className="text-[14px] text-[#5E574C]">
+                      {justUnpublished ? 'Save this change first, then you can delete the draft.' : deletable.reason}
+                    </p>
+                  )}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </FormDrawer>
+
+      <Dialog open={askDelete} onOpenChange={(o) => { if (!o && !deleting) setAskDelete(false); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete “{form.name || 'this event'}”?</DialogTitle>
+          </DialogHeader>
+          <div className="text-[14px] text-[#5E574C] space-y-2 leading-relaxed">
+            <p>The draft and everything set up on it goes for good. This can’t be undone.</p>
+            {!!deletable?.leads && (
+              <p>
+                {deletable.leads === 1
+                  ? '1 person started booking and left their phone number — that will be deleted too.'
+                  : `${deletable.leads} people started booking and left their phone numbers — those will be deleted too.`}
+              </p>
+            )}
+            {!!deletable?.guest_admins && (
+              <p>
+                {deletable.guest_admins === 1
+                  ? '1 partner admin will lose access to this event.'
+                  : `${deletable.guest_admins} partner admins will lose access to this event.`}
+              </p>
+            )}
+            <p>No one has booked a seat, so nobody is affected.</p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAskDelete(false)} disabled={deleting}>Keep it</Button>
+            <Button variant="destructive" onClick={remove} disabled={deleting}>
+              {deleting ? 'Deleting…' : 'Delete draft'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

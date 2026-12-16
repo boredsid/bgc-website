@@ -415,28 +415,29 @@ export default function TournamentDetail() {
 
       {/* Tournament Settings Dialog */}
       <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-[540px] max-h-[90vh] overflow-y-auto">
           <DialogHeader>
+            <span className="fr-lbl">Tournament</span>
             <DialogTitle>Tournament settings</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
-            <div>
+            <div className="min-w-0 space-y-1.5">
               <Label htmlFor="settings-name">Name</Label>
               <Input
                 id="settings-name"
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                className="mt-1"
+                className="h-11"
               />
             </div>
 
-            <div>
+            <div className="min-w-0 space-y-1.5">
               <Label>Status</Label>
               <Select
                 value={editStatus}
                 onValueChange={(v) => setEditStatus(v as TournamentStatus)}
               >
-                <SelectTrigger className="w-full mt-1">
+                <SelectTrigger className="h-11">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -447,40 +448,39 @@ export default function TournamentDetail() {
                   ))}
                 </SelectContent>
               </Select>
-              <p className="text-xs text-muted-foreground mt-1">
+              <p className="text-[13px] text-[#5E574C] leading-snug">
                 {isOpenPlay
                   ? 'Mark Completed when the ladder wraps up, or keep In Progress while logging games.'
                   : 'Mark Completed when all rounds finish, or switch back to In Progress to reopen scoring.'}
               </p>
             </div>
 
-            <div className="rounded-md border p-3 space-y-2.5">
-              <div className="flex items-start gap-2.5">
+            <div className="fr-card p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <Label htmlFor="settings-public" className="cursor-pointer">
+                    Show on boardgamecompany.in/leaderboard
+                  </Label>
+                  <p className="text-[13px] text-[#5E574C] mt-0.5 leading-snug">
+                    Publishes tables and live standings on the website (works for Scheduled, In Progress, and Completed tournaments).
+                  </p>
+                </div>
                 <Switch
                   id="settings-public"
                   checked={editPublic}
                   onCheckedChange={setEditPublic}
-                  className="mt-0.5"
                 />
-                <div>
-                  <Label htmlFor="settings-public" className="cursor-pointer">
-                    Publish on boardgamecompany.in/leaderboard
-                  </Label>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    Publishes this tournament’s tables and live standings on boardgamecompany.in/leaderboard (works for Scheduled, In Progress, and Completed tournaments).
-                  </p>
-                </div>
               </div>
               {tournament.is_public && (
-                <div className="flex items-center gap-2 flex-wrap pl-11">
+                <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-[#F0E8DC]">
                   <Button asChild variant="outline" size="sm">
                     <a href={publicUrl} target="_blank" rel="noopener noreferrer">
-                      <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
+                      <ExternalLink className="h-3.5 w-3.5" />
                       Open public page
                     </a>
                   </Button>
                   <Button type="button" variant="outline" size="sm" onClick={handleCopyPublicLink}>
-                    <Link2 className="h-3.5 w-3.5 mr-1.5" />
+                    <Link2 className="h-3.5 w-3.5" />
                     Copy link
                   </Button>
                 </div>
@@ -500,24 +500,23 @@ export default function TournamentDetail() {
               scoredTablesCount={totalTablesScored}
             />
 
-            <div>
+            <div className="min-w-0 space-y-1.5">
               <Label htmlFor="settings-notes">Notes (optional)</Label>
               <Textarea
                 id="settings-notes"
                 rows={3}
                 value={editNotes}
                 onChange={(e) => setEditNotes(e.target.value)}
-                className="mt-1"
               />
             </div>
 
             {/* Danger zone */}
-            <div className="rounded-md border border-destructive/40 p-3 space-y-2">
-              <div className="text-sm font-medium text-destructive">Delete tournament</div>
-              <p className="text-xs text-muted-foreground">
+            <div className="fr-card border-[#E9B4B4] p-4 space-y-2.5">
+              <div className="text-[15px] font-semibold text-[#991B1B]">Delete tournament</div>
+              <p className="text-[13px] text-[#5E574C] leading-snug">
                 Permanently deletes this tournament, its {detail.games.length} selected games,{' '}
                 {detail.players.length} roster entries, and all {detail.rounds.length}{' '}
-                {isOpenPlay ? 'logged games' : 'rounds'}. Event registrations are never touched.
+                {isOpenPlay ? 'logged games' : 'rounds'}. Event bookings are never touched.
               </p>
               <Button
                 type="button"
@@ -526,14 +525,14 @@ export default function TournamentDetail() {
                 onClick={startDeleteFlow}
                 disabled={savingSettings}
               >
-                <Trash2 className="h-3.5 w-3.5 mr-1.5" /> Delete tournament
+                <Trash2 className="h-3.5 w-3.5" /> Delete tournament
               </Button>
             </div>
           </div>
 
-          <DialogFooter>
+          <DialogFooter className="gap-2">
             <Button
-              variant="ghost"
+              variant="outline"
               onClick={() => setSettingsOpen(false)}
               disabled={savingSettings}
             >
@@ -561,9 +560,9 @@ export default function TournamentDetail() {
                 : `Delete “${tournament.name}”?`}
             </DialogTitle>
           </DialogHeader>
-          <div className="text-sm text-muted-foreground space-y-2">
+          <div className="text-[14px] text-[#5E574C] space-y-2 leading-relaxed">
             {forceDeleteRequired ? (
-              <p className="text-destructive font-medium">
+              <p className="text-[#991B1B] font-semibold">
                 This tournament is {TOURNAMENT_STATUS_META[tournament.status].label.toLowerCase()}
                 {totalTablesScored > 0
                   ? ` and has ${totalTablesScored} scored ${isOpenPlay ? 'game' : 'table'}${totalTablesScored === 1 ? '' : 's'}`
@@ -579,11 +578,11 @@ export default function TournamentDetail() {
                 {detail.rounds.length === 1 ? '' : 's'}.
               </p>
             )}
-            <p>The linked event and its registrations will remain untouched. This can’t be undone.</p>
+            <p>The linked event and its bookings stay untouched. This can’t be undone.</p>
           </div>
-          <DialogFooter>
+          <DialogFooter className="gap-2">
             <Button
-              variant="ghost"
+              variant="outline"
               onClick={() => setDeleteDialogOpen(false)}
               disabled={deleting}
             >
