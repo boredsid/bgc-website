@@ -1,7 +1,13 @@
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
-import { adminPlanLabel, PLAN_COLUMNS, type GuildPlan } from '../guild-plans';
+import { PLAN_COLUMNS } from '../guild-plans';
+
+function shortPlanName(plan: { name?: string | null } | null | undefined, tier: string | null | undefined): string {
+  if (plan?.name) return plan.name;
+  if (!tier) return 'Guild';
+  return tier.charAt(0).toUpperCase() + tier.slice(1);
+}
 
 export interface EventRow {
   id: string; name: string; date: string; end_date: string | null; is_all_day: boolean;
@@ -169,11 +175,11 @@ export async function handleSummary(env: Env): Promise<Response> {
       .limit(6),
     supabase
       .from('guild_path_members')
-      .select(`id, user_id, tier, amount, source, payment_provider, created_at, users:user_id(name, phone), plan:guild_plans(${PLAN_COLUMNS})`)
+      .select(`id, user_id, tier, amount, source, never_expires, payment_provider, created_at, users:user_id(name, phone), plan:guild_plans(${PLAN_COLUMNS})`)
       .eq('status', 'paid')
-      .neq('source', 'community_host')
+      .eq('never_expires', false)
       .order('created_at', { ascending: false })
-      .limit(4),
+      .limit(10),
     supabase
       .from('leads')
       .select('id, phone, name, seats, event_id, last_step, waitlist_at, created_at, events(id, name, date, ends_at, capacity, is_published)')
@@ -273,7 +279,7 @@ export async function handleSummary(env: Env): Promise<Response> {
       user_name: m.users?.name ?? null,
       user_phone: m.users?.phone ?? '',
       tier: m.tier,
-      plan_label: m.plan ? adminPlanLabel(m.plan as GuildPlan) : m.tier,
+      plan_label: shortPlanName(m.plan, m.tier),
       plan_color: m.plan?.color ?? null,
       expires_at: m.expires_at,
     }));
@@ -292,18 +298,21 @@ export async function handleSummary(env: Env): Promise<Response> {
       payment_provider: r.payment_provider ?? null,
       created_at: r.created_at,
     })),
-    ...((recentGuildRes.data || []) as Array<any>).map((g) => ({
-      kind: 'guild' as const,
-      id: g.id,
-      name: g.users?.name || g.users?.phone || 'Member',
-      seats: null,
-      amount: g.amount,
-      event_name: g.plan ? adminPlanLabel(g.plan as GuildPlan) : g.tier,
-      discount_applied: null,
-      is_community_host: false,
-      payment_provider: g.payment_provider ?? null,
-      created_at: g.created_at,
-    })),
+    ...((recentGuildRes.data || []) as Array<any>)
+      .filter((g) => !g.never_expires && g.source !== 'community_host' && g.source !== 'legacy')
+      .slice(0, 6)
+      .map((g) => ({
+        kind: 'guild' as const,
+        id: g.id,
+        name: g.users?.name || g.users?.phone || 'Member',
+        seats: null,
+        amount: g.amount,
+        event_name: shortPlanName(g.plan, g.tier),
+        discount_applied: null,
+        is_community_host: false,
+        payment_provider: g.payment_provider ?? null,
+        created_at: g.created_at,
+      })),
   ]
     .filter((item) => Boolean(item.created_at))
     .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
