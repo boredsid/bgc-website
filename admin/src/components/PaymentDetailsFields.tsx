@@ -20,7 +20,7 @@ export function PaymentDetailsFields({ accounts, value, onChange, disabled }: Pr
   const activeAccounts = accounts.filter((account) => account.is_active);
   return (
     <div className="grid gap-3 sm:grid-cols-3">
-      <div>
+      <div className="min-w-0 space-y-1">
         <Label>Received in</Label>
         <Select
           value={value.payment_account_id}
@@ -37,7 +37,7 @@ export function PaymentDetailsFields({ accounts, value, onChange, disabled }: Pr
           </SelectContent>
         </Select>
       </div>
-      <div>
+      <div className="min-w-0 space-y-1">
         <Label>Payment date</Label>
         <Input
           type="date"
@@ -46,7 +46,7 @@ export function PaymentDetailsFields({ accounts, value, onChange, disabled }: Pr
           disabled={disabled}
         />
       </div>
-      <div>
+      <div className="min-w-0 space-y-1">
         <Label>Payment method</Label>
         <Select
           value={value.payment_method}

@@ -127,7 +127,7 @@ export default function GuildDrawer() {
   function field(key: string, label: string, control: React.ReactNode) {
     const err = showErrors ? errors[key] : undefined;
     return (
-      <div id={`field-${key}`}>
+      <div id={`field-${key}`} className="min-w-0 space-y-1">
         <Label className={err ? 'text-destructive' : undefined}>{label}</Label>
         {control}
         {err && <div className="text-xs text-destructive mt-1">{err}</div>}

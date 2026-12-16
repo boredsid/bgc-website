@@ -249,7 +249,7 @@ export default function FinanceTransactionDrawer() {
   function field(key: keyof Draft, label: string, control: React.ReactNode, hint?: string) {
     const error = showErrors ? errors[key] : undefined;
     return (
-      <div className="space-y-1.5">
+      <div className="min-w-0 space-y-1.5">
         <Label className={error ? 'text-[#991B1B]' : 'text-[#1A1A1A] font-medium'}>{label}</Label>
         {control}
         {hint && !error && <div className="text-xs text-[#5E574C]">{hint}</div>}
@@ -377,17 +377,23 @@ export default function FinanceTransactionDrawer() {
 
           <div className="grid gap-3 grid-cols-2">
             {field('occurred_on', 'Date', (
-              <Input type="date" value={draft.occurred_on} onChange={(event) => update('occurred_on', event.target.value)} disabled={!editable} className="h-11 bg-white border-[#CDBFA9]" />
+              <Input
+                type="date"
+                value={draft.occurred_on}
+                onChange={(event) => update('occurred_on', event.target.value)}
+                disabled={!editable}
+                className="h-11 bg-white border-[#CDBFA9] text-sm"
+              />
             ))}
             {draft.transaction_type !== 'transfer' && (
-              <div className="space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label className="text-[#1A1A1A] font-medium">How</Label>
                 <Select
                   value={draft.payment_method || 'other'}
                   onValueChange={(value) => update('payment_method', value as FinancePaymentMethod)}
                   disabled={!editable}
                 >
-                  <SelectTrigger className="h-11 bg-white border-[#CDBFA9]"><SelectValue /></SelectTrigger>
+                  <SelectTrigger className="h-11 w-full bg-white border-[#CDBFA9]"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="upi">UPI</SelectItem>
                     <SelectItem value="cash">Cash</SelectItem>
@@ -412,21 +418,21 @@ export default function FinanceTransactionDrawer() {
                 </Select>
               ), "Shows up in that event's profit")}
 
-              <div className="grid gap-3 grid-cols-2">
-                <div className="space-y-1.5">
+              <div className="grid gap-3 grid-cols-2 items-end">
+                <div className="min-w-0 space-y-1.5">
                   <Label className="text-[#5E574C] text-xs">Corporate showcase (optional)</Label>
                   <Select value={draft.corporate_event_id || '__none'} onValueChange={(value) => update('corporate_event_id', value === '__none' ? null : value)} disabled={!editable}>
-                    <SelectTrigger className="bg-white border-[#CDBFA9]"><SelectValue /></SelectTrigger>
+                    <SelectTrigger className="h-10 w-full bg-white border-[#CDBFA9]"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="__none">None</SelectItem>
                       {corporateEvents.map((event) => <SelectItem key={event.id} value={event.id}>{event.title || event.company_name}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="space-y-1.5">
+                <div className="min-w-0 space-y-1.5">
                   <Label className="text-[#5E574C] text-xs">Game (optional)</Label>
                   <Select value={draft.game_id || '__none'} onValueChange={(value) => update('game_id', value === '__none' ? null : value)} disabled={!editable}>
-                    <SelectTrigger className="bg-white border-[#CDBFA9]"><SelectValue /></SelectTrigger>
+                    <SelectTrigger className="h-10 w-full bg-white border-[#CDBFA9]"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="__none">None</SelectItem>
                       {games.map((game) => <SelectItem key={game.id} value={game.id}>{game.title}</SelectItem>)}

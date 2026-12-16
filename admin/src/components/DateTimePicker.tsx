@@ -60,7 +60,7 @@ export function DateTimePicker({ value, onChange, className, dateOnly, emptyTime
         aria-label="Time"
         value={time}
         onChange={(e) => onChange(combine(date, e.target.value))}
-        className="flex h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-sm md:text-sm"
+        className="flex h-10 w-full min-w-0 rounded-xl border border-input bg-white px-3 py-1.5 text-base shadow-xs md:text-sm"
       >
         <option value="">{emptyTimeLabel || '—'}</option>
         {TIMES.map((t) => <option key={t} value={t}>{t}</option>)}

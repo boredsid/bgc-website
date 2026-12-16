@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   /* BGC Four Rooms palette */
@@ -67,8 +68,31 @@
   --font-body: 'Inter', system-ui, sans-serif;
 }
 
+:root {
+  color-scheme: light;
+}
+
 html, body, #root {
   height: 100%;
+}
+
+/* Keep native date/time inputs within narrow CSS grid columns on iOS Safari */
+input[type="date"],
+input[type="datetime-local"],
+input[type="time"] {
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+input[type="date"]::-webkit-date-and-time-value,
+input[type="datetime-local"]::-webkit-date-and-time-value,
+input[type="time"]::-webkit-date-and-time-value {
+  text-align: left;
+  margin: 0;
 }
 
 body {
