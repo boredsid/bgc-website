@@ -33,7 +33,13 @@ interface RegistrationDetailResponse {
   razorpay_refunds?: RazorpayRefundSummary[];
 }
 
-export default function RegistrationDrawer() {
+export default function RegistrationDrawer({
+  embedded = false,
+  onCloseEmbedded,
+}: {
+  embedded?: boolean;
+  onCloseEmbedded?: () => void;
+} = {}) {
   const navigate = useNavigate();
   const { id } = useParams();
   const who = useWhoAmI();
@@ -131,7 +137,10 @@ export default function RegistrationDrawer() {
   const errorCount = Object.keys(errors).length;
   const dirty = useMemo(() => JSON.stringify(reg) !== JSON.stringify(initial), [reg, initial]);
 
-  function close() { navigate(-1); }
+  function close() {
+    if (embedded && onCloseEmbedded) onCloseEmbedded();
+    else navigate(-1);
+  }
 
   async function save() {
     if (!reg) return;
@@ -150,8 +159,8 @@ export default function RegistrationDrawer() {
         method: 'PATCH',
         body: JSON.stringify(reg),
       });
-      toast.success('Registration updated');
-      navigate(-1);
+      toast.success('Booking updated');
+      close();
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Something went wrong.');
     } finally {

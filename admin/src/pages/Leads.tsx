@@ -1,17 +1,18 @@
-// admin/src/pages/Leads.tsx
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { ChevronDown, ChevronRight, MessageCircle, MoreHorizontal, Trash2 } from 'lucide-react';
 import { fetchAdmin, ApiError } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Switch } from '@/components/ui/switch';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
-import { Badge } from '@/components/ui/badge';
-import { PaymentDetailsFields, type PaymentDetailsValue } from '@/components/PaymentDetailsFields';
-import { toast } from 'sonner';
-import { useWhoAmI } from '@/lib/whoami';
-import type { FinanceAccount, FinanceCategory } from '@/lib/types';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
   Dialog,
   DialogContent,
@@ -19,6 +20,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { PaymentDetailsFields, type PaymentDetailsValue } from '@/components/PaymentDetailsFields';
+import { FilterPills, PageHeader } from '@/components/fr';
+import { useWhoAmI } from '@/lib/whoami';
+import { useSummary } from '@/lib/summary';
+import { copyWhatsAppBroadcast, formatPhoneDisplay, whatsappDirectUrl } from '@/lib/whatsapp';
+import { toast } from 'sonner';
+import type { FinanceAccount, FinanceCategory } from '@/lib/types';
 
 interface Lead {
   id: string;
@@ -36,49 +44,53 @@ interface Lead {
   events: { name: string; date: string } | null;
 }
 
-interface EventOption { id: string; name: string }
+type DropOffTab = 'week' | 'waitlist' | 'older';
 
 function relativeTime(iso: string): string {
   const ms = Date.now() - new Date(iso).getTime();
   const min = Math.floor(ms / 60000);
   if (min < 1) return 'just now';
-  if (min < 60) return `${min}m ago`;
+  if (min < 60) return `${min} min`;
   const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h ago`;
+  if (hr < 24) return `${hr} hr`;
   const d = Math.floor(hr / 24);
-  return `${d}d ago`;
+  if (d === 1) return 'yesterday';
+  return `${d} days ago`;
 }
 
-function whatsappUrl(phone: string, eventName: string | null): string {
-  const text = eventName
-    ? `Hi! Saw you started signing up for ${eventName} at BGC — anything I can help with?`
-    : `Hi! Saw you started signing up at BGC — anything I can help with?`;
-  return `https://wa.me/91${phone}?text=${encodeURIComponent(text)}`;
+function stepLabel(step: Lead['last_step']): string {
+  if (step === 'details_entered') return 'At payment';
+  if (step === 'name_entered') return 'Filled details';
+  return 'Only a number';
+}
+
+function shortEventDate(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
 }
 
 export default function Leads() {
   const who = useWhoAmI();
   const isGuest = who?.role === 'guest';
+  const navigate = useNavigate();
+  const { summary } = useSummary();
 
+  const [tab, setTab] = useState<DropOffTab>('week');
   const [leads, setLeads] = useState<Lead[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [events, setEvents] = useState<EventOption[]>([]);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
 
-  const [eventId, setEventId] = useState<string>('all');
-  const [hasName, setHasName] = useState<'any' | 'yes' | 'no'>('any');
-  const [includeConverted, setIncludeConverted] = useState(false);
-  const [includeJunk, setIncludeJunk] = useState(false);
-  const [sinceDays, setSinceDays] = useState<string>('30');
-  const [waitlist, setWaitlist] = useState<'any' | 'only' | 'exclude'>('any');
-
+  // Waitlist quick-convert dialog (preserved for partner view + quick waitlist conversion)
   const [convertLead, setConvertLead] = useState<Lead | null>(null);
   const [convName, setConvName] = useState('');
   const [convEmail, setConvEmail] = useState('');
   const [convSeats, setConvSeats] = useState('1');
   const [convPayment, setConvPayment] = useState<'pending' | 'confirmed'>('pending');
-  const [convCreateLink, setConvCreateLink] = useState(false);
-  const [convCreatedLink, setConvCreatedLink] = useState<{ url: string; name: string; eventName: string; amount: number } | null>(null);
+  const [convCreateLink, setConvCreateLink] = useState(true);
+  const [convCreatedLink, setConvCreatedLink] = useState<{ url: string; name: string; phone: string; eventName: string; amount: number } | null>(null);
   const [financeAccounts, setFinanceAccounts] = useState<FinanceAccount[]>([]);
   const [convPaymentDetails, setConvPaymentDetails] = useState<PaymentDetailsValue>({
     payment_account_id: '',
@@ -104,7 +116,73 @@ export default function Leads() {
       .catch(() => {});
   }, [isGuest]);
 
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const since = new Date(Date.now() - 60 * 86400_000).toISOString();
+      const data = await fetchAdmin<{ leads: Lead[] }>(`/api/admin/leads?since=${encodeURIComponent(since)}`);
+      setLeads(data.leads ?? []);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Failed to load drop-offs');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const weekCutoff = Date.now() - 7 * 86400_000;
+
+  const { weekDropOffs, waitlistLeads, olderDropOffs } = useMemo(() => {
+    const wl: Lead[] = [];
+    const week: Lead[] = [];
+    const older: Lead[] = [];
+    for (const l of leads) {
+      if (l.waitlist_at) {
+        wl.push(l);
+      } else if (Date.parse(l.created_at) >= weekCutoff) {
+        week.push(l);
+      } else {
+        older.push(l);
+      }
+    }
+    return { weekDropOffs: week, waitlistLeads: wl, olderDropOffs: older };
+  }, [leads, weekCutoff]);
+
+  const dropOffGroupsForTab = useMemo(() => {
+    const list = tab === 'older' ? olderDropOffs : weekDropOffs;
+    const map = new Map<string, { eventId: string; eventName: string; eventDate: string | null; items: Lead[] }>();
+    for (const l of list) {
+      const existing = map.get(l.event_id) ?? {
+        eventId: l.event_id,
+        eventName: l.events?.name || 'Event',
+        eventDate: l.events?.date || null,
+        items: [],
+      };
+      existing.items.push(l);
+      map.set(l.event_id, existing);
+    }
+    return [...map.values()].sort((a, b) => b.items.length - a.items.length);
+  }, [tab, weekDropOffs, olderDropOffs]);
+
+  const needsYouGroups = summary?.needs_you?.drop_off_groups ?? [];
+
+  async function markJunk(id: string) {
+    try {
+      await fetchAdmin(`/api/admin/leads/${id}`, { method: 'PATCH', body: JSON.stringify({ junk: true }) });
+      setLeads((cur) => cur.filter((l) => l.id !== id));
+      toast.success('Marked as junk');
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : 'Failed');
+    }
+  }
+
   function openConvert(lead: Lead) {
+    if (!isGuest) {
+      navigate(`/bookings/new?event_id=${encodeURIComponent(lead.event_id)}&phone=${encodeURIComponent(lead.phone)}`);
+      return;
+    }
     setConvertLead(lead);
     setConvName(lead.name ?? '');
     setConvEmail(lead.email ?? '');
@@ -118,8 +196,8 @@ export default function Leads() {
 
   async function submitConvert(allowOverbook = false) {
     if (!convertLead) return;
-    const name = convName.trim();
-    if (!name) { setConvError('Name is required'); return; }
+    const trimmed = convName.trim();
+    if (!trimmed) { setConvError('Name is required'); return; }
     const seats = parseInt(convSeats, 10);
     if (Number.isNaN(seats) || seats < 1 || seats > 20) { setConvError('Enter a seat count between 1 and 20'); return; }
     setConvSubmitting(true);
@@ -129,7 +207,7 @@ export default function Leads() {
         method: 'POST',
         body: JSON.stringify({
           event_id: convertLead.event_id,
-          name,
+          name: trimmed,
           phone: convertLead.phone,
           email: convEmail.trim() || undefined,
           seats,
@@ -146,231 +224,323 @@ export default function Leads() {
       setConvertLead(null);
       setConvCapacityWarning(null);
       if (res.payment_link_url) {
-        toast.success('Registered with payment link');
+        toast.success('Booked with Razorpay payment link');
         setConvCreatedLink({
           url: res.payment_link_url,
-          name,
+          name: trimmed,
+          phone: convertLead.phone,
           eventName,
           amount: res.total_amount ?? 0,
         });
       } else {
-        toast.success('Registered');
+        toast.success('Booked in');
       }
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && (e.data as { capacity_exceeded?: boolean } | null)?.capacity_exceeded) {
         setConvCapacityWarning(e.message);
       } else {
-        setConvError(e instanceof ApiError ? e.message : 'Failed to register');
+        setConvError(e instanceof ApiError ? e.message : 'Failed to book');
       }
     } finally {
       setConvSubmitting(false);
     }
   }
 
-  const queryString = useMemo(() => {
-    const p = new URLSearchParams();
-    if (eventId !== 'all') p.set('event_id', eventId);
-    if (hasName !== 'any') p.set('has_name', hasName);
-    if (waitlist !== 'any') p.set('waitlist', waitlist);
-    if (includeConverted) p.set('include_converted', '1');
-    if (includeJunk) p.set('include_junk', '1');
-    if (sinceDays) {
-      const d = parseInt(sinceDays, 10);
-      if (!Number.isNaN(d)) {
-        const since = new Date(Date.now() - d * 86400_000).toISOString();
-        p.set('since', since);
-      }
-    }
-    return p.toString();
-  }, [eventId, hasName, includeConverted, includeJunk, sinceDays, waitlist]);
-
-  async function load() {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await fetchAdmin<{ leads: Lead[] }>(`/api/admin/leads?${queryString}`);
-      setLeads(data.leads);
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Failed to load');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [queryString]);
-
-  useEffect(() => {
-    // Guests can't call the admin-only events endpoint; use their scoped list from whoami.
-    if (who?.role === 'guest') {
-      setEvents((who.events ?? []).map((e) => ({ id: e.id, name: e.name })));
-      return;
-    }
-    fetchAdmin<{ events: Array<{ id: string; name: string }> }>('/api/admin/events')
-      .then((d) => setEvents(d.events))
-      .catch(() => undefined);
-  }, [who]);
-
-  async function markJunk(id: string) {
-    try {
-      await fetchAdmin(`/api/admin/leads/${id}`, { method: 'PATCH', body: JSON.stringify({ junk: true }) });
-      setLeads((cur) => cur.filter((l) => l.id !== id));
-    } catch (e) {
-      toast.error(e instanceof ApiError ? e.message : 'Failed');
-    }
-  }
-
-  function copyPhone(p: string) {
-    navigator.clipboard?.writeText(p).then(() => toast.success('Copied'));
-  }
+  const filterItems = [
+    { value: 'week', label: 'This week', count: weekDropOffs.length },
+    { value: 'waitlist', label: 'Waitlist', count: waitlistLeads.length },
+    { value: 'older', label: 'Older', count: olderDropOffs.length },
+  ];
 
   return (
-    <div className="p-4 space-y-4">
-      <div className="flex flex-wrap items-end gap-3">
-        <h1 className="text-2xl font-heading font-semibold">Leads</h1>
-        {/* Export hits an admin-only worker endpoint (403 for guests), so hide it for them. */}
-        {!isGuest && (
-          <a
-            className="ml-auto text-sm underline"
-            href={`${import.meta.env.VITE_API_BASE ?? ''}/api/admin/leads/export?${queryString}`}
-          >Export CSV</a>
-        )}
-      </div>
+    <div className="space-y-5 max-w-4xl">
+      <PageHeader
+        section={isGuest ? undefined : 'People'}
+        backTo={isGuest ? '/' : '/people'}
+        backLabel={isGuest ? 'Event' : 'People'}
+        title="Drop-offs"
+        subtitle="Started booking, didn't finish"
+        actions={
+          !isGuest ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                window.location.href = `${import.meta.env.VITE_API_BASE ?? ''}/api/admin/leads/export`;
+              }}
+            >
+              Export CSV
+            </Button>
+          ) : undefined
+        }
+      />
 
-      <div className="flex flex-wrap gap-3 items-end">
-        <div className="flex flex-col gap-1">
-          <Label>Event</Label>
-          <Select value={eventId} onValueChange={setEventId}>
-            <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All events</SelectItem>
-              {events.map((e) => (
-                <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="flex flex-col gap-1">
-          <Label>Has name</Label>
-          <Select value={hasName} onValueChange={(v) => setHasName(v as 'any' | 'yes' | 'no')}>
-            <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="any">Any</SelectItem>
-              <SelectItem value="yes">Yes</SelectItem>
-              <SelectItem value="no">No</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="flex flex-col gap-1">
-          <Label>Waitlist</Label>
-          <Select value={waitlist} onValueChange={(v) => setWaitlist(v as 'any' | 'only' | 'exclude')}>
-            <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="any">Any</SelectItem>
-              <SelectItem value="only">Waitlist only</SelectItem>
-              <SelectItem value="exclude">Hide waitlist</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="flex flex-col gap-1">
-          <Label>Last N days</Label>
-          <Input className="w-24" inputMode="numeric" value={sinceDays} onChange={(e) => setSinceDays(e.target.value)} />
-        </div>
-        <div className="flex items-center gap-2">
-          <Switch id="conv" checked={includeConverted} onCheckedChange={setIncludeConverted} />
-          <Label htmlFor="conv">Show converted</Label>
-        </div>
-        <div className="flex items-center gap-2">
-          <Switch id="junk" checked={includeJunk} onCheckedChange={setIncludeJunk} />
-          <Label htmlFor="junk">Show junk</Label>
-        </div>
-      </div>
+      <FilterPills
+        items={filterItems}
+        value={tab}
+        onChange={(v) => setTab(v as DropOffTab)}
+      />
 
-      {loading && <div className="text-sm text-muted-foreground">Loading…</div>}
-      {error && <div className="text-sm text-destructive">{error}</div>}
-
-      {!loading && leads.length === 0 && (
-        <div className="text-sm text-muted-foreground">No leads match these filters.</div>
+      {/* Orange Needs-you callout for full-event drop-offs */}
+      {!isGuest && tab === 'week' && needsYouGroups.length > 0 && (
+        <div className="space-y-3">
+          {needsYouGroups.map((g) => (
+            <div key={g.event_id} className="fr-card-needs p-4 space-y-3">
+              <div className="text-sm text-[#1A1A1A]">
+                <strong>{g.event_name} is full.</strong>{' '}
+                {g.suggested_event
+                  ? `Send these ${g.count} one message about ${g.suggested_event.name} on ${shortEventDate(g.suggested_event.date)}.`
+                  : `Message these ${g.count} to offer an upcoming event instead.`}
+              </div>
+              <Button
+                variant="decision"
+                onClick={() => {
+                  const alt = g.suggested_event
+                    ? `We also have ${g.suggested_event.name} coming up on ${shortEventDate(g.suggested_event.date)} — would you like seats for that?`
+                    : 'Let us know if you would like to join our next session!';
+                  const msg = `Hi! Saw you tried booking ${g.event_name} at Board Game Company — that one filled up! ${alt}`;
+                  copyWhatsAppBroadcast(g.leads.map((l) => l.phone), msg, `Copied ${g.count} numbers + message`);
+                }}
+              >
+                Message all {g.count} on WhatsApp
+              </Button>
+            </div>
+          ))}
+        </div>
       )}
 
-      {!loading && leads.length > 0 && (
-        <div className="overflow-x-auto rounded border">
-          <table className="w-full text-sm">
-            <thead className="bg-muted">
-              <tr className="text-left">
-                <th className="p-2">Age</th>
-                <th className="p-2">Phone</th>
-                <th className="p-2">Name</th>
-                <th className="p-2">Event</th>
-                <th className="p-2">Step</th>
-                <th className="p-2 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {leads.map((l) => (
-                <tr key={l.id} className="border-t">
-                  <td className="p-2 whitespace-nowrap">{relativeTime(l.created_at)}</td>
-                  <td className="p-2">
-                    <button onClick={() => copyPhone(l.phone)} className="underline" title="Click to copy">
-                      {l.phone}
-                    </button>
-                  </td>
-                  <td className="p-2">{l.name ?? '—'}</td>
-                  <td className="p-2">{l.events?.name ?? '—'}</td>
-                  <td className="p-2">
-                    {l.waitlist_at ? (
-                      <Badge>🎟️ Waitlist{l.seats ? ` · ${l.seats}` : ''}</Badge>
+      {loading && <div className="fr-card p-6 text-sm text-[#5E574C]">Loading drop-offs…</div>}
+      {error && <div className="fr-card p-4 text-sm text-[#991B1B]">{error}</div>}
+
+      {/* Waitlist view */}
+      {!loading && tab === 'waitlist' && (
+        waitlistLeads.length === 0 ? (
+          <div className="fr-card p-8 text-center space-y-1">
+            <div className="font-semibold text-[#1A1A1A]">No one on the waitlist</div>
+            <p className="text-sm text-[#5E574C]">When an event fills up, people who ask for a spot show up here.</p>
+          </div>
+        ) : (
+          <section className="space-y-2.5">
+            <h2 className="fr-lbl">Waitlist · {waitlistLeads.length}</h2>
+            <div className="fr-card overflow-hidden">
+              {waitlistLeads.map((l) => {
+                const wa = whatsappDirectUrl(
+                  l.phone,
+                  `Hi${l.name ? ` ${l.name.split(' ')[0]}` : ''}! Checking in on your waitlist request for ${l.events?.name || 'our event'} at Board Game Company.`,
+                );
+                return (
+                  <div key={l.id} className="fr-row justify-between">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-[16px] text-[#1A1A1A] truncate">
+                        {l.name || formatPhoneDisplay(l.phone)}
+                      </div>
+                      <div className="text-sm text-[#5E574C]">
+                        {l.events?.name ? `${l.events.name} · ` : ''}
+                        Wants {l.seats || 1} seat{(l.seats || 1) === 1 ? '' : 's'} · {relativeTime(l.created_at)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {wa && (
+                        <Button variant="outline" size="icon" asChild aria-label="WhatsApp">
+                          <a href={wa} target="_blank" rel="noreferrer">
+                            <MessageCircle className="w-4 h-4" />
+                          </a>
+                        </Button>
+                      )}
+                      <Button variant="outline" size="sm" onClick={() => openConvert(l)}>
+                        Book in
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )
+      )}
+
+      {/* Drop-offs grouped by event (This week / Older) */}
+      {!loading && tab !== 'waitlist' && (
+        dropOffGroupsForTab.length === 0 ? (
+          <div className="fr-card p-8 text-center space-y-1">
+            <div className="font-semibold text-[#1A1A1A]">No drop-offs here</div>
+            <p className="text-sm text-[#5E574C]">Everyone who started booking finished it.</p>
+          </div>
+        ) : (
+          <div className="space-y-5">
+            {dropOffGroupsForTab.map((group, idx) => {
+              const isExpanded = expandedGroups[group.eventId] ?? idx === 0;
+              return (
+                <section key={group.eventId} className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="fr-lbl">
+                      {group.eventName}
+                      {group.eventDate ? ` · ${shortEventDate(group.eventDate)}` : ''} · {group.items.length}
+                    </h2>
+                    {group.items.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const msg = `Hi! Saw you started booking ${group.eventName} at Board Game Company — anything we can help with?`;
+                          copyWhatsAppBroadcast(group.items.map((l) => l.phone), msg, `Copied ${group.items.length} numbers + message`);
+                        }}
+                        className="text-xs font-semibold text-[#5E574C] hover:text-[#1A1A1A] hover:underline"
+                      >
+                        Copy all {group.items.length} for WhatsApp
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="fr-card overflow-hidden">
+                    {!isExpanded ? (
+                      <button
+                        type="button"
+                        onClick={() => setExpandedGroups((prev) => ({ ...prev, [group.eventId]: true }))}
+                        className="fr-row w-full justify-between text-left hover:bg-[#FBF7F1]"
+                      >
+                        <div>
+                          <div className="font-semibold text-[16px] text-[#1A1A1A]">
+                            Show {group.items.length} {group.items.length === 1 ? 'person' : 'people'}
+                          </div>
+                          <div className="text-sm text-[#5E574C]">
+                            {group.items.filter((i) => i.last_step === 'details_entered').length} reached payment
+                          </div>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-[#5E574C]" />
+                      </button>
                     ) : (
-                      <Badge variant="secondary">{l.last_step.replace('_entered', '')}</Badge>
+                      <>
+                        {idx > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedGroups((prev) => ({ ...prev, [group.eventId]: false }))}
+                            className="w-full px-4 py-2 text-xs font-semibold text-[#5E574C] bg-[#FBF7F1] border-b border-[#EDE4D8] flex items-center justify-between"
+                          >
+                            <span>Hide {group.items.length} people</span>
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {group.items.map((l) => {
+                          const wa = whatsappDirectUrl(
+                            l.phone,
+                            `Hi${l.name ? ` ${l.name.split(' ')[0]}` : ''}! Saw you started signing up for ${group.eventName} at Board Game Company — anything we can help with?`,
+                          );
+                          return (
+                            <div key={l.id} className="fr-row justify-between">
+                              <div className="min-w-0 flex-1">
+                                <div className="font-semibold text-[16px] text-[#1A1A1A] truncate">
+                                  {l.name || formatPhoneDisplay(l.phone)}
+                                </div>
+                                <div className="text-sm text-[#5E574C]">
+                                  {stepLabel(l.last_step)}
+                                  {l.seats ? ` · ${l.seats} seat${l.seats === 1 ? '' : 's'}` : ''}
+                                  {' · '}
+                                  {relativeTime(l.created_at)}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {wa && (
+                                  <Button variant="outline" size="icon" asChild aria-label="WhatsApp">
+                                    <a href={wa} target="_blank" rel="noreferrer">
+                                      <MessageCircle className="w-4 h-4" />
+                                    </a>
+                                  </Button>
+                                )}
+                                <DropdownMenu>
+                                  <DropdownMenuTrigger asChild>
+                                    <Button variant="ghost" size="icon" aria-label="More, including mark as junk">
+                                      <MoreHorizontal className="w-4 h-4" />
+                                    </Button>
+                                  </DropdownMenuTrigger>
+                                  <DropdownMenuContent align="end">
+                                    <DropdownMenuItem
+                                      onClick={() => {
+                                        navigator.clipboard?.writeText(l.phone).then(() => toast.success('Phone copied'));
+                                      }}
+                                    >
+                                      Copy phone number
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem onClick={() => openConvert(l)}>
+                                      Book them in
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      className="text-[#991B1B]"
+                                      onClick={() => markJunk(l.id)}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5 mr-2" />
+                                      Mark as junk
+                                    </DropdownMenuItem>
+                                  </DropdownMenuContent>
+                                </DropdownMenu>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </>
                     )}
-                  </td>
-                  <td className="p-2 text-right whitespace-nowrap">
-                    {l.waitlist_at && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="mr-2"
-                        onClick={() => openConvert(l)}
-                      >Register</Button>
-                    )}
-                    <a
-                      href={whatsappUrl(l.phone, l.events?.name ?? null)}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-block px-2 py-1 mr-2 rounded bg-primary text-primary-foreground text-xs"
-                    >WhatsApp</a>
-                    <Button variant="ghost" size="sm" onClick={() => markJunk(l.id)}>Junk</Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  </div>
+                </section>
+              );
+            })}
+
+            {/* Waitlist preview at bottom of This week tab */}
+            {tab === 'week' && waitlistLeads.length > 0 && (
+              <section className="space-y-2 pt-2">
+                <h2 className="fr-lbl">Waitlist · {waitlistLeads.length}</h2>
+                <div className="fr-card overflow-hidden">
+                  {waitlistLeads.map((l) => (
+                    <div key={l.id} className="fr-row justify-between">
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-[16px] text-[#1A1A1A] truncate">
+                          {l.name || formatPhoneDisplay(l.phone)}
+                        </div>
+                        <div className="text-sm text-[#5E574C]">
+                          {l.events?.name ? `${l.events.name} · ` : ''}
+                          Wants {l.seats || 1} seat{(l.seats || 1) === 1 ? '' : 's'} if any open up
+                        </div>
+                      </div>
+                      <Button variant="outline" size="sm" onClick={() => openConvert(l)}>
+                        Book in
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+        )
       )}
+
+      <p className="text-sm text-[#5E574C]">
+        Once someone books, they leave this list by themselves. Use ⋯ on a row to mark it as junk.
+      </p>
+
+      {/* Partner waitlist convert modal */}
       <Dialog open={!!convertLead} onOpenChange={(o) => { if (!o) setConvertLead(null); }}>
-        <DialogContent>
+        <DialogContent className="bg-[#FFF8F0] border-[#E5DACB]">
           <DialogHeader>
-            <DialogTitle>Register from waitlist</DialogTitle>
+            <DialogTitle className="sg">Book from waitlist</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
-            <div className="text-sm text-muted-foreground">
+            <div className="text-sm text-[#5E574C]">
               {convertLead?.phone} · {convertLead?.events?.name ?? 'event'}
             </div>
-            <div className="flex flex-col gap-1">
+            <div className="space-y-1">
               <Label htmlFor="conv-name">Name</Label>
               <Input id="conv-name" value={convName} onChange={(e) => setConvName(e.target.value)} />
             </div>
-            <div className="flex flex-col gap-1">
+            <div className="space-y-1">
               <Label htmlFor="conv-email">Email</Label>
               <Input id="conv-email" value={convEmail} onChange={(e) => setConvEmail(e.target.value)} />
             </div>
-            <div className="flex flex-col gap-1">
+            <div className="space-y-1">
               <Label htmlFor="conv-seats">Seats</Label>
               <Input id="conv-seats" inputMode="numeric" value={convSeats} onChange={(e) => { setConvSeats(e.target.value); setConvCapacityWarning(null); }} />
             </div>
-            <div className="flex flex-col gap-1">
+            <div className="space-y-1">
               <Label>Payment</Label>
               <Select value={convPayment} onValueChange={(v) => setConvPayment(v as 'pending' | 'confirmed')}>
-                <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                <SelectTrigger className="bg-white border-[#CDBFA9]"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="pending">Pending</SelectItem>
                   <SelectItem value="confirmed">Confirmed</SelectItem>
@@ -378,71 +548,67 @@ export default function Leads() {
               </Select>
             </div>
             {!isGuest && convPayment === 'pending' && (
-              <label className="flex items-start gap-2 rounded-md border bg-muted/30 p-2.5 text-sm cursor-pointer">
-                <Checkbox
-                  checked={convCreateLink}
-                  onCheckedChange={(c) => setConvCreateLink(!!c)}
-                  className="mt-0.5"
-                />
+              <label className="flex items-start gap-2 rounded-xl border border-[#E5DACB] bg-white p-3 text-sm cursor-pointer">
+                <Checkbox checked={convCreateLink} onCheckedChange={(c) => setConvCreateLink(!!c)} className="mt-0.5" />
                 <div>
-                  <div className="font-medium">Generate Razorpay Payment Link (24h)</div>
-                  <div className="text-xs text-muted-foreground">Share the link right away so they can pay online.</div>
+                  <div className="font-semibold">Send Razorpay link (24h)</div>
+                  <div className="text-xs text-[#5E574C]">Share the link right away so they can pay online.</div>
                 </div>
               </label>
             )}
             {!isGuest && convPayment === 'confirmed' && (
-              <div className="rounded-md border bg-muted/30 p-3">
-                <div className="text-sm font-medium mb-2">Payment details</div>
+              <div className="rounded-xl border border-[#E5DACB] bg-[#F5EFE5]/60 p-3">
                 <PaymentDetailsFields
                   accounts={financeAccounts}
                   value={convPaymentDetails}
                   onChange={(next) => {
                     setConvPaymentDetails(next);
-                    if (next.payment_account_id) {
-                      localStorage.setItem('admin.finance.lastAccountId', next.payment_account_id);
-                    }
+                    if (next.payment_account_id) localStorage.setItem('admin.finance.lastAccountId', next.payment_account_id);
                   }}
                 />
               </div>
             )}
-            {convError && <div className="text-sm text-destructive">{convError}</div>}
+            {convError && <div className="text-sm text-[#991B1B]">{convError}</div>}
             {convCapacityWarning && (
-              <div className="text-sm rounded-md bg-yellow-50 text-yellow-900 border border-yellow-200 p-2">
-                ⚠️ {convCapacityWarning} You can still register them over capacity.
+              <div className="text-sm rounded-xl bg-[#FEF3C7] text-[#78350F] border border-[#E7C68E] p-3">
+                {convCapacityWarning} You can still book them over capacity.
               </div>
             )}
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setConvertLead(null)} disabled={convSubmitting}>Cancel</Button>
-            {convCapacityWarning ? (
-              <Button onClick={() => submitConvert(true)} disabled={convSubmitting}>
-                {convSubmitting ? 'Registering…' : 'Register anyway'}
-              </Button>
-            ) : (
-              <Button onClick={() => submitConvert(false)} disabled={convSubmitting}>
-                {convSubmitting ? 'Registering…' : 'Register'}
-              </Button>
-            )}
+            <Button variant="outline" onClick={() => setConvertLead(null)} disabled={convSubmitting}>Cancel</Button>
+            <Button onClick={() => submitConvert(!!convCapacityWarning)} disabled={convSubmitting}>
+              {convSubmitting ? 'Booking…' : convCapacityWarning ? 'Book anyway' : 'Book in'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       <Dialog open={!!convCreatedLink} onOpenChange={(o) => { if (!o) setConvCreatedLink(null); }}>
-        <DialogContent>
+        <DialogContent className="bg-[#FFF8F0] border-[#E5DACB]">
           <DialogHeader>
-            <DialogTitle>Payment link ready</DialogTitle>
+            <DialogTitle className="sg">Payment link ready</DialogTitle>
           </DialogHeader>
           <div className="space-y-3 text-sm">
-            <p className="text-muted-foreground">
-              Share this 24-hour Razorpay link with <strong>{convCreatedLink?.name}</strong>
-              {convCreatedLink && convCreatedLink.amount > 0 ? ` (₹${convCreatedLink.amount})` : ''}:
+            <p className="text-[#5E574C]">
+              Share this 24-hour link with <strong className="text-[#1A1A1A]">{convCreatedLink?.name}</strong>:
             </p>
-            <div className="rounded border bg-muted/40 p-2.5 font-mono text-xs break-all">
+            <div className="rounded-xl border border-[#E5DACB] bg-white p-3 font-mono text-xs break-all">
               {convCreatedLink?.url}
             </div>
             <div className="flex flex-wrap gap-2">
+              {convCreatedLink && whatsappDirectUrl(convCreatedLink.phone, `Hi ${convCreatedLink.name}! A spot opened up for ${convCreatedLink.eventName}: ${convCreatedLink.url}`) && (
+                <Button asChild size="sm">
+                  <a
+                    href={whatsappDirectUrl(convCreatedLink.phone, `Hi ${convCreatedLink.name}! A spot opened up for ${convCreatedLink.eventName}: ${convCreatedLink.url}`)!}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Send on WhatsApp
+                  </a>
+                </Button>
+              )}
               <Button
-                type="button"
                 variant="outline"
                 size="sm"
                 onClick={() => {
@@ -452,22 +618,10 @@ export default function Leads() {
               >
                 Copy link
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  if (!convCreatedLink?.url) return;
-                  const msg = `Hi ${convCreatedLink.name}! A spot opened up for ${convCreatedLink.eventName} — pay here to lock it in${convCreatedLink.amount > 0 ? ` (₹${convCreatedLink.amount})` : ''}: ${convCreatedLink.url}`;
-                  navigator.clipboard?.writeText(msg).then(() => toast.success('WhatsApp message copied'));
-                }}
-              >
-                Copy WhatsApp message
-              </Button>
             </div>
           </div>
           <DialogFooter>
-            <Button onClick={() => setConvCreatedLink(null)}>Done</Button>
+            <Button variant="outline" onClick={() => setConvCreatedLink(null)}>Done</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

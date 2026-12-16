@@ -78,16 +78,16 @@ export default function DataTable<T>({
   }
 
   if (rows.length === 0) {
-    return <div className="text-sm text-muted-foreground p-4">{emptyMessage || 'Nothing to show.'}</div>;
+    return <div className="fr-card text-[15px] text-[#5E574C] p-6 text-center">{emptyMessage || 'Nothing to show.'}</div>;
   }
 
   return (
-    <div className="rounded-md border bg-background overflow-x-auto">
+    <div className="rounded-[12px] border border-[#E8DECF] bg-white overflow-x-auto">
       <Table>
         <TableHeader>
-          <TableRow>
+          <TableRow className="bg-[#FBF7F1] border-[#F0E8DC] hover:bg-[#FBF7F1]">
             {selectable && (
-              <TableHead className="w-10">
+              <TableHead className="w-10 text-[13px] font-bold uppercase tracking-[0.06em] text-[#5E574C]">
                 <Checkbox
                   checked={allSelected}
                   onCheckedChange={toggleAll}
@@ -96,11 +96,11 @@ export default function DataTable<T>({
               </TableHead>
             )}
             {columns.map((c) => (
-              <TableHead key={c.key} className={c.className}>
+              <TableHead key={c.key} className={cn('text-[13px] font-bold uppercase tracking-[0.06em] text-[#5E574C] py-3', c.className)}>
                 {c.sortable ? (
                   <button
                     type="button"
-                    className="inline-flex items-center gap-1 hover:underline"
+                    className="inline-flex items-center gap-1 hover:text-[#1A1A1A] cursor-pointer"
                     onClick={() => toggleSort(c.key)}
                   >
                     {c.header}
@@ -119,8 +119,9 @@ export default function DataTable<T>({
               key={rowKey(row)}
               onClick={onRowClick ? () => onRowClick(row) : undefined}
               className={cn(
-                onRowClick && 'cursor-pointer hover:bg-muted/50',
-                dense && '[&>td]:py-1.5',
+                'border-[#F0E8DC] text-[15px]',
+                onRowClick && 'cursor-pointer hover:bg-[#FBF7F1]',
+                dense && '[&>td]:py-2',
               )}
             >
               {selectable && (

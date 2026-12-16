@@ -1,6 +1,7 @@
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
+import { adminPlanLabel, PLAN_COLUMNS, type GuildPlan } from '../guild-plans';
 
 export interface EventRow {
   id: string; name: string; date: string; end_date: string | null; is_all_day: boolean;
@@ -18,6 +19,7 @@ export interface RegRow {
   payment_status: 'pending' | 'confirmed' | 'cancelled';
   custom_answers: Record<string, string | boolean> | null;
   is_community_host?: boolean;
+  total_amount?: number;
 }
 
 export type QuestionSummary =
@@ -31,6 +33,7 @@ export interface SummaryCard {
   guild_member_count: number;
   host_count: number;
   capacity_used: number;
+  paid_so_far: number;
   custom_question_summary: Record<string, QuestionSummary>;
 }
 
@@ -39,6 +42,7 @@ export function aggregateRegistrations(event: EventRow, regs: RegRow[], guildUse
   let capacity_used = 0;
   let guild_member_count = 0;
   let host_count = 0;
+  let paid_so_far = 0;
   const cqs: Record<string, QuestionSummary> = {};
 
   for (const q of event.custom_questions || []) {
@@ -59,6 +63,10 @@ export function aggregateRegistrations(event: EventRow, regs: RegRow[], guildUse
     totals[r.payment_status] += r.seats;
     if (r.payment_status === 'cancelled') continue;
     capacity_used += r.seats;
+
+    if (r.payment_status === 'confirmed') {
+      paid_so_far += Number(r.total_amount ?? 0);
+    }
 
     if (r.payment_status === 'confirmed' && r.user_id && guildUserIds.has(r.user_id)) {
       guild_member_count += r.seats;
@@ -85,12 +93,13 @@ export function aggregateRegistrations(event: EventRow, regs: RegRow[], guildUse
     }
   }
 
-  return { event, totals, guild_member_count, host_count, capacity_used, custom_question_summary: cqs };
+  return { event, totals, guild_member_count, host_count, capacity_used, paid_so_far, custom_question_summary: cqs };
 }
 
 export async function handleSummary(env: Env): Promise<Response> {
   const supabase = getSupabase(env);
-  const nowIso = new Date().toISOString();
+  const now = new Date();
+  const nowIso = now.toISOString();
 
   // Split on ends_at, not date, so an event that is part-way through its run
   // stays under "upcoming" instead of jumping to past at its start time.
@@ -99,49 +108,250 @@ export async function handleSummary(env: Env): Promise<Response> {
   if (ueErr) return jsonResponse({ error: 'Failed to load events' }, 500);
 
   const { data: pastEvents, error: peErr } = await supabase
-    .from('events').select('*').lt('ends_at', nowIso).order('date', { ascending: false }).limit(3);
+    .from('events').select('*').lt('ends_at', nowIso).order('date', { ascending: false }).limit(5);
   if (peErr) return jsonResponse({ error: 'Failed to load events' }, 500);
 
   const allEvents = [...(upcomingEvents || []), ...(pastEvents || [])];
-  if (allEvents.length === 0) return jsonResponse({ upcoming: [], past: [] });
-
   const eventIds = allEvents.map((e: any) => e.id);
-  const { data: regs, error: rErr } = await supabase
-    .from('registrations')
-    .select('id, event_id, user_id, seats, payment_status, custom_answers, is_community_host')
-    .in('event_id', eventIds);
-  if (rErr) return jsonResponse({ error: 'Failed to load registrations' }, 500);
+
+  let regs: any[] = [];
+  if (eventIds.length > 0) {
+    const { data: rData, error: rErr } = await supabase
+      .from('registrations')
+      .select('id, event_id, user_id, seats, total_amount, payment_status, custom_answers, is_community_host')
+      .in('event_id', eventIds);
+    if (rErr) return jsonResponse({ error: 'Failed to load registrations' }, 500);
+    regs = rData || [];
+  }
 
   const today = nowIso.split('T')[0];
-  const { data: members } = await supabase
-    .from('guild_path_members')
-    .select('user_id')
-    .eq('status', 'paid')
-    .gte('expires_at', today);
+  const sevenDaysAhead = new Date(now.getTime() + 7 * 86400_000).toISOString().split('T')[0];
+  const fourteenDaysAgoIso = new Date(now.getTime() - 14 * 86400_000).toISOString();
 
-  const guildIds = new Set<string>((members || []).map((m: any) => m.user_id));
+  const [
+    membersRes,
+    pendingGuildRes,
+    pendingRegRes,
+    attentionRes,
+    disputesRes,
+    recentRegsRes,
+    recentGuildRes,
+    openLeadsRes,
+    usersCountRes,
+    hostsCountRes,
+    unusedPromosRes,
+    gamesRes,
+  ] = await Promise.all([
+    supabase
+      .from('guild_path_members')
+      .select(`id, user_id, tier, expires_at, never_expires, source, users:user_id(name, phone), plan:guild_plans(${PLAN_COLUMNS})`)
+      .eq('status', 'paid')
+      .gte('expires_at', today),
+    supabase.from('guild_path_members').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
+    supabase.from('registrations').select('id', { count: 'exact', head: true }).eq('payment_status', 'pending'),
+    supabase
+      .from('razorpay_payments')
+      .select('id, razorpay_payment_id, amount_paise, convenience_fee_paise, method, acquirer_rrn, attention_reason, created_at, registration_id, guild_member_id, manual_link_id, registrations(id, name, phone, seats, total_amount, payment_status, event_id, events(id, name, date, venue_name, capacity)), guild_path_members(id, tier, amount, status, users:user_id(name, phone)), manual_payment_links(id, title, customer_name, customer_phone)')
+      .eq('needs_attention', true)
+      .order('created_at', { ascending: false })
+      .limit(20),
+    supabase
+      .from('razorpay_disputes')
+      .select('id, razorpay_dispute_id, razorpay_payment_id, amount_paise, phase, reason_code, status, respond_by, created_at, registration_id, guild_member_id, registrations(id, name, phone, event_id, events(name)), guild_path_members(id, tier, users:user_id(name, phone))')
+      .not('status', 'in', '("won","lost","closed")')
+      .order('respond_by', { ascending: true })
+      .limit(20),
+    supabase
+      .from('registrations')
+      .select('id, name, phone, seats, total_amount, discount_applied, is_community_host, payment_provider, payment_status, created_at, event_id, events(name)')
+      .eq('payment_status', 'confirmed')
+      .order('created_at', { ascending: false })
+      .limit(6),
+    supabase
+      .from('guild_path_members')
+      .select(`id, user_id, tier, amount, source, payment_provider, created_at, users:user_id(name, phone), plan:guild_plans(${PLAN_COLUMNS})`)
+      .eq('status', 'paid')
+      .neq('source', 'community_host')
+      .order('created_at', { ascending: false })
+      .limit(4),
+    supabase
+      .from('leads')
+      .select('id, phone, name, seats, event_id, last_step, waitlist_at, created_at, events(id, name, date, ends_at, capacity, is_published)')
+      .is('converted_at', null)
+      .is('junk_at', null)
+      .gte('created_at', fourteenDaysAgoIso)
+      .order('created_at', { ascending: false })
+      .limit(200),
+    supabase.from('users').select('id', { count: 'exact', head: true }),
+    supabase.from('users').select('id', { count: 'exact', head: true }).eq('is_community_host', true),
+    supabase.from('user_promos').select('id', { count: 'exact', head: true }).gt('remaining_uses', 0),
+    supabase.from('games').select('id, owned_by, currently_with'),
+  ]);
 
-  const { count: pendingGuildCount } = await supabase
-    .from('guild_path_members')
-    .select('id', { count: 'exact', head: true })
-    .eq('status', 'pending');
-
-  const { count: pendingRegistrationCount } = await supabase
-    .from('registrations')
-    .select('id', { count: 'exact', head: true })
-    .eq('payment_status', 'pending');
+  const activeMembers = (membersRes.data || []) as Array<any>;
+  const guildIds = new Set<string>(activeMembers.map((m) => m.user_id));
 
   function buildCards(events: any[]): SummaryCard[] {
     return events.map((e) => {
-      const eventRegs = (regs || []).filter((r: any) => r.event_id === e.id) as RegRow[];
+      const eventRegs = regs.filter((r: any) => r.event_id === e.id) as RegRow[];
       return aggregateRegistrations(e as EventRow, eventRegs, guildIds);
     });
   }
 
+  const upcomingCards = buildCards(upcomingEvents || []);
+  const pastCards = buildCards(pastEvents || []);
+
+  const upcomingById = new Map(upcomingCards.map((c) => [c.event.id, c]));
+
+  // Enrich late payments with exact taken/capacity counts for "Seat Ananya (41 of 40)"
+  const latePayments = ((attentionRes.data || []) as Array<any>).map((p) => {
+    const evId = p.registrations?.event_id;
+    const card = evId ? upcomingById.get(evId) : null;
+    return {
+      ...p,
+      event_capacity: card?.event.capacity ?? p.registrations?.events?.capacity ?? null,
+      event_taken: card?.capacity_used ?? null,
+    };
+  });
+
+  const openDisputes = (disputesRes.data || []) as Array<any>;
+
+  // Group unconverted leads (non-waitlist) by upcoming event for "Needs you" drop-offs
+  const leadsList = (openLeadsRes.data || []) as Array<any>;
+  const waitlistCount = leadsList.filter((l) => Boolean(l.waitlist_at)).length;
+  const openDropOffs = leadsList.filter((l) => !l.waitlist_at);
+
+  const dropOffMap = new Map<string, { event_id: string; event_name: string; event_date: string; is_full: boolean; leads: Array<{ id: string; name: string | null; phone: string; seats: number | null; last_step: string | null; created_at: string }> }>();
+  for (const lead of openDropOffs) {
+    if (!lead.event_id || !lead.events) continue;
+    const card = upcomingById.get(lead.event_id);
+    if (!card || !card.event.is_published) continue;
+    const isFull = card.event.capacity > 0 && card.capacity_used >= card.event.capacity;
+    let group = dropOffMap.get(lead.event_id);
+    if (!group) {
+      group = {
+        event_id: lead.event_id,
+        event_name: card.event.name,
+        event_date: card.event.date,
+        is_full: isFull,
+        leads: [],
+      };
+      dropOffMap.set(lead.event_id, group);
+    }
+    group.leads.push({
+      id: lead.id,
+      name: lead.name ?? null,
+      phone: lead.phone,
+      seats: lead.seats ?? null,
+      last_step: lead.last_step ?? null,
+      created_at: lead.created_at,
+    });
+  }
+
+  // Find next published upcoming event with free seats as a follow-up suggestion when an event is full.
+  const nextAvailableEvent = upcomingCards.find(
+    (c) => c.event.is_published && !c.event.externally_managed && c.event.capacity > 0 && c.capacity_used < c.event.capacity,
+  );
+
+  const dropOffGroups = [...dropOffMap.values()]
+    .sort((a, b) => a.event_date.localeCompare(b.event_date))
+    .map((g) => ({
+      ...g,
+      count: g.leads.length,
+      suggested_event: g.is_full && nextAvailableEvent && nextAvailableEvent.event.id !== g.event_id
+        ? { id: nextAvailableEvent.event.id, name: nextAvailableEvent.event.name, date: nextAvailableEvent.event.date }
+        : null,
+    }));
+
+  // Ending Guild memberships (paid, not host perk, expiring within 7 days)
+  const endingGuildMembers = activeMembers
+    .filter((m) => !m.never_expires && m.source !== 'community_host' && m.expires_at >= today && m.expires_at <= sevenDaysAhead)
+    .sort((a, b) => a.expires_at.localeCompare(b.expires_at))
+    .map((m) => ({
+      id: m.id,
+      user_id: m.user_id,
+      user_name: m.users?.name ?? null,
+      user_phone: m.users?.phone ?? '',
+      tier: m.tier,
+      plan_label: m.plan ? adminPlanLabel(m.plan as GuildPlan) : m.tier,
+      plan_color: m.plan?.color ?? null,
+      expires_at: m.expires_at,
+    }));
+
+  // Latest bookings feed (confirmed registrations + paid guild purchases)
+  const latestBookings = [
+    ...((recentRegsRes.data || []) as Array<any>).map((r) => ({
+      kind: 'registration' as const,
+      id: r.id,
+      name: r.name,
+      seats: r.seats,
+      amount: r.total_amount,
+      event_name: r.events?.name ?? 'Event',
+      discount_applied: r.discount_applied ?? null,
+      is_community_host: !!r.is_community_host,
+      payment_provider: r.payment_provider ?? null,
+      created_at: r.created_at,
+    })),
+    ...((recentGuildRes.data || []) as Array<any>).map((g) => ({
+      kind: 'guild' as const,
+      id: g.id,
+      name: g.users?.name || g.users?.phone || 'Member',
+      seats: null,
+      amount: g.amount,
+      event_name: g.plan ? adminPlanLabel(g.plan as GuildPlan) : g.tier,
+      discount_applied: null,
+      is_community_host: false,
+      payment_provider: g.payment_provider ?? null,
+      created_at: g.created_at,
+    })),
+  ]
+    .filter((item) => Boolean(item.created_at))
+    .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
+    .slice(0, 6);
+
+  // Count games out vs total
+  const allGames = (gamesRes.data || []) as Array<{ id: string; owned_by: string | null; currently_with: string | null }>;
+  const gamesOut = allGames.filter((g) => {
+    const h = (g.currently_with ?? '').trim();
+    if (!h || h.toLowerCase() === 'bgc') return false;
+    const o = (g.owned_by ?? '').trim();
+    if (o && h.toLowerCase() === o.toLowerCase()) return false;
+    return true;
+  }).length;
+
+  const activePaidGuildCount = activeMembers.filter((m) => !m.never_expires && m.source !== 'community_host').length;
+
+  const moneyNeedsCount = latePayments.length + openDisputes.length;
+  const peopleNeedsCount = dropOffGroups.length;
+  const eventsNeedsCount = latePayments.filter((p) => Boolean(p.registration_id)).length;
+
   return jsonResponse({
-    upcoming: buildCards(upcomingEvents || []),
-    past: buildCards(pastEvents || []),
-    pending_guild_count: pendingGuildCount ?? 0,
-    pending_registration_count: pendingRegistrationCount ?? 0,
+    upcoming: upcomingCards,
+    past: pastCards,
+    pending_guild_count: pendingGuildRes.count ?? 0,
+    pending_registration_count: pendingRegRes.count ?? 0,
+    needs_you: {
+      total: moneyNeedsCount + peopleNeedsCount,
+      late_payments: latePayments,
+      disputes: openDisputes,
+      drop_off_groups: dropOffGroups,
+      rooms: {
+        events: eventsNeedsCount,
+        people: peopleNeedsCount,
+        money: moneyNeedsCount,
+      },
+    },
+    latest_bookings: latestBookings,
+    ending_guild_members: endingGuildMembers,
+    counts: {
+      users_total: usersCountRes.count ?? 0,
+      active_guild_paid: activePaidGuildCount,
+      community_hosts: hostsCountRes.count ?? 0,
+      open_drop_offs: openDropOffs.length,
+      waitlist_count: waitlistCount,
+      unused_giveaways: unusedPromosRes.count ?? 0,
+      total_games: allGames.length,
+      games_out: gamesOut,
+    },
   });
 }

@@ -85,7 +85,7 @@ export default function GuildDrawer() {
   const errorCount = Object.keys(errors).length;
   const dirty = useMemo(() => JSON.stringify(m) !== JSON.stringify(initial), [m, initial]);
 
-  function close() { navigate('/guild'); }
+  function close() { navigate('/people/guild'); }
 
   async function save() {
     if (!m) return;
@@ -112,7 +112,7 @@ export default function GuildDrawer() {
       };
       await fetchAdmin(`/api/admin/guild-members/${m.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
       toast.success('Guild member updated');
-      navigate('/guild');
+      navigate('/people/guild');
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Something went wrong.');
     } finally {
@@ -168,7 +168,7 @@ export default function GuildDrawer() {
             <div><span className="text-muted-foreground">Name:</span> {m.user_name || '—'}</div>
             <div><span className="text-muted-foreground">Phone:</span> {m.user_phone}</div>
             <div><span className="text-muted-foreground">Email:</span> {m.user_email || '—'}</div>
-            <Link to={`/guild/${m.id}/user`} className="text-xs underline mt-1 inline-block">Edit user details</Link>
+            <Link to={`/people/${m.user_id}`} className="text-xs underline mt-1 inline-block">Open person profile</Link>
           </div>
           {emailInfo && (
             <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">

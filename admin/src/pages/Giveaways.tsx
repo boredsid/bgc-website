@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Trash2 } from 'lucide-react';
 import { fetchAdmin, ApiError, showApiError } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { Switch } from '@/components/ui/switch';
-import { Badge } from '@/components/ui/badge';
+import { FormDrawer } from '@/components/FormDrawer';
+import { FilterPills, InitialsAvatar, PageHeader, StatusChip } from '@/components/fr';
+import { formatPhoneDisplay } from '@/lib/whatsapp';
 import { toast } from 'sonner';
 
 interface PromoUser {
@@ -27,24 +30,34 @@ interface Giveaway {
   user: PromoUser | null;
 }
 
+type GiveawayFilter = 'all' | 'unused' | 'used' | 'expired';
+
 function cleanPhone(raw: string): string {
   return raw.replace(/[\s\-()]/g, '').replace(/^\+?91/, '');
 }
 
-function isInactive(g: Giveaway): boolean {
-  if (g.remaining_uses <= 0) return true;
-  if (g.expires_at && new Date(g.expires_at) < new Date(new Date().toDateString())) return true;
-  return false;
+function giveawayStatus(g: Giveaway, today: string): 'unused' | 'used' | 'expired' {
+  if (g.remaining_uses <= 0) return 'used';
+  if (g.expires_at && g.expires_at < today) return 'expired';
+  return 'unused';
+}
+
+function shortDate(ymd?: string | null): string {
+  if (!ymd) return '';
+  const d = new Date(`${ymd.slice(0, 10)}T00:00:00+05:30`);
+  if (Number.isNaN(d.getTime())) return ymd;
+  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
 }
 
 export default function Giveaways() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [giveaways, setGiveaways] = useState<Giveaway[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showInactive, setShowInactive] = useState(false);
+  const [filter, setFilter] = useState<GiveawayFilter>('all');
 
-  const [grantOpen, setGrantOpen] = useState(false);
-  const [phoneQuery, setPhoneQuery] = useState('');
+  const [grantOpen, setGrantOpen] = useState(() => searchParams.get('new') === '1');
+  const [phoneQuery, setPhoneQuery] = useState(() => searchParams.get('phone') || '');
   const [matchedUser, setMatchedUser] = useState<PromoUser | null>(null);
   const [lookupChecked, setLookupChecked] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
@@ -55,36 +68,34 @@ export default function Giveaways() {
   const [expiresAt, setExpiresAt] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const autoLookedUp = useRef(false);
 
   const cleanedPhone = cleanPhone(phoneQuery);
   const phoneValid = /^\d{10}$/.test(cleanedPhone);
 
-  async function load() {
+  const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const p = new URLSearchParams();
-      if (showInactive) p.set('include_inactive', '1');
-      const data = await fetchAdmin<{ promos: Giveaway[] }>(`/api/admin/promos?${p}`);
-      setGiveaways(data.promos);
+      const data = await fetchAdmin<{ promos: Giveaway[] }>('/api/admin/promos?include_inactive=1');
+      setGiveaways(data.promos ?? []);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Failed to load');
+      setError(e instanceof ApiError ? e.message : 'Failed to load giveaways');
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
 
-  useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [showInactive]);
+  useEffect(() => { load(); }, [load]);
 
-  async function lookupPhone() {
-    if (!phoneValid) {
-      toast.error('Enter a valid 10-digit phone');
-      return;
-    }
+  const lookupPhone = useCallback(async (raw: string) => {
+    const digits = cleanPhone(raw);
+    if (!/^\d{10}$/.test(digits)) return;
     setLookingUp(true);
     try {
-      const data = await fetchAdmin<{ users: PromoUser[] }>(`/api/admin/users?q=${cleanedPhone}`);
-      const match = data.users.find((u) => u.phone === cleanedPhone) || null;
+      const data = await fetchAdmin<{ users: PromoUser[] }>(`/api/admin/users?q=${digits}`);
+      const match = data.users.find((u) => cleanPhone(u.phone) === digits) || null;
       setMatchedUser(match);
       setLookupChecked(true);
     } catch (e) {
@@ -92,7 +103,14 @@ export default function Giveaways() {
     } finally {
       setLookingUp(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    if (grantOpen && phoneValid && !autoLookedUp.current) {
+      autoLookedUp.current = true;
+      lookupPhone(phoneQuery);
+    }
+  }, [grantOpen, phoneValid, phoneQuery, lookupPhone]);
 
   function resetGrantForm() {
     setPhoneQuery('');
@@ -104,36 +122,43 @@ export default function Giveaways() {
     setMaxEventPrice('500');
     setExpiresAt('');
     setNotes('');
+    setFormError(null);
+    autoLookedUp.current = false;
   }
 
-  const needsNewUserDetails = lookupChecked && !matchedUser && phoneValid;
-  const canGrant =
-    phoneValid && (matchedUser !== null ? true : (lookupChecked && newName.trim().length > 0));
+  function closeGrant() {
+    setGrantOpen(false);
+    resetGrantForm();
+    if (searchParams.has('new') || searchParams.has('phone')) {
+      setSearchParams({});
+    }
+  }
 
   async function grant() {
     if (!phoneValid) {
-      toast.error('Enter a valid 10-digit phone');
+      setFormError('Enter a valid 10-digit mobile number.');
       return;
     }
     if (!lookupChecked) {
-      toast.error('Tap "Find user" first');
+      await lookupPhone(phoneQuery);
       return;
     }
     if (!matchedUser && !newName.trim()) {
-      toast.error('Name is required for a new user');
+      setFormError('Enter a name for this new person.');
       return;
     }
     const uses = parseInt(remainingUses, 10);
     const cap = parseInt(maxEventPrice, 10);
     if (!Number.isInteger(uses) || uses < 1) {
-      toast.error('Uses must be at least 1');
+      setFormError('Free spots must be at least 1.');
       return;
     }
     if (!Number.isInteger(cap) || cap < 0) {
-      toast.error('Max event price must be 0 or higher');
+      setFormError('Max ticket price must be 0 or higher.');
       return;
     }
     setSaving(true);
+    setFormError(null);
     try {
       await fetchAdmin('/api/admin/promos', {
         method: 'POST',
@@ -147,188 +172,230 @@ export default function Giveaways() {
           notes: notes.trim() || null,
         }),
       });
-      toast.success(`Giveaway granted to ${matchedUser?.name || newName.trim() || cleanedPhone}`);
-      resetGrantForm();
-      setGrantOpen(false);
+      toast.success(`Free spot given to ${matchedUser?.name || newName.trim() || cleanedPhone}`);
+      closeGrant();
       load();
     } catch (e) {
-      showApiError(e);
+      setFormError(e instanceof Error ? e.message : 'Could not grant free spot.');
     } finally {
       setSaving(false);
     }
   }
 
   async function revoke(g: Giveaway) {
-    if (!confirm(`Delete giveaway for ${g.user?.name || g.user?.phone}?`)) return;
+    if (!confirm(`Remove free spot for ${g.user?.name || g.user?.phone}?`)) return;
     try {
       await fetchAdmin(`/api/admin/promos/${g.id}`, { method: 'DELETE' });
-      toast.success('Giveaway deleted');
+      toast.success('Free spot removed');
       load();
     } catch (e) {
       showApiError(e);
     }
   }
 
-  const filtered = useMemo(() => giveaways, [giveaways]);
+  const today = new Date().toISOString().slice(0, 10);
+
+  const counts = useMemo(() => {
+    let unused = 0;
+    let used = 0;
+    let expired = 0;
+    for (const g of giveaways) {
+      const st = giveawayStatus(g, today);
+      if (st === 'unused') unused += 1;
+      else if (st === 'used') used += 1;
+      else expired += 1;
+    }
+    return { all: giveaways.length, unused, used, expired };
+  }, [giveaways, today]);
+
+  const visible = useMemo(() => {
+    if (filter === 'all') return giveaways;
+    return giveaways.filter((g) => giveawayStatus(g, today) === filter);
+  }, [giveaways, filter, today]);
+
+  const filterItems = [
+    { value: 'all', label: 'All', count: counts.all },
+    { value: 'unused', label: 'Unused', count: counts.unused },
+    { value: 'used', label: 'Used', count: counts.used },
+    { value: 'expired', label: 'Expired', count: counts.expired },
+  ];
 
   return (
-    <div className="p-4 space-y-4">
-      <div className="flex flex-wrap items-end gap-3">
-        <h1 className="text-2xl font-heading font-semibold">Giveaways</h1>
-        <p className="text-sm text-muted-foreground">Grant free registrations to specific users.</p>
-        <Button className="ml-auto" onClick={() => setGrantOpen((v) => !v)}>
-          {grantOpen ? 'Close' : 'Grant giveaway'}
-        </Button>
-      </div>
+    <div className="space-y-5 max-w-4xl">
+      <PageHeader
+        section="People"
+        backTo="/people"
+        backLabel="People"
+        title="Giveaways"
+        subtitle="A free spot makes their next booking free. It is used before Guild discounts and store credit."
+        actions={
+          <Button onClick={() => setGrantOpen(true)}>Give a spot</Button>
+        }
+      />
 
-      {grantOpen && (
-        <div className="rounded border p-4 space-y-3 bg-muted/30">
-          <div className="space-y-2">
-            <Label>Phone</Label>
+      <FilterPills
+        items={filterItems}
+        value={filter}
+        onChange={(v) => setFilter(v as GiveawayFilter)}
+      />
+
+      {loading && <div className="fr-card p-6 text-sm text-[#5E574C]">Loading giveaways…</div>}
+      {error && <div className="fr-card p-4 text-sm text-[#991B1B]">{error}</div>}
+
+      {!loading && visible.length === 0 && (
+        <div className="fr-card p-8 text-center space-y-1">
+          <div className="font-semibold text-[#1A1A1A]">No giveaways in this tab</div>
+          <p className="text-sm text-[#5E574C]">Tap &ldquo;Give a spot&rdquo; to grant someone a free booking.</p>
+        </div>
+      )}
+
+      {!loading && visible.length > 0 && (
+        <div className="fr-card overflow-hidden">
+          {visible.map((g) => {
+            const status = giveawayStatus(g, today);
+            const parts: string[] = [];
+            if (g.notes) parts.push(g.notes);
+            if (g.max_event_price > 0) parts.push(`events up to ₹${g.max_event_price.toLocaleString('en-IN')}`);
+            else parts.push('any event');
+            if (g.expires_at) {
+              parts.push(status === 'expired' ? `expired ${shortDate(g.expires_at)}` : `ends ${shortDate(g.expires_at)}`);
+            }
+            if (status === 'unused' && g.remaining_uses > 1) {
+              parts.push(`${g.remaining_uses} spots left`);
+            }
+
+            return (
+              <div key={g.id} className="fr-row justify-between">
+                <div className="min-w-0 flex-1">
+                  {g.user ? (
+                    <Link
+                      to={`/people/${g.user.id}`}
+                      className="font-semibold text-[16px] text-[#1A1A1A] hover:underline block truncate"
+                    >
+                      {g.user.name || formatPhoneDisplay(g.user.phone)}
+                    </Link>
+                  ) : (
+                    <div className="font-semibold text-[16px] text-[#1A1A1A]">Unknown person</div>
+                  )}
+                  <div className="text-sm text-[#5E574C] truncate">{parts.join(' · ')}</div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <StatusChip
+                    tone={status === 'unused' ? 'confirmed' : status === 'used' ? 'neutral' : 'draft'}
+                  >
+                    {status === 'unused' ? 'Unused' : status === 'used' ? 'Used' : 'Expired'}
+                  </StatusChip>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Delete giveaway"
+                    onClick={() => revoke(g)}
+                    className="text-[#5E574C] hover:text-[#991B1B]"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <FormDrawer
+        open={grantOpen}
+        title="Give a free spot"
+        subtitle="Used automatically on their next booking before Guild and credit"
+        dirty={!!(phoneQuery || notes)}
+        saving={saving}
+        saveLabel="Give a spot"
+        onCancel={closeGrant}
+        onSave={grant}
+        errorMessage={formError}
+      >
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="giveaway-phone">Phone number</Label>
             <div className="flex gap-2">
               <Input
+                id="giveaway-phone"
                 value={phoneQuery}
                 onChange={(e) => {
                   setPhoneQuery(e.target.value);
                   setLookupChecked(false);
                   setMatchedUser(null);
                 }}
-                placeholder="10-digit phone"
+                onBlur={() => { if (phoneValid && !lookupChecked) lookupPhone(phoneQuery); }}
+                placeholder="10-digit mobile number"
                 inputMode="numeric"
+                className="h-11"
               />
-              <Button type="button" variant="outline" onClick={lookupPhone} disabled={lookingUp || !phoneValid}>
-                {lookingUp ? 'Looking…' : 'Find user'}
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => lookupPhone(phoneQuery)}
+                disabled={lookingUp || !phoneValid}
+              >
+                {lookingUp ? 'Finding…' : 'Find'}
               </Button>
             </div>
-            {lookupChecked && matchedUser && (
-              <div className="text-sm">
-                Granting to{' '}
-                <strong>{matchedUser.name || '(no name)'}</strong>{' '}
-                <span className="text-muted-foreground">· {matchedUser.phone}</span>
-              </div>
-            )}
-            {needsNewUserDetails && (
-              <div className="space-y-3 rounded border p-3 bg-background">
-                <div className="text-sm text-muted-foreground">
-                  No existing user with this phone. Add their details — they'll be linked when they register.
-                </div>
-                <div>
-                  <Label>Name (required)</Label>
-                  <Input
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                    placeholder="Recipient's name"
-                  />
-                </div>
-                <div>
-                  <Label>Email (optional)</Label>
-                  <Input
-                    type="email"
-                    value={newEmail}
-                    onChange={(e) => setNewEmail(e.target.value)}
-                    placeholder="name@example.com"
-                  />
-                </div>
-              </div>
-            )}
           </div>
+
+          {lookupChecked && matchedUser && (
+            <div className="fr-card-teal p-3.5 flex items-center gap-3">
+              <InitialsAvatar name={matchedUser.name || matchedUser.phone} tone="teal" size="md" />
+              <div className="min-w-0">
+                <div className="font-semibold text-[#1A1A1A] truncate">
+                  {matchedUser.name || formatPhoneDisplay(matchedUser.phone)}
+                </div>
+                <div className="text-xs text-[#2D6E64]">{formatPhoneDisplay(matchedUser.phone)}</div>
+              </div>
+            </div>
+          )}
+
+          {lookupChecked && !matchedUser && phoneValid && (
+            <div className="rounded-2xl border border-[#E5DACB] bg-white p-3.5 space-y-3">
+              <div className="text-xs text-[#5E574C]">
+                New to BGC — add their name so the free spot links automatically when they book.
+              </div>
+              <div className="space-y-1">
+                <Label>Name</Label>
+                <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Recipient's name" />
+              </div>
+              <div className="space-y-1">
+                <Label>Email (optional)</Label>
+                <Input type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="name@example.com" />
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-3">
-            <div>
-              <Label>Free registrations</Label>
-              <Input
-                type="number"
-                value={remainingUses}
-                onChange={(e) => setRemainingUses(e.target.value)}
-                inputMode="numeric"
-                min="1"
-              />
+            <div className="space-y-1.5">
+              <Label>Free spots</Label>
+              <Input type="number" value={remainingUses} onChange={(e) => setRemainingUses(e.target.value)} min="1" />
             </div>
-            <div>
-              <Label>Max event price (₹)</Label>
-              <Input
-                type="number"
-                value={maxEventPrice}
-                onChange={(e) => setMaxEventPrice(e.target.value)}
-                inputMode="numeric"
-                min="0"
-              />
+            <div className="space-y-1.5">
+              <Label>Max ticket price (₹)</Label>
+              <Input type="number" value={maxEventPrice} onChange={(e) => setMaxEventPrice(e.target.value)} min="0" />
             </div>
           </div>
 
-          <div>
-            <Label>Expires on (optional)</Label>
+          <div className="space-y-1.5">
+            <Label>Ends on (optional)</Label>
             <Input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />
           </div>
 
-          <div>
-            <Label>Notes (optional, for your reference)</Label>
+          <div className="space-y-1.5">
+            <Label>Why (optional)</Label>
             <Textarea
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="e.g. Instagram giveaway winner — Aug 2026"
+              placeholder="e.g. Instagram giveaway winner"
               maxLength={500}
+              rows={3}
             />
           </div>
-
-          <Button onClick={grant} disabled={saving || !canGrant}>
-            {saving ? 'Saving…' : 'Grant giveaway'}
-          </Button>
         </div>
-      )}
-
-      <div className="flex items-center gap-2">
-        <Switch id="inactive" checked={showInactive} onCheckedChange={setShowInactive} />
-        <Label htmlFor="inactive">Show expired / exhausted</Label>
-      </div>
-
-      {loading && <div className="text-sm text-muted-foreground">Loading…</div>}
-      {error && <div className="text-sm text-destructive">{error}</div>}
-
-      {!loading && filtered.length === 0 && (
-        <div className="text-sm text-muted-foreground">No giveaways to show.</div>
-      )}
-
-      {!loading && filtered.length > 0 && (
-        <div className="overflow-x-auto rounded border">
-          <table className="w-full text-sm">
-            <thead className="bg-muted">
-              <tr className="text-left">
-                <th className="p-2">User</th>
-                <th className="p-2">Phone</th>
-                <th className="p-2">Uses</th>
-                <th className="p-2">Cap (₹)</th>
-                <th className="p-2">Expires</th>
-                <th className="p-2">Notes</th>
-                <th className="p-2">Granted</th>
-                <th className="p-2 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((g) => (
-                <tr key={g.id} className="border-t">
-                  <td className="p-2">{g.user?.name || '—'}</td>
-                  <td className="p-2 whitespace-nowrap">{g.user?.phone || '—'}</td>
-                  <td className="p-2">
-                    {g.remaining_uses}
-                    {isInactive(g) && <Badge className="ml-2" variant="secondary">inactive</Badge>}
-                  </td>
-                  <td className="p-2">₹{g.max_event_price}</td>
-                  <td className="p-2 whitespace-nowrap">{g.expires_at || 'never'}</td>
-                  <td className="p-2 max-w-xs truncate" title={g.notes || ''}>{g.notes || '—'}</td>
-                  <td className="p-2 whitespace-nowrap text-xs text-muted-foreground">
-                    {new Date(g.created_at).toLocaleDateString()}
-                    {g.created_by ? ` · ${g.created_by}` : ''}
-                  </td>
-                  <td className="p-2 text-right">
-                    <Button variant="ghost" size="sm" onClick={() => revoke(g)}>Delete</Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      </FormDrawer>
     </div>
   );
 }

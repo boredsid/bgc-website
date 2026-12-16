@@ -186,7 +186,12 @@ function validateEventPayload(
   return null;
 }
 
-export async function handleCreateEvent(request: Request, env: Env): Promise<Response> {
+export async function handleCreateEvent(
+  request: Request,
+  env: Env,
+  ctx?: ExecutionContext,
+  adminEmail = 'system:admin',
+): Promise<Response> {
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) return jsonResponse({ error: 'Invalid request body' }, 400);
   const payload = pickEventFields(body);
@@ -203,6 +208,15 @@ export async function handleCreateEvent(request: Request, env: Env): Promise<Res
     .select('*')
     .single();
   if (error || !data) return jsonResponse({ error: 'Failed to create event' }, 500);
+
+  if (Array.isArray(body.guest_admins) && body.guest_admins.length > 0 && payload.externally_managed !== true) {
+    const emails = normalizeEmails(body.guest_admins);
+    if (emails.length > 0) {
+      await syncEventGuests(supabase, (data as { id: string }).id, emails, adminEmail);
+      if (ctx) ctx.waitUntil(syncCfAccessGroup(env));
+    }
+  }
+
   return jsonResponse({ event: data }, 201);
 }
 

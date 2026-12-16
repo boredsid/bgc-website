@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Textarea } from '@/components/ui/textarea';
 import { FormDrawer } from '@/components/FormDrawer';
 import { NumberInput } from '@/components/NumberInput';
 import { fetchAdmin, showApiError } from '@/lib/api';
@@ -10,15 +10,21 @@ import { validateGame, type ValidationErrors } from '@/lib/validation';
 import { toast } from 'sonner';
 import type { Game } from '@/lib/types';
 
-interface Props { mode: 'create' | 'edit' }
+interface Props {
+  mode: 'create' | 'edit';
+  embedded?: boolean;
+  gameId?: string;
+  onCloseEmbedded?: () => void;
+  onSaved?: () => void;
+}
 
-const OWNERS = ['Siddhant', 'Suranjana', 'Amrit', 'Swapnil', 'BGC'] as const;
-const HOLDERS = ['Siddhant', 'Suranjana', 'Amrit', 'Swapnil'] as const;
+const SUGGESTED_OWNERS = ['BGC', 'Siddhant', 'Suranjana', 'Amrit', 'Swapnil'];
+const SUGGESTED_HOLDERS = ['Siddhant', 'Suranjana', 'Amrit', 'Swapnil'];
 
 const empty: Partial<Game> = {
   title: '', player_count: '', max_players: null, avg_rating: null, weight: null,
   complexity: '', play_time: '', max_play_time: null, length: '',
-  owned_by: '', currently_with: '',
+  owned_by: '', currently_with: '', notes: '',
 };
 
 function maxFromRange(s: string | null | undefined): number | null {
@@ -43,9 +49,10 @@ function lengthFromMinutes(m: number | null): string {
   return 'Very Long';
 }
 
-export default function GameDrawer({ mode }: Props) {
+export default function GameDrawer({ mode, embedded = false, gameId, onCloseEmbedded, onSaved }: Props) {
   const navigate = useNavigate();
-  const { id } = useParams();
+  const params = useParams();
+  const id = embedded ? gameId : params.id;
   const [form, setForm] = useState<Partial<Game>>(empty);
   const [initial, setInitial] = useState<Partial<Game>>(empty);
   const [loading, setLoading] = useState(mode === 'edit');
@@ -73,7 +80,13 @@ export default function GameDrawer({ mode }: Props) {
   const errorCount = Object.keys(errors).length;
   const dirty = useMemo(() => JSON.stringify(form) !== JSON.stringify(initial), [form, initial]);
 
-  function close() { navigate('/games'); }
+  function close() {
+    if (embedded && onCloseEmbedded) {
+      onCloseEmbedded();
+      return;
+    }
+    navigate('/library');
+  }
 
   async function save() {
     setShowErrors(true);
@@ -92,6 +105,9 @@ export default function GameDrawer({ mode }: Props) {
       max_play_time: derived.max_play_time,
       complexity: derived.complexity || null,
       length: derived.length || null,
+      owned_by: form.owned_by?.trim() || null,
+      currently_with: form.currently_with?.trim() || null,
+      notes: form.notes?.trim() || null,
     };
     try {
       if (mode === 'create') {
@@ -101,7 +117,8 @@ export default function GameDrawer({ mode }: Props) {
         await fetchAdmin(`/api/admin/games/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
         toast.success('Game updated');
       }
-      navigate('/games');
+      onSaved?.();
+      close();
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Something went wrong.');
     } finally {
@@ -114,10 +131,10 @@ export default function GameDrawer({ mode }: Props) {
   function field(key: string, label: string, control: React.ReactNode) {
     const err = showErrors ? errors[key] : undefined;
     return (
-      <div id={`field-${key}`}>
-        <Label className={err ? 'text-destructive' : undefined}>{label}</Label>
+      <div id={`field-${key}`} className="space-y-1.5">
+        <Label className={err ? 'text-[#991B1B]' : undefined}>{label}</Label>
         {control}
-        {err && <div className="text-xs text-destructive mt-1">{err}</div>}
+        {err && <div className="text-xs text-[#991B1B] mt-1">{err}</div>}
       </div>
     );
   }
@@ -126,6 +143,7 @@ export default function GameDrawer({ mode }: Props) {
     <FormDrawer
       open
       title={mode === 'create' ? 'Add game' : 'Edit game'}
+      subtitle="Owner, holder and notes stay admins-only"
       dirty={dirty}
       saving={saving}
       onCancel={close}
@@ -133,16 +151,17 @@ export default function GameDrawer({ mode }: Props) {
       errorCount={showErrors ? errorCount : 0}
       errorMessage={serverError}
     >
-      {loading ? <p>Loading…</p> : (
+      {loading ? <p className="text-sm text-[#5E574C]">Loading…</p> : (
         <div className="space-y-4">
+          {field('title', 'Title', (
+            <Input
+              value={form.title ?? ''}
+              onChange={(e) => set('title', e.target.value)}
+              placeholder="e.g. Cascadia"
+            />
+          ))}
           <div className="grid grid-cols-2 gap-3">
-            {field('title', 'Title', (
-              <Input
-                value={form.title ?? ''}
-                onChange={(e) => set('title', e.target.value)}
-              />
-            ))}
-            {field('player_count', 'Player count', (
+            {field('player_count', 'Players', (
               <Input
                 placeholder="e.g. 2-6"
                 value={form.player_count ?? ''}
@@ -152,21 +171,7 @@ export default function GameDrawer({ mode }: Props) {
                 }}
               />
             ))}
-            {field('avg_rating', 'Avg rating', (
-              <NumberInput
-                value={form.avg_rating ?? null}
-                onChange={(n) => set('avg_rating', n)}
-                aria-label="Avg rating"
-              />
-            ))}
-            {field('weight', 'Weight', (
-              <NumberInput
-                value={form.weight ?? null}
-                onChange={(n) => set('weight', n)}
-                aria-label="Weight"
-              />
-            ))}
-            {field('play_time', 'Play time', (
+            {field('play_time', 'Play time (min)', (
               <Input
                 placeholder="e.g. 30-60"
                 value={form.play_time ?? ''}
@@ -176,41 +181,74 @@ export default function GameDrawer({ mode }: Props) {
                 }}
               />
             ))}
-            {field('owned_by', 'Owned by', (
-              <Select
-                value={form.owned_by ?? ''}
-                onValueChange={(v) => set('owned_by', v as Game['owned_by'])}
-              >
-                <SelectTrigger className="w-full"><SelectValue placeholder="Select owner" /></SelectTrigger>
-                <SelectContent>
-                  {OWNERS.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}
-                </SelectContent>
-              </Select>
+            {field('avg_rating', 'BGG rating', (
+              <NumberInput
+                value={form.avg_rating ?? null}
+                onChange={(n) => set('avg_rating', n)}
+                aria-label="Avg rating"
+              />
             ))}
-            {field('currently_with', 'Currently with', (
-              <Select
-                value={form.currently_with ?? ''}
-                onValueChange={(v) => set('currently_with', v as Game['currently_with'])}
-              >
-                <SelectTrigger className="w-full"><SelectValue placeholder="Select holder" /></SelectTrigger>
-                <SelectContent>
-                  {HOLDERS.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}
-                </SelectContent>
-              </Select>
+            {field('weight', 'BGG weight', (
+              <NumberInput
+                value={form.weight ?? null}
+                onChange={(n) => set('weight', n)}
+                aria-label="Weight"
+              />
             ))}
           </div>
 
-          <div className="rounded-md border bg-muted/30 p-3">
-            <div className="text-xs font-medium text-muted-foreground mb-2">Auto-derived</div>
+          <div className="border-t border-[#E5DACB] pt-4 space-y-3">
+            <div className="fr-lbl">Admins only (never on website)</div>
+            <div className="grid grid-cols-2 gap-3">
+              {field('owned_by', 'Owned by', (
+                <>
+                  <Input
+                    list="bgc-owners"
+                    placeholder="BGC or member name"
+                    value={form.owned_by ?? ''}
+                    onChange={(e) => set('owned_by', e.target.value || null)}
+                  />
+                  <datalist id="bgc-owners">
+                    {SUGGESTED_OWNERS.map((o) => <option key={o} value={o} />)}
+                  </datalist>
+                </>
+              ))}
+              {field('currently_with', 'Has it now (blank = shelf)', (
+                <>
+                  <Input
+                    list="bgc-holders"
+                    placeholder="Leave blank for shelf"
+                    value={form.currently_with ?? ''}
+                    onChange={(e) => set('currently_with', e.target.value || null)}
+                  />
+                  <datalist id="bgc-holders">
+                    {SUGGESTED_HOLDERS.map((o) => <option key={o} value={o} />)}
+                  </datalist>
+                </>
+              ))}
+            </div>
+            {field('notes', 'Notes', (
+              <Textarea
+                value={form.notes ?? ''}
+                onChange={(e) => set('notes', e.target.value || null)}
+                placeholder="e.g. Sleeved · missing 1 red cube"
+                rows={2}
+                maxLength={1000}
+              />
+            ))}
+          </div>
+
+          <div className="rounded-xl border border-[#E5DACB] bg-[#FBF7F1] p-3.5">
+            <div className="fr-lbl mb-2">Auto-derived for website filters</div>
             <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
-              <dt className="text-muted-foreground">Max players</dt>
-              <dd>{derived.max_players ?? <span className="text-muted-foreground">—</span>}</dd>
-              <dt className="text-muted-foreground">Complexity</dt>
-              <dd>{derived.complexity || <span className="text-muted-foreground">—</span>}</dd>
-              <dt className="text-muted-foreground">Max play time (min)</dt>
-              <dd>{derived.max_play_time ?? <span className="text-muted-foreground">—</span>}</dd>
-              <dt className="text-muted-foreground">Length</dt>
-              <dd>{derived.length || <span className="text-muted-foreground">—</span>}</dd>
+              <dt className="text-[#5E574C]">Max players</dt>
+              <dd className="font-semibold text-[#1A1A1A]">{derived.max_players ?? '—'}</dd>
+              <dt className="text-[#5E574C]">Complexity</dt>
+              <dd className="font-semibold text-[#1A1A1A]">{derived.complexity || '—'}</dd>
+              <dt className="text-[#5E574C]">Max play time</dt>
+              <dd className="font-semibold text-[#1A1A1A]">{derived.max_play_time ? `${derived.max_play_time} min` : '—'}</dd>
+              <dt className="text-[#5E574C]">Length</dt>
+              <dd className="font-semibold text-[#1A1A1A]">{derived.length || '—'}</dd>
             </dl>
           </div>
         </div>

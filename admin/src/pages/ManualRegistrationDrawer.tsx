@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { MessageCircle } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -8,14 +9,14 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { FormDrawer } from '@/components/FormDrawer';
 import { PaymentDetailsFields, type PaymentDetailsValue } from '@/components/PaymentDetailsFields';
-import { NumberInput } from '@/components/NumberInput';
+import { InitialsAvatar } from '@/components/fr';
 import { fetchAdmin, showApiError, ApiError } from '@/lib/api';
 import { validateManualRegistration, type ValidationErrors } from '@/lib/validation';
 import { formatEventDateLabel } from '@/lib/eventDate';
+import { whatsappDirectUrl } from '@/lib/whatsapp';
 import { toast } from 'sonner';
 import type { Event, CustomQuestion, FinanceAccount, FinanceCategory, CommunityHost } from '@/lib/types';
 import { useWhoAmI } from '@/lib/whoami';
-import { useSearchParams } from 'react-router-dom';
 
 /** "Active Pathfinder · 1 free tag-along left · covers up to ₹1,000 a seat" */
 function membershipSummary(m: NonNullable<PhoneLookup['membership']>): string {
@@ -64,18 +65,12 @@ interface ReplayPassCheck {
 
 const LAST_EVENT_KEY = 'admin.manualReg.lastEventId';
 
-/**
- * A seat in this booking other than the person being registered. On events that
- * are free for REPLAY pass holders, each of these numbers that holds a pass
- * makes its own seat free — the same rule the public form follows.
- */
 interface Companion {
   phone: string;
   status: 'idle' | 'checking' | 'pass' | 'no_pass' | 'claimed';
   editionName: string | null;
 }
 
-/** Same 10-digit rule the Worker applies before it will look a number up. */
 function phoneDigits(value: string): string | null {
   const match = value.replace(/[\s\-()]/g, '').match(/^(?:\+?91)?(\d{10})$/);
   return match ? match[1] : null;
@@ -96,21 +91,10 @@ function companionNote(companion: Companion): string | null {
   return null;
 }
 
-/**
- * Adding a community host is a manual registration with the money taken out, so
- * both share this drawer: same event picker, same custom questions, same
- * capacity warning. Host mode swaps the phone/name fields for a picker over the
- * roster and drops the payment section entirely.
- */
 interface Props {
   mode?: 'manual' | 'host';
 }
 
-/**
- * The guards an admin has explicitly waved through. They accumulate: confirming
- * a time clash and then hitting the capacity warning must keep the first answer,
- * or the second submit re-raises the first question.
- */
 type Overrides = { allow_overbook?: boolean; allow_clash?: boolean };
 
 interface Warning {
@@ -118,16 +102,27 @@ interface Warning {
   overrides: Overrides;
 }
 
+type AdminPaymentChoice = 'razorpay_link' | 'manual_upi' | 'pending_no_link';
+
 export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
   const isHostMode = mode === 'host';
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const who = useWhoAmI();
+  const isGuest = who?.role === 'guest';
+  const guestEvents = who?.events ?? [];
+
   const [events, setEvents] = useState<Event[]>([]);
   const [eventId, setEventId] = useState('');
   const [name, setName] = useState('');
-  const [phone, setPhone] = useState('');
+  const [phone, setPhone] = useState(() => searchParams.get('phone') || '');
   const [email, setEmail] = useState('');
-  const [seats, setSeats] = useState<number | null>(1);
-  const [paymentStatus, setPaymentStatus] = useState<'pending' | 'confirmed'>('confirmed');
+  const [seats, setSeats] = useState<number>(1);
+  // Four Rooms: Razorpay link is the default for full admins; UPI by hand is rare.
+  const [paymentChoice, setPaymentChoice] = useState<AdminPaymentChoice>(() =>
+    isGuest ? 'manual_upi' : 'razorpay_link',
+  );
+  const [guestStatus, setGuestStatus] = useState<'pending' | 'confirmed'>('confirmed');
   const [customAnswers, setCustomAnswers] = useState<Record<string, string | boolean>>({});
   const [lookup, setLookup] = useState<PhoneLookup | null>(null);
   const [companions, setCompanions] = useState<Companion[]>([]);
@@ -138,7 +133,6 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
   const [clashWarning, setClashWarning] = useState<Warning | null>(null);
   const [hosts, setHosts] = useState<CommunityHost[]>([]);
   const [hostId, setHostId] = useState('');
-  const [createPaymentLink, setCreatePaymentLink] = useState(false);
   const [createdLink, setCreatedLink] = useState<{ url: string; amount: number } | null>(null);
   const [financeAccounts, setFinanceAccounts] = useState<FinanceAccount[]>([]);
   const [paymentDetails, setPaymentDetails] = useState<PaymentDetailsValue>({
@@ -152,47 +146,65 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
     phone: string;
     email: string;
     seats: number;
-    paymentStatus: 'pending' | 'confirmed';
     customAnswers: Record<string, string | boolean>;
   } | null>(null);
 
-  const who = useWhoAmI();
-  const isGuest = who?.role === 'guest';
-  const guestEvents = who?.events ?? [];
-  const [searchParams] = useSearchParams();
+  const autoLookedUpRef = useRef(false);
+
+  const paymentStatus: 'pending' | 'confirmed' = isHostMode
+    ? 'confirmed'
+    : isGuest
+      ? guestStatus
+      : paymentChoice === 'manual_upi'
+        ? 'confirmed'
+        : 'pending';
+
+  const createPaymentLink = !isHostMode && !isGuest && paymentChoice === 'razorpay_link';
 
   useEffect(() => {
+    const urlEvent = searchParams.get('event_id') || searchParams.get('event');
+    const urlPhone = searchParams.get('phone') || '';
+
     if (isGuest) {
       const evts = (guestEvents as unknown as Event[]).filter((e) => !e.externally_managed);
       setEvents(evts);
-      const fromUrl = searchParams.get('event');
-      const startEventId = (fromUrl && evts.some((e) => e.id === fromUrl) ? fromUrl : evts[0]?.id) ?? '';
+      const startEventId = (urlEvent && evts.some((e) => e.id === urlEvent) ? urlEvent : evts[0]?.id) ?? '';
       setEventId(startEventId);
-      setInitial({ eventId: startEventId, name: '', phone: '', email: '', seats: 1, paymentStatus: 'confirmed', customAnswers: {} });
+      setInitial({ eventId: startEventId, name: '', phone: urlPhone, email: '', seats: 1, customAnswers: {} });
       return;
     }
+
     fetchAdmin<{ events: Event[] }>('/api/admin/events')
       .then((r) => {
         const bgcManagedEvents = r.events.filter((e) => !e.externally_managed);
         setEvents(bgcManagedEvents);
         const remembered = typeof window !== 'undefined' ? localStorage.getItem(LAST_EVENT_KEY) : null;
         let startEventId = '';
-        if (remembered && bgcManagedEvents.some((e) => e.id === remembered)) {
+        if (urlEvent && bgcManagedEvents.some((e) => e.id === urlEvent)) {
+          startEventId = urlEvent;
+        } else if (remembered && bgcManagedEvents.some((e) => e.id === remembered)) {
           startEventId = remembered;
         } else {
-          // ends_at, not date: on day 2 of a three-day event, that event is
-          // still the one an admin at the door wants preselected.
           const upcoming = bgcManagedEvents
             .filter((e) => Date.parse(e.ends_at ?? e.date) >= Date.now())
             .sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
           startEventId = upcoming[0]?.id ?? '';
         }
         setEventId(startEventId);
-        setInitial({ eventId: startEventId, name: '', phone: '', email: '', seats: 1, paymentStatus: 'confirmed', customAnswers: {} });
+        setInitial({ eventId: startEventId, name: '', phone: urlPhone, email: '', seats: 1, customAnswers: {} });
       })
       .catch(showApiError);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isGuest, guestEvents.length]);
+
+  // Auto-run phone lookup if ?phone= was passed in URL
+  useEffect(() => {
+    if (isHostMode || autoLookedUpRef.current) return;
+    if (!eventId || !phoneDigits(phone)) return;
+    autoLookedUpRef.current = true;
+    runPhoneLookup(phone, eventId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [eventId, phone, isHostMode]);
 
   useEffect(() => {
     if (!isHostMode || isGuest) return;
@@ -224,11 +236,10 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
 
   const event = events.find((e) => e.id === eventId);
   const customQuestions: CustomQuestion[] = (event?.custom_questions || []) as CustomQuestion[];
-
   const wantsCompanions = !isHostMode && !!event?.replay_pass_free;
 
   useEffect(() => {
-    const wanted = wantsCompanions ? Math.max(0, (seats ?? 1) - 1) : 0;
+    const wanted = wantsCompanions ? Math.max(0, seats - 1) : 0;
     setCompanions((prev) => {
       if (prev.length === wanted) return prev;
       if (prev.length > wanted) return prev.slice(0, wanted);
@@ -262,16 +273,12 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
         ),
       );
     } catch {
-      // Same fail-closed rule as the Worker: an unreachable check costs the
-      // discount, never the registration.
       setCompanions((prev) =>
         prev.map((c, i) => (i === index ? { ...c, status: 'no_pass', editionName: null } : c)),
       );
     }
   }
 
-  // One number is one pass however many boxes it is typed into, and the person
-  // being registered is counted on their own terms by the Worker.
   const companionPhones: string[] = [];
   const seenCompanionDigits = new Set<string>([phoneDigits(phone) || '']);
   for (const c of companions) {
@@ -285,15 +292,11 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
   ).length;
 
   const errors: ValidationErrors = useMemo(() => {
-    const base = validateManualRegistration({ event_id: eventId, name, phone, email, seats: seats ?? 0 });
+    const base = validateManualRegistration({ event_id: eventId, name, phone, email, seats });
     if (!isHostMode) return base;
 
-    // In host mode the person is chosen from the roster, so surface a missing
-    // pick rather than the phone/name errors that come from an empty form.
     const out: ValidationErrors = { event_id: base.event_id, seats: base.seats };
     if (!hostId) out.host_id = 'Please pick a community host.';
-    // The worker rejects unanswered required questions; catch it here first so
-    // the admin sees which one, inline, instead of a server error.
     for (const q of customQuestions) {
       if (!q.required) continue;
       const a = customAnswers[q.id];
@@ -311,13 +314,10 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
       initial.name !== name ||
       initial.phone !== phone ||
       initial.email !== email ||
-      initial.seats !== (seats ?? 0) ||
-      initial.paymentStatus !== paymentStatus ||
+      initial.seats !== seats ||
       JSON.stringify(initial.customAnswers) !== JSON.stringify(customAnswers)
     );
 
-  // Picking a host fills the name/phone/email the API still expects, so host
-  // mode needs no typing at all beyond the event's own questions.
   function pickHost(id: string, roster: CommunityHost[] = hosts) {
     const host = roster.find((h) => h.id === id);
     setHostId(id);
@@ -330,14 +330,17 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
     setEventId(v);
     if (v && typeof window !== 'undefined') localStorage.setItem(LAST_EVENT_KEY, v);
     setInitial((prev) => (prev ? { ...prev, eventId: v } : prev));
+    if (!isHostMode && phoneDigits(phone)) {
+      runPhoneLookup(phone, v);
+    }
   }
 
-  async function onPhoneBlur() {
-    if (!phone || phone.length < 10) return;
+  async function runPhoneLookup(phoneVal: string, targetEventId: string) {
+    if (!phoneVal || phoneVal.replace(/\D/g, '').length < 10) return;
     try {
       const r = await fetchAdmin<PhoneLookup>('/api/admin/lookup-phone', {
         method: 'POST',
-        body: JSON.stringify({ phone, event_id: eventId }),
+        body: JSON.stringify({ phone: phoneVal, event_id: targetEventId }),
       });
       setLookup(r);
       if (r.user.found) {
@@ -350,7 +353,11 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
   }
 
   function close() {
-    navigate('/registrations');
+    if (isGuest) {
+      navigate('/');
+      return;
+    }
+    navigate('/bookings');
   }
 
   function save() {
@@ -376,25 +383,25 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
           name,
           phone,
           email,
-          seats: seats ?? 1,
-          payment_status: isHostMode ? 'confirmed' : paymentStatus,
+          seats,
+          payment_status: paymentStatus,
           custom_answers: customAnswers,
           ...overrides,
           ...(companionPhones.length > 0 ? { companion_phones: companionPhones } : {}),
           ...(isHostMode ? { is_community_host: true } : {}),
           ...(!isHostMode && paymentStatus === 'confirmed' && !isGuest ? paymentDetails : {}),
-          ...(!isHostMode && paymentStatus === 'pending' && !isGuest && createPaymentLink ? { create_payment_link: true } : {}),
+          ...(!isHostMode && createPaymentLink ? { create_payment_link: true } : {}),
         }),
       });
       setCapacityWarning(null);
       setClashWarning(null);
       if (result.payment_link_url) {
-        toast.success('Registration created with Razorpay payment link');
+        toast.success('Booked in with Razorpay payment link');
         setCreatedLink({ url: result.payment_link_url, amount: result.total_amount ?? 0 });
         return;
       }
-      toast.success(isHostMode ? 'Community host added to the event' : 'Registration created');
-      navigate('/registrations');
+      toast.success(isHostMode ? 'Community host added to the event' : 'Booking saved');
+      close();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         const data = err.data as { capacity_exceeded?: boolean; clash_detected?: boolean } | null;
@@ -416,29 +423,89 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
   function field(key: string, label: string, control: React.ReactNode) {
     const err = showErrors ? errors[key] : undefined;
     return (
-      <div id={`field-${key}`} key={`field-${key}`}>
-        <Label className={err ? 'text-destructive' : undefined}>{label}</Label>
+      <div id={`field-${key}`} key={`field-${key}`} className="space-y-1.5">
+        <Label className={err ? 'text-[#991B1B]' : 'text-[#1A1A1A] font-medium'}>{label}</Label>
         {control}
-        {err && <div className="text-xs text-destructive mt-1">{err}</div>}
+        {err && <div className="text-xs text-[#991B1B] mt-1">{err}</div>}
       </div>
     );
   }
 
+  // Rough pre-discount preview (exact Guild/credit/option math still runs server-side)
+  const baseSeatPrice = event?.price ?? 0;
+  const grossPreview = baseSeatPrice * seats;
+  const firstName = (name.trim().split(/\s+/)[0]) || 'this person';
+
+  const saveLabel = isHostMode
+    ? 'Add host to event'
+    : !isGuest && paymentChoice === 'razorpay_link' && grossPreview > 0
+      ? 'Book and send link'
+      : 'Save booking';
+
+  const waShareMsg = createdLink?.url
+    ? `Hi ${name || 'there'}! Here is your BGC payment link for ${event?.name || 'the event'}${createdLink.amount > 0 ? ` (₹${createdLink.amount.toLocaleString('en-IN')})` : ''}: ${createdLink.url}`
+    : '';
+  const waDirectLink = phone ? whatsappDirectUrl(phone, waShareMsg) : null;
+
   return (
     <FormDrawer
       open
-      title={isHostMode ? 'Add community host to event' : 'New manual registration'}
+      title={isHostMode ? 'Add community host to event' : 'Book someone in'}
+      subtitle={isHostMode ? 'Free host seat · counts toward capacity' : 'Phone first: we fill in what we know'}
       dirty={dirty}
       saving={saving}
+      saveLabel={saveLabel}
       onCancel={close}
       onSave={save}
       errorCount={showErrors ? errorCount : 0}
       errorMessage={serverError}
     >
-      <div className="space-y-3">
+      <div className="space-y-4">
+        {!isHostMode && field('phone', 'Phone number', (
+          <Input
+            type="tel"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            onBlur={() => runPhoneLookup(phone, eventId)}
+            placeholder="10-digit mobile number"
+            className="h-11 text-base"
+          />
+        ))}
+
+        {/* Teal person card when found */}
+        {!isHostMode && lookup?.user.found && (
+          <div className="fr-card-teal p-3.5 flex items-center gap-3">
+            <InitialsAvatar name={lookup.user.name || phone} tone="teal" size="md" />
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold text-[#1A1A1A] truncate">
+                {lookup.user.name || 'Known player'}
+              </div>
+              <div className="text-xs text-[#2D6E64] space-x-1.5">
+                <span>
+                  {lookup.membership?.isMember
+                    ? membershipSummary(lookup.membership)
+                    : 'No Guild'}
+                </span>
+                <span>·</span>
+                <span>₹{(lookup.credit_balance ?? 0).toLocaleString('en-IN')} credit</span>
+                {lookup.existing_seats_for_event > 0 && (
+                  <>
+                    <span>·</span>
+                    <span className="font-semibold">
+                      Already holds {lookup.existing_seats_for_event} seat{lookup.existing_seats_for_event === 1 ? '' : 's'}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         {field('event_id', 'Event', (
           <Select value={eventId} onValueChange={pickEvent} disabled={isGuest && guestEvents.length <= 1}>
-            <SelectTrigger><SelectValue placeholder="Pick an event" /></SelectTrigger>
+            <SelectTrigger className="h-11 bg-white border-[#CDBFA9]">
+              <SelectValue placeholder="Pick an event" />
+            </SelectTrigger>
             <SelectContent>
               {events.map((e) => (
                 <SelectItem key={e.id} value={e.id}>
@@ -448,11 +515,14 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
             </SelectContent>
           </Select>
         ))}
-        {isHostMode ? (
+
+        {isHostMode && (
           <>
             {field('host_id', 'Community host', (
               <Select value={hostId} onValueChange={(v) => pickHost(v)}>
-                <SelectTrigger><SelectValue placeholder="Pick a host" /></SelectTrigger>
+                <SelectTrigger className="h-11 bg-white border-[#CDBFA9]">
+                  <SelectValue placeholder="Pick a host" />
+                </SelectTrigger>
                 <SelectContent>
                   {hosts.map((h) => (
                     <SelectItem key={h.id} value={h.id}>
@@ -464,71 +534,75 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
               </Select>
             ))}
             {hosts.length === 0 && (
-              <div className="text-xs rounded-md bg-yellow-50 text-yellow-900 border border-yellow-200 p-2">
+              <div className="text-xs rounded-xl bg-[#FEF3C7] text-[#78350F] border border-[#E7C68E] p-3">
                 No community hosts yet. Add one on the Community hosts page first.
               </div>
             )}
             {hostId && (
-              <div className="text-xs rounded-md bg-emerald-50 text-emerald-900 p-2">
-                Free host seat — takes {seats ?? 1} spot{(seats ?? 1) === 1 ? '' : 's'} of capacity,
-                nothing to pay, and their Guild Path perks and credits stay untouched.
+              <div className="fr-card-teal p-3 text-xs text-[#1F5048]">
+                Free host seat — takes {seats} spot{seats === 1 ? '' : 's'} of capacity,
+                nothing to pay, and their Guild perks and store credit stay untouched.
               </div>
             )}
           </>
-        ) : field('phone', 'Phone', (
-          <Input
-            value={phone}
-            onChange={(e) => setPhone(e.target.value)}
-            onBlur={onPhoneBlur}
-            placeholder="10-digit number"
-          />
-        ))}
-        {!isHostMode && lookup && lookup.membership?.isMember && (
-          <div className="text-xs rounded-md bg-emerald-50 text-emerald-900 p-2">
-            {membershipSummary(lookup.membership)}
-          </div>
         )}
-        {!isHostMode && lookup && (lookup.credit_balance ?? 0) > 0 && (
-          <div className="text-xs rounded-md bg-amber-50 text-amber-900 p-2">
-            ₹{lookup.credit_balance} credit available — will auto-apply against this registration's total.
-          </div>
-        )}
+
         {!isHostMode && lookup?.replay_pass?.has_pass && (
-          <div className="text-xs rounded-md bg-emerald-50 text-emerald-900 p-2">
+          <div className="fr-card-teal p-3 text-xs text-[#1F5048]">
             Holds a {lookup.replay_pass.edition_name || 'REPLAY'} pass — their own seat is free on this event.
           </div>
         )}
         {!isHostMode && lookup && event?.replay_pass_free && lookup.replay_pass?.has_pass === false && (
-          <div className="text-xs rounded-md bg-muted text-muted-foreground p-2">
+          <div className="rounded-xl border border-[#E5DACB] bg-[#F5EFE5] p-3 text-xs text-[#5E574C]">
             No confirmed {lookup.replay_pass.edition_name || 'REPLAY'} pass for this number — full price applies.
           </div>
         )}
         {!isHostMode && lookup && !lookup.membership?.isMember && event?.guild_path_exclusive && (
-          <div className="text-xs rounded-md bg-yellow-50 text-yellow-900 border border-yellow-200 p-2">
-            ⚠️ This event is Guild Path Exclusive and this user isn't a current member.
-            You can still register them, but consider adding them to Guild Path first.
+          <div className="rounded-xl bg-[#FEF3C7] text-[#78350F] border border-[#E7C68E] p-3 text-xs">
+            This event is Guild Path exclusive and this person is not a current member. You can still book them in, or sell a Guild plan first.
           </div>
         )}
-        {!isHostMode && field('name', 'Name', (
-          <Input value={name} onChange={(e) => setName(e.target.value)} />
-        ))}
-        {!isHostMode && field('email', 'Email (optional)', (
-          <Input value={email} onChange={(e) => setEmail(e.target.value)} />
-        ))}
+
+        {!isHostMode && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {field('name', 'Name', (
+              <Input value={name} onChange={(e) => setName(e.target.value)} className="h-11" />
+            ))}
+            {field('email', 'Email (optional)', (
+              <Input value={email} onChange={(e) => setEmail(e.target.value)} className="h-11" />
+            ))}
+          </div>
+        )}
+
         {field('seats', 'Seats', (
-          <NumberInput
-            value={seats}
-            onChange={(n) => setSeats(n ?? 1)}
-            min={1}
-            aria-label="Seats"
-          />
+          <div className="inline-flex items-center rounded-xl border border-[#CDBFA9] bg-white overflow-hidden">
+            <button
+              type="button"
+              aria-label="One fewer seat"
+              onClick={() => setSeats((s) => Math.max(1, s - 1))}
+              className="w-12 h-11 flex items-center justify-center text-xl font-semibold text-[#1A1A1A] hover:bg-[#F5EFE5] transition-colors"
+            >
+              −
+            </button>
+            <span className="sg w-14 text-center text-xl font-bold text-[#1A1A1A] tabular-nums">
+              {seats}
+            </span>
+            <button
+              type="button"
+              aria-label="One more seat"
+              onClick={() => setSeats((s) => s + 1)}
+              className="w-12 h-11 flex items-center justify-center text-xl font-semibold text-[#1A1A1A] hover:bg-[#F5EFE5] transition-colors"
+            >
+              +
+            </button>
+          </div>
         ))}
+
         {companions.length > 0 && (
-          <div className="rounded-md border bg-muted/30 p-3 space-y-2">
-            <div className="text-sm font-medium">Other REPLAY pass holders in this booking</div>
-            <div className="text-xs text-muted-foreground">
-              Add the number linked to each pass and that seat is free too. One pass covers one seat.
-              Leave blank for anyone without a pass.
+          <div className="rounded-2xl border border-[#E5DACB] bg-[#F5EFE5]/60 p-3.5 space-y-2.5">
+            <div className="text-sm font-semibold text-[#1A1A1A]">Other REPLAY pass holders in this booking</div>
+            <div className="text-xs text-[#5E574C]">
+              Add the number linked to each pass and that seat is free too. Leave blank for anyone without a pass.
             </div>
             {companions.map((companion, i) => (
               <div key={i}>
@@ -545,60 +619,21 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
                   placeholder={`Seat ${i + 2} — 10-digit number (optional)`}
                 />
                 {companionNote(companion) && (
-                  <div className="text-xs text-muted-foreground mt-1">{companionNote(companion)}</div>
+                  <div className="text-xs text-[#5E574C] mt-1">{companionNote(companion)}</div>
                 )}
               </div>
             ))}
             {companionsCovered > 0 && (
-              <div className="text-xs rounded-md bg-emerald-50 text-emerald-900 p-2">
+              <div className="fr-card-teal p-2.5 text-xs text-[#1F5048]">
                 {companionsCovered} companion seat{companionsCovered === 1 ? '' : 's'} covered by a REPLAY pass.
               </div>
             )}
           </div>
         )}
-        {!isHostMode && field('payment_status', 'Payment status', (
-          <Select value={paymentStatus} onValueChange={(v) => setPaymentStatus(v as 'pending' | 'confirmed')}>
-            <SelectTrigger><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="confirmed">Confirmed (already paid)</SelectItem>
-              <SelectItem value="pending">Pending</SelectItem>
-            </SelectContent>
-          </Select>
-        ))}
-        {!isHostMode && paymentStatus === 'pending' && !isGuest && (
-          <label className="flex items-start gap-2.5 rounded-md border bg-muted/30 p-3 text-sm cursor-pointer">
-            <Checkbox
-              checked={createPaymentLink}
-              onCheckedChange={(c) => setCreatePaymentLink(!!c)}
-              className="mt-0.5"
-            />
-            <div>
-              <div className="font-medium">Generate Razorpay Payment Link (24h)</div>
-              <div className="text-xs text-muted-foreground">
-                Creates a shareable payment link right after saving (only when amount due &gt; ₹0 and Razorpay is enabled).
-              </div>
-            </div>
-          </label>
-        )}
-        {!isHostMode && paymentStatus === 'confirmed' && !isGuest && (
-          <div className="rounded-md border bg-muted/30 p-3">
-            <div className="text-sm font-medium mb-2">Payment details</div>
-            <PaymentDetailsFields
-              accounts={financeAccounts}
-              value={paymentDetails}
-              onChange={(next) => {
-                setPaymentDetails(next);
-                if (next.payment_account_id) {
-                  localStorage.setItem('admin.finance.lastAccountId', next.payment_account_id);
-                }
-              }}
-            />
-          </div>
-        )}
 
         {customQuestions.length > 0 && (
-          <div className="space-y-2 pt-2 border-t">
-            <div className="text-sm font-medium">Custom questions</div>
+          <div className="space-y-3 pt-3 border-t border-[#E5DACB]">
+            <div className="fr-lbl">Event questions</div>
             {customQuestions.map((q) => field(`cq_${q.id}`, `${q.label}${q.required ? ' *' : ''}`, (
               <>
                 {q.type === 'text' && (
@@ -608,68 +643,222 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
                   />
                 )}
                 {q.type === 'checkbox' && (
-                  <div className="flex items-center gap-2 mt-1">
+                  <label className="flex items-center gap-2.5 mt-1 cursor-pointer">
                     <Checkbox
                       checked={!!customAnswers[q.id]}
                       onCheckedChange={(c) => setCustomAnswers({ ...customAnswers, [q.id]: !!c })}
                     />
-                    <span className="text-sm">Yes</span>
-                  </div>
+                    <span className="text-sm text-[#1A1A1A]">Yes</span>
+                  </label>
                 )}
-                {(q.type === 'select' || q.type === 'radio') && (
+                {q.type === 'radio' && (q.options?.length ?? 0) <= 5 ? (
+                  <div className="flex flex-wrap gap-2 pt-0.5">
+                    {(q.options || []).map((o) => {
+                      const active = customAnswers[q.id] === o.value;
+                      return (
+                        <button
+                          key={o.value}
+                          type="button"
+                          onClick={() => setCustomAnswers({ ...customAnswers, [q.id]: o.value })}
+                          className={`px-3.5 py-2 rounded-full text-sm font-semibold border transition-colors ${
+                            active
+                              ? 'bg-[#1A1A1A] text-[#FFF8F0] border-[#1A1A1A]'
+                              : 'bg-white text-[#1A1A1A] border-[#CDBFA9] hover:bg-[#F5EFE5]'
+                          }`}
+                        >
+                          {o.value}
+                          {typeof o.price === 'number' ? ` · ₹${o.price}` : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (q.type === 'select' || q.type === 'radio') ? (
                   <Select
                     value={(customAnswers[q.id] as string) || ''}
                     onValueChange={(v) => setCustomAnswers({ ...customAnswers, [q.id]: v })}
                   >
-                    <SelectTrigger><SelectValue placeholder="Pick one" /></SelectTrigger>
+                    <SelectTrigger className="bg-white border-[#CDBFA9]">
+                      <SelectValue placeholder="Pick one" />
+                    </SelectTrigger>
                     <SelectContent>
                       {(q.options || []).map((o) => (
-                        <SelectItem key={o.value} value={o.value}>{o.value}</SelectItem>
+                        <SelectItem key={o.value} value={o.value}>
+                          {o.value}{typeof o.price === 'number' ? ` (₹${o.price})` : ''}
+                        </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
-                )}
+                ) : null}
               </>
             )))}
           </div>
         )}
+
+        {/* Pricing summary */}
+        {!isHostMode && event && (
+          <div className="fr-card p-3.5 space-y-1.5 text-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-[#5E574C]">
+                {seats} seat{seats === 1 ? '' : 's'} × ₹{baseSeatPrice.toLocaleString('en-IN')}
+              </span>
+              <span className="sg font-bold text-[#1A1A1A] tabular-nums">
+                ₹{grossPreview.toLocaleString('en-IN')}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[#5E574C]">Guild, REPLAY, store credit</span>
+              <span className="text-[#5E574C] font-medium">
+                {lookup?.membership?.isMember || (lookup?.credit_balance ?? 0) > 0 || lookup?.replay_pass?.has_pass
+                  ? 'Auto-applied on save'
+                  : 'None apply'}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* How are they paying? */}
+        {!isHostMode && !isGuest && (
+          <div className="space-y-2 pt-1">
+            <Label className="text-[#1A1A1A] font-medium">How is {firstName} paying?</Label>
+            <div className="space-y-2">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={paymentChoice === 'razorpay_link'}
+                onClick={() => setPaymentChoice('razorpay_link')}
+                className={`w-full text-left rounded-2xl border p-3.5 flex items-start gap-3 transition-colors ${
+                  paymentChoice === 'razorpay_link'
+                    ? 'bg-white border-[#1A1A1A] ring-1 ring-[#1A1A1A]'
+                    : 'bg-white border-[#E5DACB] hover:border-[#CDBFA9]'
+                }`}
+              >
+                <span className="mt-0.5 w-5 h-5 rounded-full border-2 border-[#1A1A1A] flex items-center justify-center shrink-0">
+                  {paymentChoice === 'razorpay_link' && <span className="w-2.5 h-2.5 rounded-full bg-[#1A1A1A]" />}
+                </span>
+                <div>
+                  <div className="font-semibold text-[#1A1A1A]">Send a Razorpay link</div>
+                  <div className="text-xs text-[#5E574C] mt-0.5">
+                    Holds {seats} seat{seats === 1 ? '' : 's'} for 24 hours. Pays from the link on WhatsApp.
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={paymentChoice === 'manual_upi'}
+                onClick={() => setPaymentChoice('manual_upi')}
+                className={`w-full text-left rounded-2xl border p-3.5 flex items-start gap-3 transition-colors ${
+                  paymentChoice === 'manual_upi'
+                    ? 'bg-white border-[#1A1A1A] ring-1 ring-[#1A1A1A]'
+                    : 'bg-white border-[#E5DACB] hover:border-[#CDBFA9]'
+                }`}
+              >
+                <span className="mt-0.5 w-5 h-5 rounded-full border-2 border-[#1A1A1A] flex items-center justify-center shrink-0">
+                  {paymentChoice === 'manual_upi' && <span className="w-2.5 h-2.5 rounded-full bg-[#1A1A1A]" />}
+                </span>
+                <div>
+                  <div className="font-semibold text-[#1A1A1A]">Already paid by UPI</div>
+                  <div className="text-xs text-[#5E574C] mt-0.5">
+                    Rare now. Pick the account and date to record it in the ledger.
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={false}
+                onClick={() => navigate(`/bookings/host${eventId ? `?event_id=${encodeURIComponent(eventId)}` : ''}`)}
+                className="w-full text-left rounded-2xl border border-[#E5DACB] bg-white hover:border-[#CDBFA9] p-3.5 flex items-start gap-3 transition-colors"
+              >
+                <span className="mt-0.5 w-5 h-5 rounded-full border-2 border-[#CDBFA9] shrink-0" />
+                <div>
+                  <div className="font-semibold text-[#1A1A1A]">Free host seat</div>
+                  <div className="text-xs text-[#5E574C] mt-0.5">
+                    For community hosts running a table.
+                  </div>
+                </div>
+              </button>
+            </div>
+
+            {paymentChoice === 'manual_upi' && (
+              <div className="rounded-2xl border border-[#E5DACB] bg-[#F5EFE5]/60 p-3.5 mt-2">
+                <div className="text-sm font-semibold text-[#1A1A1A] mb-2">Payment details</div>
+                <PaymentDetailsFields
+                  accounts={financeAccounts}
+                  value={paymentDetails}
+                  onChange={(next) => {
+                    setPaymentDetails(next);
+                    if (next.payment_account_id) {
+                      localStorage.setItem('admin.finance.lastAccountId', next.payment_account_id);
+                    }
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {!isHostMode && isGuest && field('payment_status', 'Status', (
+          <Select value={guestStatus} onValueChange={(v) => setGuestStatus(v as 'pending' | 'confirmed')}>
+            <SelectTrigger className="bg-white border-[#CDBFA9]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="confirmed">Confirmed</SelectItem>
+              <SelectItem value="pending">Pending payment</SelectItem>
+            </SelectContent>
+          </Select>
+        ))}
       </div>
 
       <Dialog open={!!clashWarning} onOpenChange={(o) => { if (!o) setClashWarning(null); }}>
-        <DialogContent>
+        <DialogContent className="bg-[#FFF8F0] border-[#E5DACB]">
           <DialogHeader>
-            <DialogTitle>Clashes with another event</DialogTitle>
+            <DialogTitle className="sg">Clashes with another event</DialogTitle>
           </DialogHeader>
-          <div className="text-sm text-muted-foreground">
+          <div className="text-sm text-[#5E574C]">
             {clashWarning?.message} People registering themselves are stopped here — only
             add this if they really are meant to hold both.
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setClashWarning(null)} disabled={saving}>Cancel</Button>
+            <Button variant="outline" onClick={() => setClashWarning(null)} disabled={saving}>Cancel</Button>
             <Button
               onClick={() => submit({ ...clashWarning!.overrides, allow_clash: true })}
               disabled={saving}
             >
-              {saving ? 'Registering…' : 'Register anyway'}
+              {saving ? 'Booking…' : 'Book anyway'}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!createdLink} onOpenChange={(o) => { if (!o) { setCreatedLink(null); navigate('/registrations'); } }}>
-        <DialogContent>
+      <Dialog open={!!createdLink} onOpenChange={(o) => { if (!o) { setCreatedLink(null); close(); } }}>
+        <DialogContent className="bg-[#FFF8F0] border-[#E5DACB]">
           <DialogHeader>
-            <DialogTitle>Payment link ready</DialogTitle>
+            <DialogTitle className="sg">Payment link ready</DialogTitle>
           </DialogHeader>
           <div className="space-y-3 text-sm">
-            <p className="text-muted-foreground">
-              Share this 24-hour Razorpay link with <strong>{name}</strong>
-              {createdLink && createdLink.amount > 0 ? ` (₹${createdLink.amount})` : ''}:
+            <p className="text-[#5E574C]">
+              Share this 24-hour Razorpay link with <strong className="text-[#1A1A1A]">{name}</strong>
+              {createdLink && createdLink.amount > 0 ? ` (₹${createdLink.amount.toLocaleString('en-IN')})` : ''}:
             </p>
-            <div className="rounded border bg-muted/40 p-2.5 font-mono text-xs break-all">
+            <div className="rounded-xl border border-[#E5DACB] bg-white p-3 font-mono text-xs break-all text-[#1A1A1A]">
               {createdLink?.url}
             </div>
             <div className="flex flex-wrap gap-2">
+              {waDirectLink && (
+                <a
+                  href={waDirectLink}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1A1A1A] text-[#FFF8F0] px-3.5 py-2 text-sm font-semibold hover:bg-[#333333]"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  Send on WhatsApp
+                </a>
+              )}
               <Button
                 type="button"
                 variant="outline"
@@ -686,36 +875,35 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
                 variant="outline"
                 size="sm"
                 onClick={() => {
-                  if (!createdLink?.url) return;
-                  const msg = `Hi ${name}! Here's your BGC payment link for ${event?.name || 'the event'}${createdLink.amount > 0 ? ` (₹${createdLink.amount})` : ''}: ${createdLink.url}`;
-                  navigator.clipboard?.writeText(msg).then(() => toast.success('WhatsApp message copied'));
+                  if (!waShareMsg) return;
+                  navigator.clipboard?.writeText(waShareMsg).then(() => toast.success('WhatsApp message copied'));
                 }}
               >
-                Copy WhatsApp message
+                Copy message
               </Button>
             </div>
           </div>
           <DialogFooter>
-            <Button onClick={() => { setCreatedLink(null); navigate('/registrations'); }}>Done</Button>
+            <Button variant="outline" onClick={() => { setCreatedLink(null); close(); }}>Done</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       <Dialog open={!!capacityWarning} onOpenChange={(o) => { if (!o) setCapacityWarning(null); }}>
-        <DialogContent>
+        <DialogContent className="bg-[#FFF8F0] border-[#E5DACB]">
           <DialogHeader>
-            <DialogTitle>Event is full</DialogTitle>
+            <DialogTitle className="sg">Event is full</DialogTitle>
           </DialogHeader>
-          <div className="text-sm text-muted-foreground">
-            {capacityWarning?.message} You can still register them over capacity.
+          <div className="text-sm text-[#5E574C]">
+            {capacityWarning?.message} You can still book them over capacity.
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setCapacityWarning(null)} disabled={saving}>Cancel</Button>
+            <Button variant="outline" onClick={() => setCapacityWarning(null)} disabled={saving}>Cancel</Button>
             <Button
               onClick={() => submit({ ...capacityWarning!.overrides, allow_overbook: true })}
               disabled={saving}
             >
-              {saving ? 'Registering…' : 'Register anyway'}
+              {saving ? 'Booking…' : 'Book anyway'}
             </Button>
           </DialogFooter>
         </DialogContent>

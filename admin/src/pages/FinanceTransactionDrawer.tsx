@@ -6,7 +6,6 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
-import { NumberInput } from '@/components/NumberInput';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { isValidDecimalRupee } from '@/lib/currency';
 import { toast } from 'sonner';
@@ -37,7 +36,7 @@ interface Draft {
   receipt_url: string | null;
 }
 
-function blankDraft(type: FinanceTransactionType): Draft {
+function blankDraft(type: FinanceTransactionType, eventId: string | null): Draft {
   return {
     transaction_type: type,
     occurred_on: new Date().toISOString().slice(0, 10),
@@ -47,7 +46,7 @@ function blankDraft(type: FinanceTransactionType): Draft {
     from_account_id: null,
     to_account_id: null,
     payment_method: type === 'transfer' ? null : 'upi',
-    event_id: null,
+    event_id: eventId,
     corporate_event_id: null,
     game_id: null,
     notes: null,
@@ -60,10 +59,13 @@ export default function FinanceTransactionDrawer() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const requestedType = searchParams.get('type');
+  const requestedEventId = searchParams.get('event_id');
   const initialType: FinanceTransactionType = requestedType === 'income' || requestedType === 'transfer'
     ? requestedType
     : 'expense';
-  const [draft, setDraft] = useState<Draft>(() => blankDraft(initialType));
+
+  const [draft, setDraft] = useState<Draft>(() => blankDraft(initialType, requestedEventId));
+  const [amountInput, setAmountInput] = useState('');
   const [initial, setInitial] = useState<Draft | null>(null);
   const [source, setSource] = useState<FinanceTransaction['source']>('manual');
   const [sourceKey, setSourceKey] = useState<string | null>(null);
@@ -80,7 +82,7 @@ export default function FinanceTransactionDrawer() {
     Promise.all([
       fetchAdmin<{ accounts: FinanceAccount[]; categories: FinanceCategory[] }>('/api/admin/finance/bootstrap'),
       fetchAdmin<{ events: Event[] }>('/api/admin/events'),
-      fetchAdmin<{ corporate_events: CorporateEvent[] }>('/api/admin/corporate-events'),
+      fetchAdmin<{ corporate_events: CorporateEvent[] }>('/api/admin/corporate-events').catch(() => ({ corporate_events: [] })),
       fetchAdmin<{ games: Game[] }>('/api/admin/games'),
     ])
       .then(([bootstrap, eventData, corporateData, gameData]) => {
@@ -93,9 +95,10 @@ export default function FinanceTransactionDrawer() {
         if (!id) {
           const remembered = localStorage.getItem('admin.finance.lastAccountId');
           const account = bootstrap.accounts.find((item) => item.is_active && item.id === remembered)
+            || bootstrap.accounts.find((item) => item.is_active && item.system_role === 'primary_bank')
             || bootstrap.accounts.find((item) => item.is_active && item.is_default);
           const category = bootstrap.categories.find((item) =>
-            item.is_active && item.transaction_type === initialType
+            item.is_active && item.transaction_type === initialType,
           );
           setDraft((current) => {
             const next = {
@@ -132,6 +135,7 @@ export default function FinanceTransactionDrawer() {
           receipt_url: transaction.receipt_url,
         };
         setDraft(next);
+        setAmountInput(String(transaction.amount));
         setInitial(next);
         setSource(transaction.source);
         setSourceKey(transaction.source_key);
@@ -141,7 +145,7 @@ export default function FinanceTransactionDrawer() {
 
   const errors = useMemo(() => {
     const next: Record<string, string> = {};
-    if (!draft.title.trim()) next.title = 'Add a clear title.';
+    if (!draft.title.trim()) next.title = 'Add what this was for.';
     if (!draft.occurred_on) next.occurred_on = 'Choose a date.';
     if (!isValidDecimalRupee(draft.amount)) next.amount = 'Enter a positive amount (up to 2 decimal places).';
     if (draft.transaction_type === 'income' && !draft.to_account_id) next.to_account_id = 'Choose where the money was received.';
@@ -165,14 +169,21 @@ export default function FinanceTransactionDrawer() {
     || source === 'razorpay_dispute'
     || (source === 'refund' && !!sourceKey?.startsWith('razorpay_refund:'));
   const editable = source !== 'registration' && source !== 'guild' && !isSystemRazorpay;
-  const activeAccounts = accounts.filter((account) => account.is_active || account.id === draft.from_account_id || account.id === draft.to_account_id);
-  const visibleCategories = categories.filter((category) =>
-    category.transaction_type === draft.transaction_type
-    && (category.is_active || category.id === draft.category_id)
+  const activeAccounts = accounts.filter(
+    (account) => account.is_active || account.id === draft.from_account_id || account.id === draft.to_account_id,
+  );
+  const visibleCategories = categories.filter(
+    (category) =>
+      category.transaction_type === draft.transaction_type
+      && (category.is_active || category.id === draft.category_id),
   );
 
   function close() {
-    navigate('/finance');
+    if (requestedEventId) {
+      navigate(`/events/${requestedEventId}?tab=money`);
+      return;
+    }
+    navigate('/money/ledger');
   }
 
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
@@ -180,8 +191,10 @@ export default function FinanceTransactionDrawer() {
   }
 
   function changeType(type: FinanceTransactionType) {
+    if (!editable || !!id) return;
     const remembered = localStorage.getItem('admin.finance.lastAccountId');
     const account = accounts.find((item) => item.is_active && item.id === remembered)
+      || accounts.find((item) => item.is_active && item.system_role === 'primary_bank')
       || accounts.find((item) => item.is_active && item.is_default);
     const category = categories.find((item) => item.is_active && item.transaction_type === type);
     setDraft((current) => ({
@@ -206,9 +219,9 @@ export default function FinanceTransactionDrawer() {
         method: id ? 'PATCH' : 'POST',
         body: JSON.stringify(draft),
       });
-      const accountId = draft.transaction_type === 'income' ? draft.to_account_id : draft.from_account_id;
-      if (accountId) localStorage.setItem('admin.finance.lastAccountId', accountId);
-      toast.success(id ? 'Transaction updated' : 'Transaction added');
+      const accId = draft.transaction_type === 'income' ? draft.to_account_id : draft.from_account_id;
+      if (accId) localStorage.setItem('admin.finance.lastAccountId', accId);
+      toast.success(id ? 'Entry updated' : 'Recorded in ledger');
       close();
     } catch (error) {
       setServerError(error instanceof Error ? error.message : 'Something went wrong.');
@@ -219,103 +232,162 @@ export default function FinanceTransactionDrawer() {
 
   async function voidTransaction() {
     if (!id) return;
-    const reason = window.prompt('Why are you voiding this transaction?')?.trim();
+    const reason = window.prompt('Why are you voiding this entry?')?.trim();
     if (!reason) return;
     try {
       await fetchAdmin(`/api/admin/finance/transactions/${id}/void`, {
         method: 'POST',
         body: JSON.stringify({ reason }),
       });
-      toast.success('Transaction voided');
+      toast.success('Entry voided');
       close();
     } catch (error) {
       showApiError(error);
     }
   }
 
-  function field(key: keyof Draft, label: string, control: React.ReactNode) {
+  function field(key: keyof Draft, label: string, control: React.ReactNode, hint?: string) {
     const error = showErrors ? errors[key] : undefined;
     return (
-      <div>
-        <Label className={error ? 'text-destructive' : undefined}>{label}</Label>
+      <div className="space-y-1.5">
+        <Label className={error ? 'text-[#991B1B]' : 'text-[#1A1A1A] font-medium'}>{label}</Label>
         {control}
-        {error && <div className="text-xs text-destructive mt-1">{error}</div>}
+        {hint && !error && <div className="text-xs text-[#5E574C]">{hint}</div>}
+        {error && <div className="text-xs text-[#991B1B]">{error}</div>}
       </div>
     );
   }
 
+  const saveLabel = id
+    ? 'Save changes'
+    : draft.transaction_type === 'expense'
+      ? 'Save expense'
+      : draft.transaction_type === 'income'
+        ? 'Save income'
+        : 'Save move';
+
   return (
     <FormDrawer
       open
-      title={id ? 'Transaction details' : `Add ${draft.transaction_type}`}
+      title={id ? 'Ledger entry' : 'Record money'}
       dirty={dirty}
       saving={saving}
+      saveLabel={saveLabel}
       onCancel={close}
       onSave={save}
       errorCount={showErrors ? Object.keys(errors).length : 0}
       errorMessage={serverError}
     >
-      {id && !initial ? <p>Loading…</p> : (
+      {id && !initial ? <p className="text-sm text-[#5E574C]">Loading…</p> : (
         <div className="space-y-4">
           {!editable && (
-            <div className="rounded-md border bg-muted/40 p-3 text-sm">
+            <div className="fr-card-needs p-3.5 text-sm text-[#1A1A1A]">
               {isSystemRazorpay
-                ? 'This entry was recorded automatically from Razorpay (settlement, gateway fee, refund, or dispute) and is locked so Finance stays reconciled to the exact paise.'
-                : `This entry is kept in sync with its linked ${source === 'registration' ? 'registration' : 'Guild membership'}. Edit the source record to change its amount or payment details.`}
+                ? 'Recorded automatically from Razorpay and locked so the ledger matches settlements to the exact paise.'
+                : `Kept in sync with its ${source === 'registration' ? 'booking' : 'Guild membership'}. Edit that record to change the amount.`}
             </div>
           )}
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div>
-              <Label>Type</Label>
-              <Select value={draft.transaction_type} onValueChange={(value) => changeType(value as FinanceTransactionType)} disabled={!editable || !!id}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="expense">Expense</SelectItem>
-                  <SelectItem value="income">Income</SelectItem>
-                  <SelectItem value="transfer">Transfer</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            {field('occurred_on', 'Date', (
-              <Input type="date" value={draft.occurred_on} onChange={(event) => update('occurred_on', event.target.value)} disabled={!editable} />
-            ))}
-            {field('amount', 'Amount (₹)', (
-              <NumberInput value={draft.amount} onChange={(amount) => update('amount', amount ?? 0)} allowRupees min={0.01} disabled={!editable} />
-            ))}
+
+          {/* Segmented Money out / Money in / Move */}
+          <div
+            role="radiogroup"
+            aria-label="Type"
+            className="grid grid-cols-3 rounded-xl bg-[#EDE3D3] p-1 gap-1"
+          >
+            {([
+              { id: 'expense', label: 'Money out' },
+              { id: 'income', label: 'Money in' },
+              { id: 'transfer', label: 'Move' },
+            ] as const).map((opt) => {
+              const active = draft.transaction_type === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  disabled={!editable || !!id}
+                  onClick={() => changeType(opt.id)}
+                  className={`py-2 rounded-lg text-sm transition-colors ${
+                    active
+                      ? 'bg-white text-[#1A1A1A] font-bold shadow-xs'
+                      : 'text-[#5E574C] font-medium hover:text-[#1A1A1A]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
 
-          {field('title', 'Title', (
-            <Input value={draft.title} onChange={(event) => update('title', event.target.value)} placeholder="e.g. Venue payout" disabled={!editable} />
+          {/* Big ₹ amount input */}
+          {field('amount', 'Amount', (
+            <label className="flex items-center gap-2 rounded-xl border border-[#CDBFA9] bg-white px-3.5 h-14 focus-within:border-[#1A1A1A]">
+              <span className="sg text-[28px] font-bold text-[#1A1A1A]">₹</span>
+              <input
+                type="text"
+                inputMode="decimal"
+                aria-label="Amount"
+                disabled={!editable}
+                value={amountInput}
+                onChange={(e) => {
+                  const raw = e.target.value.replace(/[^0-9.]/g, '');
+                  setAmountInput(raw);
+                  const n = Number(raw);
+                  update('amount', Number.isFinite(n) ? n : 0);
+                }}
+                placeholder="0"
+                className="sg text-[28px] font-bold text-[#1A1A1A] w-full bg-transparent outline-none tabular-nums"
+              />
+            </label>
           ))}
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            {(draft.transaction_type === 'expense' || draft.transaction_type === 'transfer') && field('from_account_id', 'Paid from', (
-              <Select value={draft.from_account_id || ''} onValueChange={(value) => update('from_account_id', value)} disabled={!editable}>
-                <SelectTrigger><SelectValue placeholder="Choose account" /></SelectTrigger>
-                <SelectContent>{activeAccounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>)}</SelectContent>
-              </Select>
-            ))}
-            {(draft.transaction_type === 'income' || draft.transaction_type === 'transfer') && field('to_account_id', 'Received in', (
-              <Select value={draft.to_account_id || ''} onValueChange={(value) => update('to_account_id', value)} disabled={!editable}>
-                <SelectTrigger><SelectValue placeholder="Choose account" /></SelectTrigger>
-                <SelectContent>{activeAccounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>)}</SelectContent>
-              </Select>
-            ))}
+          {field('title', 'What for', (
+            <Input
+              value={draft.title}
+              onChange={(event) => update('title', event.target.value)}
+              placeholder="e.g. Venue payout, Mind Games"
+              disabled={!editable}
+              className="h-11"
+            />
+          ))}
+
+          <div className="grid gap-3 grid-cols-2">
             {draft.transaction_type !== 'transfer' && field('category_id', 'Category', (
               <Select value={draft.category_id || ''} onValueChange={(value) => update('category_id', value)} disabled={!editable}>
-                <SelectTrigger><SelectValue placeholder="Choose category" /></SelectTrigger>
+                <SelectTrigger className="h-11 bg-white border-[#CDBFA9]"><SelectValue placeholder="Choose category" /></SelectTrigger>
                 <SelectContent>{visibleCategories.map((category) => <SelectItem key={category.id} value={category.id}>{category.name}</SelectItem>)}</SelectContent>
               </Select>
             ))}
+
+            {(draft.transaction_type === 'expense' || draft.transaction_type === 'transfer') && field('from_account_id', 'Paid from', (
+              <Select value={draft.from_account_id || ''} onValueChange={(value) => update('from_account_id', value)} disabled={!editable}>
+                <SelectTrigger className="h-11 bg-white border-[#CDBFA9]"><SelectValue placeholder="Choose account" /></SelectTrigger>
+                <SelectContent>{activeAccounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>)}</SelectContent>
+              </Select>
+            ))}
+
+            {(draft.transaction_type === 'income' || draft.transaction_type === 'transfer') && field('to_account_id', 'Received in', (
+              <Select value={draft.to_account_id || ''} onValueChange={(value) => update('to_account_id', value)} disabled={!editable}>
+                <SelectTrigger className="h-11 bg-white border-[#CDBFA9]"><SelectValue placeholder="Choose account" /></SelectTrigger>
+                <SelectContent>{activeAccounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>)}</SelectContent>
+              </Select>
+            ))}
+          </div>
+
+          <div className="grid gap-3 grid-cols-2">
+            {field('occurred_on', 'Date', (
+              <Input type="date" value={draft.occurred_on} onChange={(event) => update('occurred_on', event.target.value)} disabled={!editable} className="h-11 bg-white border-[#CDBFA9]" />
+            ))}
             {draft.transaction_type !== 'transfer' && (
-              <div>
-                <Label>Payment method</Label>
+              <div className="space-y-1.5">
+                <Label className="text-[#1A1A1A] font-medium">How</Label>
                 <Select
                   value={draft.payment_method || 'other'}
                   onValueChange={(value) => update('payment_method', value as FinancePaymentMethod)}
                   disabled={!editable}
                 >
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger className="h-11 bg-white border-[#CDBFA9]"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="upi">UPI</SelectItem>
                     <SelectItem value="cash">Cash</SelectItem>
@@ -329,46 +401,44 @@ export default function FinanceTransactionDrawer() {
           </div>
 
           {draft.transaction_type !== 'transfer' && (
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div>
-                <Label>Event (optional)</Label>
+            <div className="space-y-3">
+              {field('event_id', 'Event (optional)', (
                 <Select value={draft.event_id || '__none'} onValueChange={(value) => update('event_id', value === '__none' ? null : value)} disabled={!editable}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger className="h-11 bg-white border-[#CDBFA9]"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="__none">No event</SelectItem>
                     {events.map((event) => <SelectItem key={event.id} value={event.id}>{event.name}</SelectItem>)}
                   </SelectContent>
                 </Select>
-              </div>
-              <div>
-                <Label>Corporate event (optional)</Label>
-                <Select value={draft.corporate_event_id || '__none'} onValueChange={(value) => update('corporate_event_id', value === '__none' ? null : value)} disabled={!editable}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__none">None</SelectItem>
-                    {corporateEvents.map((event) => <SelectItem key={event.id} value={event.id}>{event.title || event.company_name}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div>
-                <Label>Game (optional)</Label>
-                <Select value={draft.game_id || '__none'} onValueChange={(value) => update('game_id', value === '__none' ? null : value)} disabled={!editable}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__none">None</SelectItem>
-                    {games.map((game) => <SelectItem key={game.id} value={game.id}>{game.title}</SelectItem>)}
-                  </SelectContent>
-                </Select>
+              ), "Shows up in that event's profit")}
+
+              <div className="grid gap-3 grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label className="text-[#5E574C] text-xs">Corporate showcase (optional)</Label>
+                  <Select value={draft.corporate_event_id || '__none'} onValueChange={(value) => update('corporate_event_id', value === '__none' ? null : value)} disabled={!editable}>
+                    <SelectTrigger className="bg-white border-[#CDBFA9]"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__none">None</SelectItem>
+                      {corporateEvents.map((event) => <SelectItem key={event.id} value={event.id}>{event.title || event.company_name}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-[#5E574C] text-xs">Game (optional)</Label>
+                  <Select value={draft.game_id || '__none'} onValueChange={(value) => update('game_id', value === '__none' ? null : value)} disabled={!editable}>
+                    <SelectTrigger className="bg-white border-[#CDBFA9]"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__none">None</SelectItem>
+                      {games.map((game) => <SelectItem key={game.id} value={game.id}>{game.title}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
             </div>
           )}
 
-          <div>
-            <Label>Notes</Label>
-            <Textarea value={draft.notes || ''} onChange={(event) => update('notes', event.target.value || null)} disabled={!editable} />
-          </div>
-          <div>
-            <Label>Receipt link</Label>
+          <div className="space-y-1.5">
+            <Label className="text-[#1A1A1A] font-medium">Receipt link (optional)</Label>
             <Input
               type="url"
               value={draft.receipt_url || ''}
@@ -377,10 +447,26 @@ export default function FinanceTransactionDrawer() {
               disabled={!editable}
             />
           </div>
+
+          <div className="space-y-1.5">
+            <Label className="text-[#1A1A1A] font-medium">Notes (optional)</Label>
+            <Textarea
+              value={draft.notes || ''}
+              onChange={(event) => update('notes', event.target.value || null)}
+              placeholder="Anything to remember"
+              rows={2}
+              disabled={!editable}
+            />
+          </div>
+
           {id && editable && (
-            <div className="border-t pt-4">
-              <Button variant="destructive" onClick={voidTransaction}>Void transaction</Button>
-              <p className="text-xs text-muted-foreground mt-1">Voiding keeps the audit trail but removes the amount from reports.</p>
+            <div className="border-t border-[#E5DACB] pt-4 space-y-1.5">
+              <Button type="button" variant="destructive" size="sm" onClick={voidTransaction}>
+                Void entry
+              </Button>
+              <p className="text-xs text-[#5E574C]">
+                Voiding keeps the audit trail but removes the amount from totals.
+              </p>
             </div>
           )}
         </div>

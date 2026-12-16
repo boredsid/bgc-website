@@ -104,6 +104,8 @@ export function CancelBookingDialog({
           payload.refund_amount_paise = Math.round(partialRupees * 100);
         }
         if (reason.trim()) payload.reason = reason.trim();
+      } else if (reason.trim()) {
+        payload.reason = reason.trim();
       }
 
       await fetchAdmin(endpoint, {
@@ -112,16 +114,16 @@ export function CancelBookingDialog({
       });
 
       if (!isPaid) {
-        toast.success(`${entityType === 'registration' ? 'Registration' : 'Membership'} cancelled`);
+        toast.success(`${entityType === 'registration' ? 'Booking' : 'Membership'} cancelled`);
       } else if (mode === 'razorpay_refund') {
         const refundedLabel = partialMode === 'partial' && partialRupees
           ? formatInr(partialRupees)
           : formatPaise(refundablePaise);
         toast.success(`Cancelled & initiated ${refundedLabel} Razorpay refund`);
       } else if (mode === 'credit' && totalCreditValue > 0) {
-        toast.success(`Cancelled & added ${formatInr(totalCreditValue)} BGC credit`);
+        toast.success(`Cancelled & added ${formatInr(totalCreditValue)} store credit`);
       } else {
-        toast.success(`${entityType === 'registration' ? 'Registration' : 'Membership'} cancelled`);
+        toast.success(`${entityType === 'registration' ? 'Booking' : 'Membership'} cancelled`);
       }
       onCancelled();
       onClose();
@@ -134,39 +136,44 @@ export function CancelBookingDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next && !submitting) onClose(); }}>
-      <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>
-            Cancel {entityType === 'registration' ? 'registration' : 'membership'}?
+      <DialogContent className="sm:max-w-[480px] max-h-[92vh] overflow-y-auto bg-[#FFF8F0] border-[#E8DECF] rounded-[16px]">
+        <DialogHeader className="text-left space-y-1">
+          <span className="fr-lbl">Cancel {entityType === 'registration' ? 'booking' : 'membership'}</span>
+          <DialogTitle className="sg text-[22px] font-bold text-[#1A1A1A]">
+            {customerName}
           </DialogTitle>
-          <DialogDescription>
-            {customerName} · {itemLabel}
+          <DialogDescription className="text-[15px] text-[#5E574C]">
+            {itemLabel}
           </DialogDescription>
         </DialogHeader>
 
         {!isPaid ? (
-          <div className="space-y-2 text-sm text-muted-foreground">
+          <div className="fr-card p-4 space-y-2 text-[15px] text-[#3B362F]">
             <p>
-              This {entityType === 'registration' ? 'registration' : 'membership'} is still <strong>pending</strong>.
+              This {entityType === 'registration' ? 'booking' : 'membership'} is still <strong>pending</strong>.
             </p>
-            <p>
-              Cancelling will release the seat{entityType === 'registration' ? ', restore any applied credits, promos, or REPLAY passes,' : ' and any applied credits,'} and expire any open Razorpay payment link.
+            <p className="text-[#5E574C]">
+              Cancelling releases the seats{entityType === 'registration' ? ', returns any credits, promos or REPLAY passes,' : ' and any credits,'} and expires any open payment link.
             </p>
           </div>
         ) : (
           <div className="space-y-3">
             {totalCreditValue === 0 && !canRazorpayRefund ? (
-              <p className="text-sm text-muted-foreground">
-                This was a ₹0 {entityType === 'registration' ? 'registration' : 'membership'}. Cancelling frees up the seat and restores any used perks.
-              </p>
+              <div className="fr-card p-4 text-[15px] text-[#3B362F]">
+                This was a ₹0 {entityType === 'registration' ? 'booking' : 'membership'}. Cancelling frees up the seats and restores any used perks.
+              </div>
             ) : (
-              <div className="space-y-2">
-                <Label>How should we handle the payment?</Label>
+              <div className="space-y-2.5">
+                <div className="fr-lbl">
+                  The {formatInr(totalCreditValue)} goes back as
+                </div>
 
                 {totalCreditValue > 0 && (
                   <label
-                    className={`flex cursor-pointer items-start gap-3 rounded-md border p-3 text-sm transition-colors ${
-                      mode === 'credit' ? 'border-primary bg-primary/5' : 'hover:bg-muted/40'
+                    className={`flex cursor-pointer items-start gap-3 rounded-[12px] border p-3.5 text-[15px] transition-colors ${
+                      mode === 'credit'
+                        ? 'border-[#1A1A1A] bg-[#FBF7F1]'
+                        : 'border-[#E8DECF] bg-white hover:bg-[#FBF7F1]'
                     }`}
                   >
                     <input
@@ -174,19 +181,16 @@ export function CancelBookingDialog({
                       name="cancel-refund-mode"
                       checked={mode === 'credit'}
                       onChange={() => setMode('credit')}
-                      className="mt-1"
+                      className="mt-1 accent-[#1A1A1A]"
                     />
                     <div className="space-y-0.5">
-                      <div className="font-medium">
+                      <div className="font-semibold text-[#1A1A1A]">
                         Issue BGC Store Credit ({formatInr(totalCreditValue)})
-                        <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
-                          Default
-                        </span>
                       </div>
-                      <div className="text-xs text-muted-foreground">
-                        Instant credit in {customerName}&apos;s BGC wallet — auto-applies to their next booking with zero gateway fee loss.
+                      <div className="text-[14px] text-[#5E574C]">
+                        Instant. {customerName} can use it on any future booking.
                         {(convenienceFeePaise || 0) > 0 && (
-                          <> Excludes the {formatPaise(convenienceFeePaise)} payment convenience fee.</>
+                          <> Excludes the {formatPaise(convenienceFeePaise)} convenience fee.</>
                         )}
                       </div>
                     </div>
@@ -195,8 +199,10 @@ export function CancelBookingDialog({
 
                 {canRazorpayRefund && (
                   <label
-                    className={`flex cursor-pointer items-start gap-3 rounded-md border p-3 text-sm transition-colors ${
-                      mode === 'razorpay_refund' ? 'border-primary bg-primary/5' : 'hover:bg-muted/40'
+                    className={`flex cursor-pointer items-start gap-3 rounded-[12px] border p-3.5 text-[15px] transition-colors ${
+                      mode === 'razorpay_refund'
+                        ? 'border-[#1A1A1A] bg-[#FBF7F1]'
+                        : 'border-[#E8DECF] bg-white hover:bg-[#FBF7F1]'
                     }`}
                   >
                     <input
@@ -204,18 +210,20 @@ export function CancelBookingDialog({
                       name="cancel-refund-mode"
                       checked={mode === 'razorpay_refund'}
                       onChange={() => setMode('razorpay_refund')}
-                      className="mt-1"
+                      className="mt-1 accent-[#1A1A1A]"
                     />
-                    <div className="space-y-2 flex-1">
+                    <div className="space-y-3 flex-1">
                       <div>
-                        <div className="font-medium">Refund via Razorpay (up to {formatPaise(refundablePaise)})</div>
-                        <div className="text-xs text-muted-foreground">
-                          Sends money back to their original UPI / card / bank account and records the refund in Finance.
+                        <div className="font-semibold text-[#1A1A1A]">
+                          Refund via Razorpay (up to {formatPaise(refundablePaise)})
+                        </div>
+                        <div className="text-[14px] text-[#5E574C]">
+                          Back to their original UPI / card. Ledger records the refund automatically.
                         </div>
                       </div>
 
                       {mode === 'razorpay_refund' && (
-                        <div className="space-y-3 border-t pt-2.5" onClick={(e) => e.stopPropagation()}>
+                        <div className="space-y-3 border-t border-[#E8DECF] pt-3" onClick={(e) => e.stopPropagation()}>
                           <div className="flex gap-2">
                             <Button
                               type="button"
@@ -226,7 +234,7 @@ export function CancelBookingDialog({
                                 setPartialRupees(refundablePaise / 100);
                               }}
                             >
-                              Full ({formatPaise(refundablePaise)})
+                              All of it ({formatPaise(refundablePaise)})
                             </Button>
                             <Button
                               type="button"
@@ -234,13 +242,13 @@ export function CancelBookingDialog({
                               variant={partialMode === 'partial' ? 'default' : 'outline'}
                               onClick={() => setPartialMode('partial')}
                             >
-                              Partial amount
+                              Part of it
                             </Button>
                           </div>
 
                           {partialMode === 'partial' && (
-                            <div>
-                              <Label className="text-xs">Refund amount (₹)</Label>
+                            <div className="space-y-1">
+                              <Label className="text-[14px]">Refund amount (₹)</Label>
                               <NumberInput
                                 value={partialRupees}
                                 onChange={setPartialRupees}
@@ -248,54 +256,48 @@ export function CancelBookingDialog({
                                 aria-label="Refund amount"
                               />
                               {partialInvalid && (
-                                <div className="text-xs text-destructive mt-1">
-                                  Enter an amount between ₹0.01 and {formatPaise(refundablePaise)} (max 2 decimals).
+                                <div className="text-[13px] text-[#991B1B]">
+                                  Enter an amount between ₹0.01 and {formatPaise(refundablePaise)}.
                                 </div>
                               )}
                             </div>
                           )}
 
                           <div className="space-y-1.5">
-                            <Label className="text-xs">Refund speed</Label>
+                            <Label className="text-[14px]">How fast</Label>
                             <div className="grid grid-cols-2 gap-2">
                               <button
                                 type="button"
                                 onClick={() => setSpeed('normal')}
-                                className={`rounded-md border p-2 text-left text-xs ${
-                                  speed === 'normal' ? 'border-primary bg-background font-medium' : 'text-muted-foreground'
+                                className={`rounded-[10px] border p-2.5 text-left text-[14px] cursor-pointer ${
+                                  speed === 'normal'
+                                    ? 'border-[#1A1A1A] bg-white font-semibold'
+                                    : 'border-[#E8DECF] bg-white/60 text-[#5E574C]'
                                 }`}
                               >
-                                <div>Normal (Free)</div>
-                                <div className="text-[11px] font-normal text-muted-foreground">5–7 business days</div>
+                                <div>Normal · free</div>
+                                <div className="text-[13px] font-normal text-[#5E574C]">5–7 working days</div>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setSpeed('optimum')}
-                                className={`rounded-md border p-2 text-left text-xs ${
-                                  speed === 'optimum' ? 'border-primary bg-background font-medium' : 'text-muted-foreground'
+                                className={`rounded-[10px] border p-2.5 text-left text-[14px] cursor-pointer ${
+                                  speed === 'optimum'
+                                    ? 'border-[#1A1A1A] bg-white font-semibold'
+                                    : 'border-[#E8DECF] bg-white/60 text-[#5E574C]'
                                 }`}
                               >
-                                <div>Instant (Optimum)</div>
-                                <div className="text-[11px] font-normal text-muted-foreground">Minutes · small fee</div>
+                                <div>Instant</div>
+                                <div className="text-[13px] font-normal text-[#5E574C]">Minutes · Razorpay fee</div>
                               </button>
                             </div>
                           </div>
 
-                          <div>
-                            <Label className="text-xs">Reason (optional)</Label>
-                            <Input
-                              value={reason}
-                              onChange={(e) => setReason(e.target.value)}
-                              placeholder="e.g. Event cancelled or customer requested bank refund"
-                              maxLength={200}
-                            />
-                          </div>
-
-                          <div className="rounded bg-amber-50 border border-amber-200 px-2.5 py-2 text-xs text-amber-900 space-y-1">
-                            <div>Note: Razorpay&apos;s original gateway processing fee is non-refundable.</div>
+                          <div className="rounded-[10px] bg-[#FFF4EA] border border-[#F4C9A3] px-3 py-2 text-[13px] text-[#7A3806] space-y-1">
+                            <div>Razorpay&apos;s original gateway processing fee is non-refundable.</div>
                             {creditsAppliedInr > 0 && (
                               <div>
-                                The {formatInr(creditsAppliedInr)} in BGC credits applied on this booking will be returned to their BGC wallet.
+                                The {formatInr(creditsAppliedInr)} store credit applied will also return to their wallet.
                               </div>
                             )}
                           </div>
@@ -306,8 +308,10 @@ export function CancelBookingDialog({
                 )}
 
                 <label
-                  className={`flex cursor-pointer items-start gap-3 rounded-md border p-3 text-sm transition-colors ${
-                    mode === 'none' ? 'border-primary bg-primary/5' : 'hover:bg-muted/40'
+                  className={`flex cursor-pointer items-start gap-3 rounded-[12px] border p-3.5 text-[15px] transition-colors ${
+                    mode === 'none'
+                      ? 'border-[#1A1A1A] bg-[#FBF7F1]'
+                      : 'border-[#E8DECF] bg-white hover:bg-[#FBF7F1]'
                   }`}
                 >
                   <input
@@ -315,26 +319,44 @@ export function CancelBookingDialog({
                     name="cancel-refund-mode"
                     checked={mode === 'none'}
                     onChange={() => setMode('none')}
-                    className="mt-1"
+                    className="mt-1 accent-[#1A1A1A]"
                   />
                   <div className="space-y-0.5">
-                    <div className="font-medium">Cancel without refund or credit</div>
-                    <div className="text-xs text-muted-foreground">
-                      Use only for test bookings or corrections — no money or BGC credit is returned.
+                    <div className="font-semibold text-[#1A1A1A]">Cancel without credit or refund</div>
+                    <div className="text-[14px] text-[#5E574C]">
+                      For test bookings or corrections — nothing is returned.
                     </div>
                   </div>
                 </label>
+
+                <div className="space-y-1 pt-1">
+                  <Label className="text-[14px]">Reason (optional)</Label>
+                  <Input
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    placeholder="e.g. They asked, travelling"
+                    maxLength={200}
+                    className="bg-white border-[#CDBFA9] min-h-[44px]"
+                  />
+                </div>
               </div>
             )}
           </div>
         )}
 
-        <DialogFooter>
-          <Button variant="ghost" onClick={onClose} disabled={submitting}>
-            Keep active
+        <p className="text-[14px] text-[#5E574C]">
+          {entityType === 'registration'
+            ? 'The seats go back on sale straight away.'
+            : 'The membership stops immediately.'}
+        </p>
+
+        <DialogFooter className="gap-2 sm:gap-2">
+          <Button type="button" variant="outline" onClick={onClose} disabled={submitting}>
+            Keep booking
           </Button>
           <Button
-            variant="destructive"
+            type="button"
+            variant="default"
             onClick={handleConfirm}
             disabled={submitting || partialInvalid}
           >

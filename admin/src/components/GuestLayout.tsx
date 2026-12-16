@@ -1,61 +1,99 @@
 import { Outlet, NavLink } from 'react-router-dom';
-import { LayoutDashboard, Users, Inbox } from 'lucide-react';
 import { OfflineBanner } from './OfflineBanner';
 import { useWhoAmI } from '@/lib/whoami';
-import { cn } from '@/lib/utils';
 
-const tabs = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/registrations', label: 'Registrations', icon: Users, end: false },
-  { to: '/leads', label: 'Leads', icon: Inbox, end: false },
-];
+const GUEST_EXPIRY_BUFFER_DAYS = 2;
+
+function formatPartnerAccessEnd(events: Array<{ date?: string; ends_at?: string | null }>): string | null {
+  if (events.length === 0) return null;
+  let latestMs = 0;
+  for (const e of events) {
+    const raw = e.ends_at || e.date;
+    if (!raw) continue;
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms) && ms > latestMs) latestMs = ms;
+  }
+  if (!latestMs) return null;
+  const endMs = latestMs + GUEST_EXPIRY_BUFFER_DAYS * 86400_000;
+  const d = new Date(endMs);
+  return d.toLocaleDateString('en-IN', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'Asia/Kolkata',
+  });
+}
 
 export default function GuestLayout() {
   const who = useWhoAmI();
   const events = who?.events ?? [];
-  const title = events.length === 1 ? events[0].name : 'Collaboration access';
+  const primary = events[0] as { name?: string; venue_name?: string | null; date?: string; ends_at?: string | null } | undefined;
+  const heading = events.length === 1 && primary?.venue_name
+    ? `${primary.venue_name} × BGC`
+    : events.length === 1 && primary?.name
+      ? `${primary.name} × BGC`
+      : 'Partner × BGC';
+  const endsLabel = formatPartnerAccessEnd(events as Array<{ date?: string; ends_at?: string | null }>);
 
   return (
-    // Same status-bar handling as Layout: pinned, and kept below the clock.
     <div
-      className="fixed inset-0 flex flex-col bg-background"
+      className="fixed inset-0 flex flex-col bg-[#FFF8F0] text-[#1A1A1A]"
       style={{ paddingTop: 'env(safe-area-inset-top)' }}
     >
       <OfflineBanner />
-      <header className="border-b px-4 py-3 flex items-center justify-between">
-        <div className="min-w-0">
-          <div className="font-semibold truncate">{title}</div>
-          <div className="text-xs text-muted-foreground truncate">Guest access · {who?.email}</div>
+      <header className="bg-[#1A1A1A] text-[#FFF8F0] px-4 py-3.5 shrink-0">
+        <div className="max-w-3xl mx-auto flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[13px] font-bold text-[#F9A15A]">Partner view</span>
+              <span className="font-semibold text-[15px] text-[#FFF8F0] truncate">{heading}</span>
+            </div>
+            <div className="text-[13px] text-[#D8CDBD]">
+              {endsLabel ? `Access ends ${endsLabel}, 11:59 pm` : who?.email}
+            </div>
+          </div>
+          <a
+            href="/cdn-cgi/access/logout"
+            className="text-xs font-semibold text-[#D8CDBD] hover:text-[#FFF8F0] underline shrink-0 pt-0.5"
+          >
+            Sign out
+          </a>
         </div>
-        <a href="/cdn-cgi/access/logout" className="text-sm text-muted-foreground underline shrink-0 ml-3">
-          Sign out
-        </a>
       </header>
-      <nav className="border-b flex" aria-label="Primary">
-        {tabs.map((t) => (
+
+      <nav className="bg-[#F5EFE5] border-b border-[#E5DACB] shrink-0" aria-label="Partner navigation">
+        <div className="max-w-3xl mx-auto px-4 flex gap-1">
           <NavLink
-            key={t.to}
-            to={t.to}
-            end={t.end}
+            to="/"
+            end
             className={({ isActive }) =>
-              cn(
-                'flex items-center gap-1.5 px-4 py-2.5 text-sm border-b-2 -mb-px min-h-11',
-                isActive
-                  ? 'border-primary text-primary font-medium'
-                  : 'border-transparent text-muted-foreground hover:text-foreground',
-              )
+              `px-3.5 py-2.5 text-sm font-semibold border-b-2 transition-colors ${
+                isActive ? 'border-[#1A1A1A] text-[#1A1A1A]' : 'border-transparent text-[#5E574C] hover:text-[#1A1A1A]'
+              }`
             }
           >
-            <t.icon className="h-4 w-4" />
-            {t.label}
+            Guests
           </NavLink>
-        ))}
+          <NavLink
+            to="/leads"
+            className={({ isActive }) =>
+              `px-3.5 py-2.5 text-sm font-semibold border-b-2 transition-colors ${
+                isActive ? 'border-[#1A1A1A] text-[#1A1A1A]' : 'border-transparent text-[#5E574C] hover:text-[#1A1A1A]'
+              }`
+            }
+          >
+            Drop-offs &amp; waitlist
+          </NavLink>
+        </div>
       </nav>
+
       <main
-        className="flex-1 overflow-auto bg-muted/30 p-4"
-        style={{ paddingBottom: 'calc(2rem + env(safe-area-inset-bottom))' }}
+        className="flex-1 overflow-auto px-4 py-5"
+        style={{ paddingBottom: 'calc(2.5rem + env(safe-area-inset-bottom))' }}
       >
-        <Outlet />
+        <div className="max-w-3xl mx-auto">
+          <Outlet />
+        </div>
       </main>
     </div>
   );

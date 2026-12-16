@@ -1,17 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ChevronRight, Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Plus } from 'lucide-react';
-import DataTable, { Column } from '@/components/DataTable';
-import MobileCardList, { CardField } from '@/components/MobileCardList';
-import { PhoneCell } from '@/components/PhoneCell';
+import { InitialsAvatar, PageHeader, StatusChip } from '@/components/fr';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { useRevalidate } from '@/lib/revalidate';
 import { parsePhone } from '@/lib/validation';
+import { formatPhoneDisplay } from '@/lib/whatsapp';
 import { toast } from 'sonner';
 import type { CommunityHost } from '@/lib/types';
 
@@ -30,6 +29,7 @@ function tierLabel(host: CommunityHost): string {
 export default function CommunityHosts() {
   const [hosts, setHosts] = useState<CommunityHost[]>([]);
   const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState('');
   const navigate = useNavigate();
 
   const [addOpen, setAddOpen] = useState(false);
@@ -43,13 +43,25 @@ export default function CommunityHosts() {
   const refresh = useCallback(() => {
     setLoading(true);
     fetchAdmin<{ hosts: CommunityHost[] }>('/api/admin/community-hosts')
-      .then((r) => setHosts(r.hosts))
+      .then((r) => setHosts(r.hosts ?? []))
       .catch(showApiError)
       .finally(() => setLoading(false));
   }, []);
 
   useEffect(() => { refresh(); }, [refresh]);
   useRevalidate(refresh);
+
+  const filteredHosts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const sorted = [...hosts].sort((a, b) => b.sessions_hosted - a.sessions_hosted);
+    if (!q) return sorted;
+    return sorted.filter(
+      (h) =>
+        (h.name || '').toLowerCase().includes(q)
+        || h.phone.includes(q)
+        || (h.community_host_notes || '').toLowerCase().includes(q),
+    );
+  }, [hosts, search]);
 
   function resetForm() {
     setPhone('');
@@ -59,8 +71,6 @@ export default function CommunityHosts() {
     setLookup(null);
   }
 
-  // Phone-first: one lookup fills in whatever we already know about them, so
-  // adding a regular attendee as a host is a single tap after typing a number.
   async function onPhoneBlur() {
     const digits = parsePhone(phone);
     if (digits.length !== 10) return;
@@ -111,98 +121,144 @@ export default function CommunityHosts() {
     }
   }
 
-  const columns: Column<CommunityHost>[] = [
-    {
-      key: 'name', header: 'Name', render: (h) => h.name || '—',
-      sortable: true, sortValue: (h) => (h.name ?? '').toLowerCase(),
-    },
-    { key: 'phone', header: 'Phone', render: (h) => <PhoneCell phone={h.phone} /> },
-    {
-      key: 'sessions', header: 'Sessions hosted', render: (h) => h.sessions_hosted,
-      sortable: true, sortValue: (h) => h.sessions_hosted,
-    },
-    {
-      key: 'membership', header: 'Membership', render: (h) => tierLabel(h),
-      sortable: true, sortValue: (h) => h.membership_tier ?? '',
-    },
-    {
-      key: 'since', header: 'Host since',
-      render: (h) => (h.community_host_since ? new Date(h.community_host_since).toLocaleDateString() : '—'),
-      sortable: true, sortValue: (h) => h.community_host_since ?? '',
-    },
-    {
-      key: 'add', header: '',
-      render: (h) => (
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={(e) => {
-            e.stopPropagation();
-            navigate(`/registrations/host?host=${h.id}`);
-          }}
-        >
-          Add to event
-        </Button>
-      ),
-    },
-  ];
-
-  const fields: CardField<CommunityHost>[] = [
-    { key: 'name', render: (h) => h.name || h.phone, primary: true },
-    { key: 'phone', render: (h) => <PhoneCell phone={h.phone} /> },
-    {
-      key: 'meta',
-      render: (h) => `${h.sessions_hosted} session${h.sessions_hosted === 1 ? '' : 's'} hosted · ${tierLabel(h)}`,
-    },
-  ];
-
   return (
-    <div>
-      <div className="flex items-center justify-between mb-4">
-        <h1 className="text-2xl font-semibold">Community hosts</h1>
-        <Button onClick={() => setAddOpen(true)}>
-          <Plus className="h-4 w-4 mr-1" /> Add host
-        </Button>
-      </div>
-      <p className="text-sm text-muted-foreground mb-4">
-        Hosts run BGC sessions for the community. Each one gets the free community host
-        perk — a discount on every event they attend, which never expires (see Guild →
-        Plans &amp; prices) — and can be added to any event as a free seat.
-      </p>
+    <div className="space-y-5">
+      <PageHeader
+        section="People"
+        backTo="/people"
+        backLabel="People"
+        title="Community hosts"
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => setAddOpen(true)}>
+              <Plus className="h-4 w-4 mr-1" /> Add host
+            </Button>
+            <Button size="sm" asChild>
+              <Link to="/bookings/host">Give a host a free seat</Link>
+            </Button>
+          </>
+        }
+      />
 
-      {loading ? <p>Loading…</p> : (
-        <>
-          <div className="md:hidden">
-            <MobileCardList
-              rows={hosts}
-              fields={fields}
-              rowKey={(h) => h.id}
-              onRowClick={(h) => navigate(`/users/${h.id}`)}
-              emptyMessage="No community hosts yet. Add your first one."
-            />
+      {/* Teal explainer card */}
+      <div className="fr-card-teal p-4 text-sm text-[#1F5048]">
+        Every host gets the host perk for good: 20% off events and 10% off REPLAY. A host seat is free and still counts toward capacity.
+      </div>
+
+      {/* Search */}
+      <div className="relative max-w-sm">
+        <Search className="w-4 h-4 text-[#5E574C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <Input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder={`Find one of ${hosts.length} hosts`}
+          aria-label={`Find one of ${hosts.length} hosts`}
+          className="pl-9 h-10 bg-white border-[#CDBFA9]"
+        />
+      </div>
+
+      {loading ? (
+        <div className="fr-card p-6 text-sm text-[#5E574C]">Loading community hosts…</div>
+      ) : filteredHosts.length === 0 ? (
+        <div className="fr-card p-8 text-center space-y-2">
+          <div className="font-semibold text-[#1A1A1A]">
+            {hosts.length === 0 ? 'No community hosts yet' : 'No hosts match your search'}
           </div>
-          <div className="hidden md:block">
-            <DataTable
-              rows={hosts}
-              columns={columns}
-              rowKey={(h) => h.id}
-              onRowClick={(h) => navigate(`/users/${h.id}`)}
-              emptyMessage="No community hosts yet. Add your first one."
-            />
+          <p className="text-sm text-[#5E574C]">
+            {hosts.length === 0 ? 'Add your first host to grant the free community host perk.' : 'Try another name or note.'}
+          </p>
+        </div>
+      ) : (
+        <>
+          {/* Mobile cards */}
+          <div className="md:hidden fr-card overflow-hidden">
+            {filteredHosts.map((h) => (
+              <Link
+                key={h.id}
+                to={`/people/${h.id}`}
+                className="fr-row justify-between hover:bg-[#FBF7F1]"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <InitialsAvatar name={h.name || h.phone} tone="teal" size="sm" />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[16px] text-[#1A1A1A] truncate">
+                      {h.name || formatPhoneDisplay(h.phone)}
+                    </div>
+                    <div className="text-xs text-[#5E574C] truncate">
+                      {h.community_host_notes ? `${h.community_host_notes} · ` : ''}
+                      <span>{h.sessions_hosted}</span> session{h.sessions_hosted === 1 ? '' : 's'} · {tierLabel(h)}
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-[#5E574C] shrink-0" />
+              </Link>
+            ))}
+          </div>
+
+          {/* Desktop table */}
+          <div className="hidden md:block fr-card overflow-hidden">
+            <table className="fr-tbl">
+              <thead>
+                <tr>
+                  <th className="w-[26%]">Host</th>
+                  <th className="w-[22%]">Notes</th>
+                  <th className="w-[14%]">Sessions</th>
+                  <th className="w-[24%]">Membership</th>
+                  <th className="w-[14%] text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredHosts.map((h) => (
+                  <tr
+                    key={h.id}
+                    onClick={() => navigate(`/people/${h.id}`)}
+                    className="cursor-pointer hover:bg-[#FBF7F1]"
+                  >
+                    <td>
+                      <div className="flex items-center gap-3">
+                        <InitialsAvatar name={h.name || h.phone} tone="teal" size="sm" />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#1A1A1A]">{h.name || '—'}</div>
+                          <div className="text-xs text-[#5E574C]">{formatPhoneDisplay(h.phone)}</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="text-sm text-[#5E574C]">
+                      {h.community_host_notes || '—'}
+                    </td>
+                    <td className="sg font-bold text-[#1A1A1A] tabular-nums">
+                      {h.sessions_hosted}
+                    </td>
+                    <td>
+                      <StatusChip tone={h.membership_never_expires ? 'teal' : 'neutral'} className="text-xs">
+                        {tierLabel(h)}
+                      </StatusChip>
+                    </td>
+                    <td className="text-right" onClick={(e) => e.stopPropagation()}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => navigate(`/bookings/host?host=${h.id}`)}
+                      >
+                        Add to event
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </>
       )}
 
-      <Dialog
-        open={addOpen}
-        onOpenChange={(o) => { setAddOpen(o); if (!o) resetForm(); }}
-      >
-        <DialogContent>
+      <Dialog open={addOpen} onOpenChange={(o) => { setAddOpen(o); if (!o) resetForm(); }}>
+        <DialogContent className="bg-[#FFF8F0] border-[#E5DACB]">
           <DialogHeader>
-            <DialogTitle>Add a community host</DialogTitle>
+            <DialogTitle className="sg">Add a community host</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
-            <div>
+            <div className="space-y-1">
               <Label>Phone</Label>
               <Input
                 value={phone}
@@ -213,40 +269,39 @@ export default function CommunityHosts() {
               />
             </div>
             {lookup?.user.found && (
-              <div className="text-xs rounded-md bg-emerald-50 text-emerald-900 p-2">
-                Found an existing user — their details are filled in below.
+              <div className="fr-card-teal p-2.5 text-xs text-[#1F5048]">
+                Found an existing person — their details are filled in below.
                 {lookup.user.is_community_host && ' They are already a community host.'}
               </div>
             )}
             {lookup && !lookup.user.found && (
-              <div className="text-xs rounded-md bg-muted text-muted-foreground p-2">
-                New to BGC — we'll create their record when you add them.
+              <div className="rounded-xl border border-[#E5DACB] bg-[#F5EFE5] p-2.5 text-xs text-[#5E574C]">
+                New to BGC — we&apos;ll create their profile when you add them.
               </div>
             )}
-            <div>
+            <div className="space-y-1">
               <Label>Name</Label>
               <Input value={name} onChange={(e) => setName(e.target.value)} />
             </div>
-            <div>
+            <div className="space-y-1">
               <Label>Email (optional)</Label>
               <Input value={email} onChange={(e) => setEmail(e.target.value)} />
             </div>
-            <div>
-              <Label>Notes (optional)</Label>
+            <div className="space-y-1">
+              <Label>What do they host? (optional)</Label>
               <Textarea
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 maxLength={500}
-                placeholder="What do they usually host?"
+                placeholder="e.g. Runs Story Mode · Blood on the Clocktower"
               />
             </div>
-            <div className="text-xs text-muted-foreground">
-              They'll get the free community host perk, which never expires. If they
-              already hold a paid membership, that one stays in force.
-            </div>
+            <p className="text-xs text-[#5E574C]">
+              They get the free host perk for good. If they already hold a paid Guild plan, it stays in force.
+            </p>
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setAddOpen(false)} disabled={saving}>Cancel</Button>
+            <Button variant="outline" onClick={() => setAddOpen(false)} disabled={saving}>Cancel</Button>
             <Button onClick={addHost} disabled={saving}>
               {saving ? 'Adding…' : 'Add host'}
             </Button>

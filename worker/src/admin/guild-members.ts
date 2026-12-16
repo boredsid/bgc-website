@@ -1,9 +1,14 @@
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
-import { jsonResponse } from '../validation';
+import { jsonResponse, sanitizeEmail, sanitizeName, sanitizePhone } from '../validation';
 import { cancelGuildMembershipCore } from '../cancel';
-import { adminPlanLabel, PLAN_COLUMNS, tagAlongsRemaining, type GuildPlan } from '../guild-plans';
+import { addMonthsClamped, adminPlanLabel, PLAN_COLUMNS, tagAlongsRemaining, type GuildPlan } from '../guild-plans';
 import { COMMUNITY_HOST_SOURCE } from '../guild';
+import { applyCreditsToTotal, recordCreditEvent } from '../credits';
+import { isRazorpayEnabled } from '../razorpay';
+import { createPaymentLinkForEntity } from './payments';
+import { sendGuildPurchaseEmailTracked } from '../email';
+import { currentBangaloreDate } from '../finance-date';
 
 const MEMBER_SELECT = `*, users:user_id(name, phone, email), plan:guild_plans(${PLAN_COLUMNS})`;
 
@@ -279,4 +284,253 @@ export async function handleUpdateGuildMember(
   }
   if (!data) return jsonResponse({ error: 'Guild member not found' }, 404);
   return jsonResponse({ member: data });
+}
+
+/**
+ * POST /api/admin/guild-members
+ * Sells a Guild Path membership from the admin app:
+ *   - Upserts user by phone
+ *   - Uses an on-sale member plan (`plan_id`), computes `expires_at` from `starts_at`
+ *   - Applies any available user store credits
+ *   - Supports creating a 24h Razorpay Payment Link (`create_payment_link: true`) or
+ *     recording a manual UPI/cash payment (`status: 'paid'` + payment details)
+ */
+export async function handleCreateGuildMember(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  adminEmail = 'system:admin',
+): Promise<Response> {
+  const body = (await request.json().catch(() => null)) as {
+    phone?: string;
+    name?: string;
+    email?: string;
+    plan_id?: string;
+    starts_at?: string;
+    create_payment_link?: boolean;
+    status?: 'pending' | 'paid';
+    payment_account_id?: string | null;
+    paid_at?: string | null;
+    payment_method?: 'upi' | 'cash' | 'bank_transfer' | 'card' | 'other' | null;
+  } | null;
+
+  if (!body) return jsonResponse({ error: 'Invalid request body' }, 400);
+
+  const phone = sanitizePhone(body.phone || '');
+  if (!phone) return jsonResponse({ error: 'Enter a valid 10-digit phone number.' }, 400);
+
+  const name = sanitizeName(body.name || '');
+  if (!name) return jsonResponse({ error: 'Enter the member’s name.' }, 400);
+
+  let email: string | null = null;
+  if (body.email && body.email.trim()) {
+    const clean = sanitizeEmail(body.email);
+    if (!clean) return jsonResponse({ error: 'Enter a valid email address, or leave it blank.' }, 400);
+    email = clean;
+  }
+
+  if (!body.plan_id || typeof body.plan_id !== 'string') {
+    return jsonResponse({ error: 'Choose a Guild plan.' }, 400);
+  }
+
+  const startsAt = body.starts_at && /^\d{4}-\d{2}-\d{2}$/.test(body.starts_at)
+    ? body.starts_at
+    : currentBangaloreDate();
+
+  const supabase = getSupabase(env);
+  const { data: planRow, error: planErr } = await supabase
+    .from('guild_plans')
+    .select(PLAN_COLUMNS)
+    .eq('id', body.plan_id)
+    .maybeSingle();
+
+  if (planErr) return jsonResponse({ error: 'Could not load that plan.' }, 500);
+  const plan = planRow as unknown as GuildPlan | null;
+  if (!plan || plan.kind !== 'member' || !plan.on_sale) {
+    return jsonResponse({ error: 'Pick a plan that is currently on sale.' }, 400);
+  }
+
+  const months = plan.term_months ?? 1;
+  const expiresAt = addMonthsClamped(startsAt, months);
+
+  // Upsert user by phone
+  const { data: existingUser } = await supabase
+    .from('users')
+    .select('id, email')
+    .eq('phone', phone)
+    .maybeSingle();
+
+  let userId: string;
+  if (existingUser) {
+    userId = existingUser.id;
+    const userUpdate: Record<string, unknown> = { name, last_registered_at: new Date().toISOString() };
+    if (email) userUpdate.email = email;
+    else email = existingUser.email ?? null;
+    await supabase.from('users').update(userUpdate).eq('id', userId);
+  } else {
+    const { data: newUser, error: userErr } = await supabase
+      .from('users')
+      .insert({ phone, name, email, source: 'admin' })
+      .select('id')
+      .single();
+    if (userErr || !newUser) return jsonResponse({ error: 'Could not create person record.' }, 500);
+    userId = newUser.id;
+  }
+
+  const { creditsApplied, finalAmount } = await applyCreditsToTotal(supabase, userId, plan.price_inr);
+  const amount = finalAmount;
+
+  const wantsLink = body.create_payment_link === true && amount > 0;
+  const targetStatus: 'pending' | 'paid' = amount === 0
+    ? 'paid'
+    : wantsLink
+      ? 'pending'
+      : body.status === 'paid'
+        ? 'paid'
+        : 'pending';
+
+  if (targetStatus === 'paid' && amount > 0) {
+    if (!body.payment_account_id || !body.paid_at || !body.payment_method) {
+      return jsonResponse({
+        error: 'Choose the account, date, and method before marking this membership paid.',
+        code: 'payment_details_required',
+      }, 400);
+    }
+    if (Number.isNaN(Date.parse(body.paid_at))) {
+      return jsonResponse({ error: 'Payment date must be valid.' }, 400);
+    }
+    if (!['upi', 'cash', 'bank_transfer', 'card', 'other'].includes(body.payment_method)) {
+      return jsonResponse({ error: 'Choose a valid payment method.' }, 400);
+    }
+  }
+
+  if (wantsLink && !isRazorpayEnabled(env)) {
+    return jsonResponse({ error: 'Razorpay is not enabled right now. Record a manual payment instead.' }, 503);
+  }
+
+  const insertPayload: Record<string, unknown> = {
+    user_id: userId,
+    tier: plan.tier,
+    plan_id: plan.id,
+    amount,
+    credits_applied: creditsApplied,
+    status: targetStatus,
+    starts_at: startsAt,
+    expires_at: expiresAt,
+    source: 'admin',
+    email_status: email && !wantsLink ? 'sending' : null,
+    payment_provider: amount === 0 ? 'free' : wantsLink ? 'razorpay' : 'manual_upi',
+    ...(targetStatus === 'paid' && amount > 0
+      ? {
+          payment_account_id: body.payment_account_id,
+          paid_at: body.paid_at,
+          payment_method: body.payment_method,
+          payment_recorded_by: adminEmail,
+        }
+      : {}),
+  };
+
+  const { data: created, error: createErr } = await supabase
+    .from('guild_path_members')
+    .insert(insertPayload)
+    .select(MEMBER_SELECT)
+    .single();
+
+  if (createErr || !created) {
+    console.error('[guild-members] create failed:', createErr);
+    return jsonResponse({ error: 'Could not create membership. Try again.' }, 500);
+  }
+
+  if (creditsApplied > 0) {
+    await recordCreditEvent(supabase, {
+      user_id: userId,
+      amount: -creditsApplied,
+      reason: 'guild_use',
+      guild_member_id: (created as { id: string }).id,
+      created_by: adminEmail,
+    });
+  }
+
+  let paymentLinkUrl: string | null = null;
+  let paymentOrderId: string | null = null;
+  let paymentLinkExpiresAt: string | null = null;
+
+  if (wantsLink) {
+    try {
+      const linkRes = await createPaymentLinkForEntity(
+        env,
+        ctx,
+        'guild',
+        (created as { id: string }).id,
+        adminEmail,
+        Boolean(email),
+      );
+      if (linkRes.ok) {
+        paymentLinkUrl = linkRes.payment_link_url;
+        paymentOrderId = linkRes.payment_order_id;
+        paymentLinkExpiresAt = linkRes.expires_at;
+      } else {
+        return jsonResponse({ error: linkRes.error }, linkRes.status);
+      }
+    } catch (err) {
+      console.error('[guild-members] payment link creation failed:', err);
+      return jsonResponse({ error: 'Membership saved, but Razorpay payment link could not be created.' }, 502);
+    }
+  } else if (email) {
+    const tierLabel = plan.name || (plan.tier.charAt(0).toUpperCase() + plan.tier.slice(1));
+    ctx.waitUntil(
+      sendGuildPurchaseEmailTracked(
+        supabase,
+        (created as { id: string }).id,
+        {
+          to: email,
+          name,
+          tier_key: plan.tier as 'initiate' | 'adventurer' | 'pathfinder' | 'guildmaster',
+          tier_name: tierLabel,
+          period_months: months,
+          starts_at: startsAt,
+          expires_at: expiresAt,
+          total_amount: amount,
+          upi: { id: env.UPI_ID || '', payee_name: 'Board Game Company' },
+          payment_url: env.BGC_SITE_URL
+            ? `${env.BGC_SITE_URL}/pay?amount=${amount}&for=${encodeURIComponent(`Guild Path ${tierLabel}`)}`
+            : '',
+        },
+        env,
+      ).catch((err) => console.error('[guild-members] create email error:', err)),
+    );
+  }
+
+  const m: any = created;
+  return jsonResponse(
+    {
+      success: true,
+      member: {
+        id: m.id,
+        user_id: m.user_id,
+        tier: m.tier,
+        amount: m.amount,
+        credits_applied: m.credits_applied ?? 0,
+        status: m.status,
+        starts_at: m.starts_at,
+        expires_at: m.expires_at,
+        never_expires: !!m.never_expires,
+        plus_ones_used: m.plus_ones_used ?? 0,
+        tag_alongs_remaining: m.plan ? tagAlongsRemaining(m.plan, m.plus_ones_used ?? 0) : null,
+        plan_id: m.plan_id ?? null,
+        plan: adminPlan(m.plan),
+        user_name: m.users?.name ?? name,
+        user_phone: m.users?.phone ?? phone,
+        user_email: m.users?.email ?? email,
+      },
+      ...(paymentLinkUrl
+        ? {
+            payment_link_url: paymentLinkUrl,
+            payment_order_id: paymentOrderId,
+            payment_expires_at: paymentLinkExpiresAt,
+          }
+        : {}),
+    },
+    201,
+  );
 }

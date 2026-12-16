@@ -30,6 +30,8 @@ import { handleRazorpayWebhook } from './webhooks/razorpay';
 import {
   handleAdminCreatePaymentLink,
   handleAdminForceConfirmPayment,
+  handleAdminGetPayment,
+  handleAdminListPayments,
   handleAdminRazorpayOverview,
   handleAdminReconcileOrder,
   handleAdminRefundPayment,
@@ -58,7 +60,7 @@ import { handleExportGuildMembers } from './admin/export-guild';
 import { handleExportGames } from './admin/export-games';
 import { handleAdminLookupPhone } from './admin/lookup-phone';
 import { handleManualRegister } from './admin/register-manual';
-import { handleListGuildMembers, handleGetGuildMember, handleUpdateGuildMember } from './admin/guild-members';
+import { handleListGuildMembers, handleGetGuildMember, handleCreateGuildMember, handleUpdateGuildMember } from './admin/guild-members';
 import { handleListGuildPlans, handleUpdateGuildPlan, handleSetGuildPlanOnSale, handleDeleteGuildPlan } from './admin/guild-plans';
 import { handleListLeads, handleUpdateLead, handleExportLeads } from './admin/leads';
 import {
@@ -68,6 +70,7 @@ import {
   handleDeletePromo,
 } from './admin/promos';
 import {
+  handleCreateUser,
   handleGetUser,
   handleUpdateUser,
   handleListUsers,
@@ -307,7 +310,7 @@ export default {
             if (eventsMatch) {
               const eventId = eventsMatch[1];
               if (!eventId && request.method === 'GET') adminResponse = await handleListEvents(env);
-              else if (!eventId && request.method === 'POST') adminResponse = await handleCreateEvent(request, env);
+              else if (!eventId && request.method === 'POST') adminResponse = await handleCreateEvent(request, env, ctx, gate.admin.email);
               else if (eventId && request.method === 'GET') adminResponse = await handleGetEvent(eventId, env);
               else if (eventId && request.method === 'PATCH') adminResponse = await handleUpdateEvent(eventId, request, env, ctx, gate.admin.email);
               else if (eventId && request.method === 'DELETE') adminResponse = await handleDeleteEvent(eventId, env, ctx);
@@ -445,6 +448,10 @@ export default {
             }
           }
 
+          if (!adminResponse && url.pathname === '/api/admin/payments' && request.method === 'GET') {
+            adminResponse = await handleAdminListPayments(url, env);
+          }
+
           if (!adminResponse) {
             const refundMatch = url.pathname.match(/^\/api\/admin\/payments\/([^/]+)\/refund$/);
             if (refundMatch && request.method === 'POST') {
@@ -463,6 +470,13 @@ export default {
             const reconcileOrderMatch = url.pathname.match(/^\/api\/admin\/payments\/orders\/([^/]+)\/reconcile$/);
             if (reconcileOrderMatch && request.method === 'POST') {
               adminResponse = await handleAdminReconcileOrder(decodeURIComponent(reconcileOrderMatch[1]), env, ctx);
+            }
+          }
+
+          if (!adminResponse) {
+            const getPaymentMatch = url.pathname.match(/^\/api\/admin\/payments\/([^/]+)$/);
+            if (getPaymentMatch && request.method === 'GET') {
+              adminResponse = await handleAdminGetPayment(decodeURIComponent(getPaymentMatch[1]), env);
             }
           }
 
@@ -522,6 +536,7 @@ export default {
             if (gmMatch) {
               const gmId = gmMatch[1];
               if (!gmId && request.method === 'GET') adminResponse = await handleListGuildMembers(url, env);
+              else if (!gmId && request.method === 'POST') adminResponse = await handleCreateGuildMember(request, env, ctx, gate.admin.email);
               else if (gmId && request.method === 'GET') adminResponse = await handleGetGuildMember(gmId, env);
               else if (gmId && request.method === 'PATCH') adminResponse = await handleUpdateGuildMember(gmId, request, env, gate.admin.email, ctx);
               else adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
@@ -576,8 +591,10 @@ export default {
             else adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
           }
 
-          if (!adminResponse && url.pathname === '/api/admin/users' && request.method === 'GET') {
-            adminResponse = await handleListUsers(url, env);
+          if (!adminResponse && url.pathname === '/api/admin/users') {
+            if (request.method === 'GET') adminResponse = await handleListUsers(url, env);
+            else if (request.method === 'POST') adminResponse = await handleCreateUser(request, env);
+            else adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
           }
 
           if (!adminResponse) {

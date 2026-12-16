@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
 import { fetchAdmin, ApiError, showApiError } from '@/lib/api';
 import type { CorporateEvent, CorporateEventCompany } from '@/lib/types';
 import { Button } from '@/components/ui/button';
@@ -6,7 +7,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
-import { Badge } from '@/components/ui/badge';
+import { FormDrawer } from '@/components/FormDrawer';
+import { PageHeader, StatusChip } from '@/components/fr';
 import { toast } from 'sonner';
 
 const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
@@ -22,15 +24,15 @@ function blankRow(): CompanyRow {
 }
 
 function today(): string {
-  return new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD in local time
+  return new Date().toLocaleDateString('en-CA');
 }
 
-function isUpcoming(e: CorporateEvent): boolean {
-  return e.event_date >= today();
+function formatMonthYear(dateStr: string): string {
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return new Intl.DateTimeFormat('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' }).format(d);
 }
 
-// Rows saved before multi-company support have an empty list; fall back to
-// the single legacy company so editing still works.
 function companiesOf(e: CorporateEvent): CorporateEventCompany[] {
   if (e.companies && e.companies.length > 0) return e.companies;
   return [{ name: e.company_name, logo_url: e.logo_url }];
@@ -55,8 +57,6 @@ export default function Corporate() {
   const fileRef = useRef<HTMLInputElement>(null);
   const uploadTarget = useRef<number | null>(null);
 
-  // Every company seen on any event, newest first, so typing a known name
-  // can reuse its logo instead of uploading it again.
   const knownCompanies = useMemo(() => {
     const map = new Map<string, CorporateEventCompany>();
     for (const e of events) {
@@ -69,12 +69,31 @@ export default function Corporate() {
     return map;
   }, [events]);
 
+  // Deduplicated logo wall preview for published corporate events (matches boardgamecompany.in/corporate)
+  const logoWall = useMemo(() => {
+    const map = new Map<string, { company: CorporateEventCompany; event: CorporateEvent }>();
+    for (const e of events) {
+      if (!e.is_published) continue;
+      for (const c of companiesOf(e)) {
+        const key = c.name.trim().toLowerCase();
+        if (!key) continue;
+        const existing = map.get(key);
+        if (!existing || (!existing.company.logo_url && c.logo_url)) {
+          map.set(key, { company: c, event: e });
+        }
+      }
+    }
+    return [...map.values()];
+  }, [events]);
+
+  const missingLogoCount = logoWall.filter((x) => !x.company.logo_url).length;
+
   async function load() {
     setLoading(true);
     setError(null);
     try {
       const data = await fetchAdmin<{ corporate_events: CorporateEvent[] }>('/api/admin/corporate-events');
-      setEvents(data.corporate_events);
+      setEvents(data.corporate_events || []);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Failed to load');
     } finally {
@@ -112,7 +131,6 @@ export default function Corporate() {
     setPublished(e.is_published);
     if (fileRef.current) fileRef.current.value = '';
     setFormOpen(true);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   function updateRow(key: number, patch: Partial<CorporateEventCompany>) {
@@ -123,8 +141,6 @@ export default function Corporate() {
     setCompanies((rows) =>
       rows.map((r) => {
         if (r.key !== key) return r;
-        // Reuse the logo from an earlier event with the same company, unless
-        // this row already has one.
         const known = knownCompanies.get(name.trim().toLowerCase());
         if (!r.logo_url && known?.logo_url) return { ...r, name, logo_url: known.logo_url };
         return { ...r, name };
@@ -257,6 +273,7 @@ export default function Corporate() {
     try {
       await fetchAdmin(`/api/admin/corporate-events/${e.id}`, { method: 'DELETE' });
       toast.success('Corporate event deleted');
+      setFormOpen(false);
       load();
     } catch (err) {
       showApiError(err);
@@ -276,223 +293,284 @@ export default function Corporate() {
     }
   }
 
+  const editingEvent = editingId ? events.find((e) => e.id === editingId) ?? null : null;
+
   return (
-    <div className="p-4 space-y-4">
-      <div className="flex flex-wrap items-end gap-3">
-        <h1 className="text-2xl font-heading font-semibold">Corporate</h1>
-        <p className="text-sm text-muted-foreground">Company events shown on the public Corporate page.</p>
-        <Button className="ml-auto" onClick={() => (formOpen ? setFormOpen(false) : startCreate())}>
-          {formOpen ? 'Close' : 'Add corporate event'}
-        </Button>
-      </div>
-
-      {formOpen && (
-        <div className="rounded border p-4 space-y-3 bg-muted/30">
-          <input
-            ref={fileRef}
-            type="file"
-            accept={LOGO_TYPES.join(',')}
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) uploadLogo(f);
-            }}
-          />
-
-          <div className="space-y-2">
-            <Label>Companies involved</Label>
-            <p className="text-xs text-muted-foreground">
-              Add every company that was part of this event. Each one gets its own logo on the website.
-            </p>
-            <datalist id="known-companies">
-              {[...knownCompanies.values()].map((c) => (
-                <option key={c.name} value={c.name} />
-              ))}
-            </datalist>
-            {companies.map((c, i) => (
-              <div key={c.key} className="rounded border bg-background p-3 space-y-2">
-                <div className="flex items-center gap-2">
-                  <Input
-                    value={c.name}
-                    onChange={(e) => changeName(c.key, e.target.value)}
-                    list="known-companies"
-                    placeholder={i === 0 ? 'e.g. Acme India' : 'e.g. Another company'}
-                    aria-label={`Company ${i + 1} name`}
-                  />
-                  {companies.length > 1 && (
-                    <div className="flex shrink-0">
-                      <Button type="button" variant="ghost" size="sm" disabled={i === 0} onClick={() => moveRow(c.key, -1)} aria-label="Move up">↑</Button>
-                      <Button type="button" variant="ghost" size="sm" disabled={i === companies.length - 1} onClick={() => moveRow(c.key, 1)} aria-label="Move down">↓</Button>
-                    </div>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {c.logo_url ? (
-                    <img src={c.logo_url} alt={`${c.name || 'Company'} logo`} className="h-10 w-20 object-contain rounded border bg-white p-1" />
-                  ) : (
-                    <span className="text-xs text-muted-foreground">No logo — the website shows the name instead</span>
-                  )}
-                  <Button type="button" variant="outline" size="sm" disabled={uploadingKey !== null} onClick={() => pickLogo(c.key)}>
-                    {uploadingKey === c.key ? 'Uploading…' : c.logo_url ? 'Replace logo' : 'Upload logo'}
-                  </Button>
-                  {c.logo_url && (
-                    <Button type="button" variant="ghost" size="sm" onClick={() => updateRow(c.key, { logo_url: null })}>
-                      Remove logo
-                    </Button>
-                  )}
-                  {companies.length > 1 && (
-                    <Button type="button" variant="ghost" size="sm" className="ml-auto text-destructive" onClick={() => removeRow(c.key)}>
-                      Remove company
-                    </Button>
-                  )}
-                </div>
-              </div>
-            ))}
-            {companies.length < MAX_COMPANIES && (
-              <Button type="button" variant="outline" size="sm" onClick={addRow}>
-                + Add another company
-              </Button>
-            )}
-            {displayName && (
-              <p className="text-sm">
-                Shown on the website as <span className="font-semibold">{displayName}</span>
-              </p>
-            )}
-            {duplicate && <p className="text-sm text-destructive">{duplicate} is listed twice — remove one of them.</p>}
-            {joined && (
-              <p className="text-sm text-destructive">
-                “{joined}” looks like several companies — put each one in its own row with “+ Add another company”.
-              </p>
-            )}
-          </div>
-
-          <div>
-            <Label>Event name (optional)</Label>
-            <Input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Game Night Offsite"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <Label>Event date</Label>
-              <Input type="date" value={eventDate} onChange={(e) => setEventDate(e.target.value)} />
-            </div>
-            <div>
-              <Label>People (optional)</Label>
-              <Input
-                type="number"
-                value={headcount}
-                onChange={(e) => setHeadcount(e.target.value)}
-                inputMode="numeric"
-                min="1"
-                placeholder="e.g. 40"
-              />
-            </div>
-          </div>
-
-          <div>
-            <Label>Short description (optional, shown on the website)</Label>
-            <Textarea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="e.g. An evening of social deduction and strategy games for the Bangalore team."
-              maxLength={500}
-            />
-          </div>
-
-          <div>
-            <Label>Client quote (optional, shown on the website)</Label>
-            <Textarea
-              value={testimonial}
-              onChange={(e) => setTestimonial(e.target.value)}
-              placeholder="e.g. Best team event we've done all year!"
-              maxLength={500}
-            />
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Switch id="published" checked={published} onCheckedChange={setPublished} />
-            <Label htmlFor="published">Show on website</Label>
-          </div>
-
-          <Button onClick={save} disabled={saving || uploadingKey !== null || !canSave}>
-            {saving ? 'Saving…' : editingId ? 'Save changes' : 'Add event'}
+    <div className="space-y-6">
+      <PageHeader
+        room="Events"
+        back={{ to: '/events', label: 'Events' }}
+        title="Corporate showcase"
+        subtitle="What boardgamecompany.in/corporate shows: one logo tile per company, no dates."
+        actions={
+          <Button onClick={startCreate}>
+            <Plus className="h-4 w-4" />
+            Add a company event
           </Button>
-        </div>
-      )}
+        }
+      />
 
-      {loading && <div className="text-sm text-muted-foreground">Loading…</div>}
-      {error && <div className="text-sm text-destructive">{error}</div>}
+      {error && <div className="fr-card p-4 text-[#991B1B]">{error}</div>}
+      {loading && <div className="h-56 fr-card animate-pulse" />}
 
       {!loading && events.length === 0 && (
-        <div className="text-sm text-muted-foreground">
+        <div className="fr-card p-8 text-center text-[#5E574C]">
           No corporate events yet. Add past events to build the company wall on the website.
         </div>
       )}
 
       {!loading && events.length > 0 && (
-        <div className="overflow-x-auto rounded border">
-          <table className="w-full text-sm">
-            <thead className="bg-muted">
-              <tr className="text-left">
-                <th className="p-2">Logos</th>
-                <th className="p-2">Companies</th>
-                <th className="p-2">Event</th>
-                <th className="p-2">Date</th>
-                <th className="p-2">People</th>
-                <th className="p-2">Website</th>
-                <th className="p-2 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {events.map((e) => {
-                const logos = companiesOf(e).filter((c) => c.logo_url);
-                return (
-                  <tr key={e.id} className="border-t">
-                    <td className="p-2">
-                      {logos.length > 0 ? (
-                        <div className="flex gap-1">
-                          {logos.map((c) => (
-                            <img key={c.name} src={c.logo_url!} alt={c.name} title={c.name} className="h-8 w-8 object-contain rounded bg-white border p-0.5" />
-                          ))}
-                        </div>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
+        <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px] items-start">
+          {/* Events table */}
+          <div className="overflow-x-auto">
+            <table className="fr-tbl text-[15px]">
+              <thead>
+                <tr>
+                  <th className="w-[56%]">Event and companies</th>
+                  <th className="w-[16%]">When</th>
+                  <th className="w-[14%]">Shown</th>
+                  <th className="w-[14%]" />
+                </tr>
+              </thead>
+              <tbody>
+                {events.map((e) => (
+                  <tr key={e.id} className="hover:bg-[#FBF7F1]">
+                    <td>
+                      <div className="font-semibold text-[#1A1A1A]">{e.title || e.company_name}</div>
+                      <div className="text-[13px] text-[#5E574C]">{e.company_name}</div>
                     </td>
-                    <td className="p-2 font-medium whitespace-nowrap">{e.company_name}</td>
-                    <td className="p-2 max-w-xs truncate" title={e.title || ''}>{e.title || '—'}</td>
-                    <td className="p-2 whitespace-nowrap">
-                      {e.event_date}
-                      {isUpcoming(e) && <Badge className="ml-2" variant="secondary">upcoming</Badge>}
-                    </td>
-                    <td className="p-2">{e.headcount ?? '—'}</td>
-                    <td className="p-2">
+                    <td className="text-[#5E574C] whitespace-nowrap">{formatMonthYear(e.event_date)}</td>
+                    <td>
                       <button
                         type="button"
                         onClick={() => togglePublished(e)}
-                        title="Tap to toggle"
+                        title="Click to show or hide on the website"
                         className="cursor-pointer"
                       >
-                        <Badge variant={e.is_published ? 'default' : 'outline'}>
-                          {e.is_published ? 'shown' : 'hidden'}
-                        </Badge>
+                        <StatusChip tone={e.is_published ? 'teal' : 'draft'}>
+                          {e.is_published ? 'Shown' : 'Hidden'}
+                        </StatusChip>
                       </button>
                     </td>
-                    <td className="p-2 text-right whitespace-nowrap">
-                      <Button variant="ghost" size="sm" onClick={() => startEdit(e)}>Edit</Button>
-                      <Button variant="ghost" size="sm" onClick={() => remove(e)}>Delete</Button>
+                    <td className="text-right">
+                      <Button type="button" variant="ghost" size="sm" onClick={() => startEdit(e)}>
+                        Edit
+                      </Button>
                     </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Right column: Logo wall preview (FR-Corporate-desk) */}
+          <section className="space-y-3">
+            <h2 className="sg text-[22px] font-bold">Logo wall preview</h2>
+            <div className="grid grid-cols-3 gap-2.5">
+              {logoWall.map(({ company, event }) =>
+                company.logo_url ? (
+                  <button
+                    key={company.name}
+                    type="button"
+                    onClick={() => startEdit(event)}
+                    title={`${company.name} — tap to edit`}
+                    className="h-[74px] rounded-[12px] border border-[#E8DECF] bg-white p-2.5 flex items-center justify-center hover:border-[#CDBFA9] cursor-pointer"
+                  >
+                    <img
+                      src={company.logo_url}
+                      alt={company.name}
+                      className="max-h-full max-w-full object-contain"
+                    />
+                  </button>
+                ) : (
+                  <button
+                    key={company.name}
+                    type="button"
+                    onClick={() => startEdit(event)}
+                    className="h-[74px] rounded-[12px] border border-dashed border-[#CDBFA9] bg-[#FBF7F1] p-2 flex flex-col items-center justify-center text-center gap-0.5 hover:border-[#1A1A1A] cursor-pointer"
+                  >
+                    <span className="text-[13px] font-bold text-[#1A1A1A] leading-tight line-clamp-1">
+                      {company.name}
+                    </span>
+                    <span className="text-[12px] text-[#5E574C]">Add logo</span>
+                  </button>
+                ),
+              )}
+            </div>
+            <p className="text-[14px] text-[#5E574C]">
+              Each company shows once, however many events.
+              {missingLogoCount > 0 && (
+                <>
+                  {' '}
+                  {missingLogoCount} still {missingLogoCount === 1 ? 'needs' : 'need'} a logo: tap a dashed tile to add one.
+                </>
+              )}
+            </p>
+          </section>
         </div>
       )}
+
+      {/* Drawer editor */}
+      <FormDrawer
+        open={formOpen}
+        title={editingId ? 'Edit company event' : 'Add a company event'}
+        subtitle="Shown on boardgamecompany.in/corporate"
+        dirty={false}
+        saving={saving}
+        onCancel={() => { setFormOpen(false); resetForm(); }}
+        onSave={save}
+        saveLabel={editingId ? 'Save changes' : 'Add event'}
+        extraFooter={
+          editingEvent ? (
+            <Button type="button" variant="destructive" size="sm" onClick={() => remove(editingEvent)}>
+              Delete
+            </Button>
+          ) : undefined
+        }
+      >
+        <input
+          ref={fileRef}
+          type="file"
+          accept={LOGO_TYPES.join(',')}
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) uploadLogo(f);
+          }}
+        />
+
+        <div className="space-y-2.5">
+          <Label className="text-[15px] font-semibold">Companies involved</Label>
+          <p className="text-[13px] text-[#5E574C]">
+            Add every company that took part. Each gets its own tile on the logo wall.
+          </p>
+          <datalist id="known-companies">
+            {[...knownCompanies.values()].map((c) => (
+              <option key={c.name} value={c.name} />
+            ))}
+          </datalist>
+          {companies.map((c, i) => (
+            <div key={c.key} className="fr-card p-3 space-y-2.5">
+              <div className="flex items-center gap-2">
+                <Input
+                  value={c.name}
+                  onChange={(e) => changeName(c.key, e.target.value)}
+                  list="known-companies"
+                  placeholder={i === 0 ? 'e.g. Basecamp' : 'e.g. Another company'}
+                  aria-label={`Company ${i + 1} name`}
+                  className="bg-white border-[#CDBFA9] min-h-[44px]"
+                />
+                {companies.length > 1 && (
+                  <div className="flex shrink-0">
+                    <Button type="button" variant="ghost" size="icon-sm" disabled={i === 0} onClick={() => moveRow(c.key, -1)} aria-label="Move up">↑</Button>
+                    <Button type="button" variant="ghost" size="icon-sm" disabled={i === companies.length - 1} onClick={() => moveRow(c.key, 1)} aria-label="Move down">↓</Button>
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {c.logo_url ? (
+                  <img src={c.logo_url} alt={`${c.name || 'Company'} logo`} className="h-10 w-20 object-contain rounded border border-[#E8DECF] bg-white p-1" />
+                ) : (
+                  <span className="text-[13px] text-[#5E574C]">No logo yet</span>
+                )}
+                <Button type="button" variant="outline" size="sm" disabled={uploadingKey !== null} onClick={() => pickLogo(c.key)}>
+                  {uploadingKey === c.key ? 'Uploading…' : c.logo_url ? 'Replace logo' : 'Upload logo'}
+                </Button>
+                {c.logo_url && (
+                  <Button type="button" variant="ghost" size="sm" onClick={() => updateRow(c.key, { logo_url: null })}>
+                    Remove logo
+                  </Button>
+                )}
+                {companies.length > 1 && (
+                  <Button type="button" variant="ghost" size="sm" className="ml-auto text-[#991B1B]" onClick={() => removeRow(c.key)}>
+                    Remove
+                  </Button>
+                )}
+              </div>
+            </div>
+          ))}
+          {companies.length < MAX_COMPANIES && (
+            <Button type="button" variant="outline" size="sm" onClick={addRow}>
+              + Add another company
+            </Button>
+          )}
+          {displayName && (
+            <p className="text-[14px] text-[#5E574C]">
+              Shown as <strong className="text-[#1A1A1A]">{displayName}</strong>
+            </p>
+          )}
+          {duplicate && <p className="text-[14px] text-[#991B1B]">{duplicate} is listed twice — remove one.</p>}
+          {joined && (
+            <p className="text-[14px] text-[#991B1B]">
+              Put each company in its own row instead of joining them with “×”.
+            </p>
+          )}
+        </div>
+
+        <div className="space-y-1.5">
+          <Label className="text-[15px] font-semibold">Event name (optional)</Label>
+          <Input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="e.g. Founders’ Game Night"
+            className="bg-white border-[#CDBFA9] min-h-[44px]"
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label className="text-[15px] font-semibold">Event date</Label>
+            <Input
+              type="date"
+              value={eventDate}
+              onChange={(e) => setEventDate(e.target.value)}
+              className="bg-white border-[#CDBFA9] min-h-[44px]"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-[15px] font-semibold">People (optional)</Label>
+            <Input
+              type="number"
+              value={headcount}
+              onChange={(e) => setHeadcount(e.target.value)}
+              inputMode="numeric"
+              min="1"
+              placeholder="e.g. 40"
+              className="bg-white border-[#CDBFA9] min-h-[44px]"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <Label className="text-[15px] font-semibold">Short description (optional)</Label>
+          <Textarea
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Shown on the corporate showcase page."
+            maxLength={500}
+            className="bg-white border-[#CDBFA9]"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <Label className="text-[15px] font-semibold">Client quote (optional)</Label>
+          <Textarea
+            value={testimonial}
+            onChange={(e) => setTestimonial(e.target.value)}
+            placeholder="e.g. Best team event we’ve done all year!"
+            maxLength={500}
+            className="bg-white border-[#CDBFA9]"
+          />
+        </div>
+
+        <div className="fr-card p-3.5 flex items-center justify-between gap-3">
+          <div>
+            <Label htmlFor="corp-published" className="text-[15px] font-semibold">Show on website</Label>
+            <p className="text-[13px] text-[#5E574C]">Include its logos on boardgamecompany.in/corporate</p>
+          </div>
+          <Switch id="corp-published" checked={published} onCheckedChange={setPublished} />
+        </div>
+      </FormDrawer>
     </div>
   );
 }

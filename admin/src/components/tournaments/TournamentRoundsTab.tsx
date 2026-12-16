@@ -543,7 +543,7 @@ export function TournamentRoundsTab({ detail, onDetailChange, onGoToSetup }: Pro
               return (
                 <div
                   key={table.id}
-                  className="rounded-lg border border-emerald-200/80 bg-card p-4 flex flex-col gap-3 shadow-2xs"
+                  className="rounded-2xl border border-[#BFDAD4] bg-[#F4F9F8] p-4 flex flex-col gap-3"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -952,9 +952,10 @@ export function TournamentRoundsTab({ detail, onDetailChange, onGoToSetup }: Pro
                   <div
                     key={table.id}
                     className={cn(
-                      'rounded-lg border bg-card p-4 flex flex-col gap-3 shadow-2xs',
-                      isHill && 'border-amber-400 bg-amber-50/35 ring-1 ring-amber-300/60',
-                      !isHill && isScored && 'border-emerald-200/80',
+                      'rounded-2xl border bg-white p-4 flex flex-col gap-3',
+                      isHill && 'border-amber-400 bg-amber-50/45 ring-1 ring-amber-300/60',
+                      !isHill && isScored && 'border-[#BFDAD4] bg-[#F4F9F8]',
+                      !isHill && !isScored && 'border-[#E5DACB]',
                     )}
                   >
                     {/* Card Header */}

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { SearchOverlay } from './SearchOverlay';
@@ -17,19 +17,21 @@ describe('SearchOverlay', () => {
       registrations: [{ id: 'r1', name: 'Amrit', phone: '9876500001', event_id: 'e1', event_name: 'Game night', payment_status: 'confirmed' }],
       guild_members: [],
       users: [],
+      events: [],
+      payments: [],
     }), { status: 200 })));
     localStorage.clear();
   });
 
   it('renders an input when open', () => {
     renderIt();
-    expect(screen.getByPlaceholderText(/find someone/i)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/search a name, phone, event or reference/i)).toBeInTheDocument();
   });
 
   it('queries the search endpoint after typing', async () => {
     vi.useFakeTimers();
     renderIt();
-    fireEvent.change(screen.getByPlaceholderText(/find someone/i), { target: { value: 'amrit' } });
+    fireEvent.change(screen.getByPlaceholderText(/search a name, phone, event or reference/i), { target: { value: 'amrit' } });
     await vi.advanceTimersByTimeAsync(250);
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/admin/search?q=amrit'), expect.any(Object)));
     vi.useRealTimers();

@@ -1,187 +1,111 @@
-import { useState } from 'react';
-import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, Users, ShieldCheck, Calendar, MoreHorizontal, Trophy, Library, LogOut, UserCircle, Inbox, Gift, Briefcase, WalletCards, HandHeart } from 'lucide-react';
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { Link, useLocation } from 'react-router-dom';
+import { Home, Calendar, Users, Wallet, BookOpen } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { SidebarCounts } from './Sidebar';
+import { useSummary } from '@/lib/summary';
 
-const tabs = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true, countKey: null as null | keyof SidebarCounts },
-  { to: '/registrations', label: 'Registrations', icon: Users, end: false, countKey: 'pending_registration_count' as const },
-  { to: '/guild', label: 'Guild', icon: ShieldCheck, end: false, countKey: 'pending_guild_count' as const },
-  { to: '/events', label: 'Events', icon: Calendar, end: false, countKey: null },
+interface RoomTab {
+  key: 'home' | 'events' | 'people' | 'money' | 'library';
+  to: string;
+  label: string;
+  icon: typeof Home;
+  matches: (path: string) => boolean;
+}
+
+const ROOMS: RoomTab[] = [
+  {
+    key: 'home',
+    to: '/',
+    label: 'Home',
+    icon: Home,
+    matches: (p) => p === '/',
+  },
+  {
+    key: 'events',
+    to: '/events',
+    label: 'Events',
+    icon: Calendar,
+    matches: (p) => p.startsWith('/events') || p.startsWith('/bookings') || p.startsWith('/tournaments'),
+  },
+  {
+    key: 'people',
+    to: '/people',
+    label: 'People',
+    icon: Users,
+    matches: (p) => p.startsWith('/people'),
+  },
+  {
+    key: 'money',
+    to: '/money',
+    label: 'Money',
+    icon: Wallet,
+    matches: (p) => p.startsWith('/money'),
+  },
+  {
+    key: 'library',
+    to: '/library',
+    label: 'Library',
+    icon: BookOpen,
+    matches: (p) => p.startsWith('/library'),
+  },
 ];
 
-interface Props { counts?: SidebarCounts }
+export interface BottomTabDots {
+  events?: boolean;
+  people?: boolean;
+  money?: boolean;
+}
 
-export default function BottomTabBar({ counts }: Props) {
-  const [moreOpen, setMoreOpen] = useState(false);
+export default function BottomTabBar({ dots }: { dots?: BottomTabDots }) {
+  const { pathname } = useLocation();
+  const { summary } = useSummary();
+
+  const roomDots: Record<string, boolean> = {
+    events: dots?.events ?? (summary?.needs_you?.rooms.events ?? 0) > 0,
+    people: dots?.people ?? (summary?.needs_you?.rooms.people ?? 0) > 0,
+    money: dots?.money ?? (summary?.needs_you?.rooms.money ?? 0) > 0,
+  };
 
   return (
-    <>
-      <nav
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-background border-t flex"
-        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
-        aria-label="Primary"
-      >
-        {tabs.map((t) => {
-          const count = t.countKey ? counts?.[t.countKey] : undefined;
-          return (
-            <NavLink
-              key={t.to}
-              to={t.to}
-              end={t.end}
-              className={({ isActive }) =>
-                cn(
-                  'flex-1 flex flex-col items-center justify-center gap-0.5 py-2 min-h-11 text-xs',
-                  isActive ? 'text-primary' : 'text-muted-foreground',
-                )
-              }
-              aria-label={t.label}
+    <nav
+      aria-label="Rooms"
+      className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white border-t border-[#E8DECF] grid grid-cols-5 px-1 pt-1.5"
+      style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+    >
+      {ROOMS.map((room) => {
+        const active = room.matches(pathname);
+        const hasDot = Boolean(roomDots[room.key]);
+        const Icon = room.icon;
+        return (
+          <Link
+            key={room.key}
+            to={room.to}
+            aria-current={active ? 'page' : undefined}
+            className={cn(
+              'flex flex-col items-center justify-center gap-0.5 text-[13px] transition-colors',
+              active ? 'text-[#1A1A1A] font-bold' : 'text-[#5E574C] font-semibold',
+            )}
+          >
+            <span
+              className={cn(
+                'relative w-[52px] h-[32px] rounded-full inline-flex items-center justify-center transition-colors',
+                active && 'bg-[#EDE3D3]',
+              )}
             >
-              <span className="relative">
-                <t.icon className="h-5 w-5" />
-                {count && count > 0 ? (
-                  <span className="absolute -top-1.5 -right-2 inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-highlight text-highlight-foreground text-[10px] font-semibold">
-                    {count}
-                  </span>
-                ) : null}
-              </span>
-              <span>{t.label}</span>
-            </NavLink>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => setMoreOpen(true)}
-          className="flex-1 flex flex-col items-center justify-center gap-0.5 py-2 min-h-11 text-xs text-muted-foreground"
-          aria-label="More"
-        >
-          <MoreHorizontal className="h-5 w-5" />
-          <span>More</span>
-        </button>
-      </nav>
-
-      <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
-        <SheetContent side="bottom" className="h-auto rounded-t-xl">
-          <SheetHeader>
-            <SheetTitle>More</SheetTitle>
-          </SheetHeader>
-          <div className="p-2 space-y-1">
-            <NavLink
-              to="/tournaments"
-              onClick={() => setMoreOpen(false)}
-              className={({ isActive }) =>
-                cn(
-                  'flex items-center gap-3 px-3 py-3 rounded-md text-sm min-h-11',
-                  isActive ? 'bg-primary text-primary-foreground' : 'hover:bg-muted',
-                )
-              }
-            >
-              <Trophy className="h-5 w-5" />
-              Tournaments
-            </NavLink>
-            <NavLink
-              to="/games"
-              onClick={() => setMoreOpen(false)}
-              className={({ isActive }) =>
-                cn(
-                  'flex items-center gap-3 px-3 py-3 rounded-md text-sm min-h-11',
-                  isActive ? 'bg-primary text-primary-foreground' : 'hover:bg-muted',
-                )
-              }
-            >
-              <Library className="h-5 w-5" />
-              Games
-            </NavLink>
-            <NavLink
-              to="/hosts"
-              onClick={() => setMoreOpen(false)}
-              className={({ isActive }) =>
-                cn(
-                  'flex items-center gap-3 px-3 py-3 rounded-md text-sm min-h-11',
-                  isActive ? 'bg-primary text-primary-foreground' : 'hover:bg-muted',
-                )
-              }
-            >
-              <HandHeart className="h-5 w-5" />
-              Community hosts
-            </NavLink>
-            <NavLink
-              to="/users"
-              onClick={() => setMoreOpen(false)}
-              className={({ isActive }) =>
-                cn(
-                  'flex items-center gap-3 px-3 py-3 rounded-md text-sm min-h-11',
-                  isActive ? 'bg-primary text-primary-foreground' : 'hover:bg-muted',
-                )
-              }
-            >
-              <UserCircle className="h-5 w-5" />
-              Users
-            </NavLink>
-            <NavLink
-              to="/leads"
-              onClick={() => setMoreOpen(false)}
-              className={({ isActive }) =>
-                cn(
-                  'flex items-center gap-3 px-3 py-3 rounded-md text-sm min-h-11',
-                  isActive ? 'bg-primary text-primary-foreground' : 'hover:bg-muted',
-                )
-              }
-            >
-              <Inbox className="h-5 w-5" />
-              Leads
-            </NavLink>
-            <NavLink
-              to="/giveaways"
-              onClick={() => setMoreOpen(false)}
-              className={({ isActive }) =>
-                cn(
-                  'flex items-center gap-3 px-3 py-3 rounded-md text-sm min-h-11',
-                  isActive ? 'bg-primary text-primary-foreground' : 'hover:bg-muted',
-                )
-              }
-            >
-              <Gift className="h-5 w-5" />
-              Giveaways
-            </NavLink>
-            <NavLink
-              to="/corporate"
-              onClick={() => setMoreOpen(false)}
-              className={({ isActive }) =>
-                cn(
-                  'flex items-center gap-3 px-3 py-3 rounded-md text-sm min-h-11',
-                  isActive ? 'bg-primary text-primary-foreground' : 'hover:bg-muted',
-                )
-              }
-            >
-              <Briefcase className="h-5 w-5" />
-              Corporate
-            </NavLink>
-            <NavLink
-              to="/finance"
-              onClick={() => setMoreOpen(false)}
-              className={({ isActive }) =>
-                cn(
-                  'flex items-center gap-3 px-3 py-3 rounded-md text-sm min-h-11',
-                  isActive ? 'bg-primary text-primary-foreground' : 'hover:bg-muted',
-                )
-              }
-            >
-              <WalletCards className="h-5 w-5" />
-              Finance
-            </NavLink>
-            <a
-              href="/cdn-cgi/access/logout"
-              className="flex items-center gap-3 px-3 py-3 rounded-md text-sm min-h-11 hover:bg-muted"
-            >
-              <LogOut className="h-5 w-5" />
-              Sign out
-            </a>
-          </div>
-        </SheetContent>
-      </Sheet>
-    </>
+              <Icon className="h-5 w-5" strokeWidth={2} />
+              {hasDot && (
+                <span
+                  aria-label="Needs attention"
+                  className={cn(
+                    'absolute top-0.5 right-2.5 w-2.5 h-2.5 rounded-full bg-[#F47B20] border-2',
+                    active ? 'border-[#EDE3D3]' : 'border-white',
+                  )}
+                />
+              )}
+            </span>
+            <span className="leading-tight">{room.label}</span>
+          </Link>
+        );
+      })}
+    </nav>
   );
 }

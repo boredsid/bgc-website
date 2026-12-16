@@ -60,4 +60,14 @@ describe('aggregateRegistrations', () => {
     const note = summary.custom_question_summary.note;
     expect(note).toEqual({ type: 'text', count: 1, answers: ['allergy: nuts'] });
   });
+
+  it('sums paid_so_far across confirmed registrations only', () => {
+    const withAmounts: RegRow[] = [
+      { id: 'r1', user_id: 'u1', seats: 2, total_amount: 800, payment_status: 'confirmed', custom_answers: null },
+      { id: 'r2', user_id: 'u2', seats: 1, total_amount: 400, payment_status: 'confirmed', custom_answers: null },
+      { id: 'r3', user_id: 'u3', seats: 1, total_amount: 400, payment_status: 'pending', custom_answers: null },
+      { id: 'r4', user_id: 'u4', seats: 1, total_amount: 400, payment_status: 'cancelled', custom_answers: null },
+    ];
+    expect(aggregateRegistrations(event, withAmounts, guildUserIds).paid_so_far).toBe(1200);
+  });
 });

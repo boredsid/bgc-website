@@ -5,6 +5,7 @@ import { jsonResponse } from '../validation';
 const GAME_FIELDS = [
   'title', 'player_count', 'max_players', 'avg_rating', 'weight',
   'complexity', 'play_time', 'max_play_time', 'length', 'owned_by', 'currently_with',
+  'notes', 'held_since',
 ] as const;
 
 type GameField = (typeof GAME_FIELDS)[number];
@@ -23,7 +24,20 @@ function validateGamePayload(p: Partial<Record<GameField, unknown>>, requireAll:
   if ('avg_rating' in p && p.avg_rating !== null && typeof p.avg_rating !== 'number') return 'Average rating must be a number';
   if ('weight' in p && p.weight !== null && typeof p.weight !== 'number') return 'Weight must be a number';
   if ('max_play_time' in p && p.max_play_time !== null && (typeof p.max_play_time !== 'number' || p.max_play_time < 0)) return 'Max play time must be a non-negative number';
+  if ('notes' in p && p.notes !== null && typeof p.notes !== 'string') return 'Notes must be text';
+  if ('held_since' in p && p.held_since !== null && (typeof p.held_since !== 'string' || Number.isNaN(Date.parse(p.held_since)))) {
+    return 'Held since must be a valid timestamp';
+  }
   return null;
+}
+
+function isOnShelf(currentlyWith: unknown, ownedBy: unknown): boolean {
+  const holder = typeof currentlyWith === 'string' ? currentlyWith.trim() : '';
+  if (!holder) return true;
+  if (holder.toLowerCase() === 'bgc') return true;
+  const owner = typeof ownedBy === 'string' ? ownedBy.trim() : '';
+  if (owner && holder.toLowerCase() === owner.toLowerCase()) return true;
+  return false;
 }
 
 export async function handleListGames(env: Env): Promise<Response> {
@@ -38,7 +52,31 @@ export async function handleGetGame(id: string, env: Env): Promise<Response> {
   const { data, error } = await supabase.from('games').select('*').eq('id', id).maybeSingle();
   if (error) return jsonResponse({ error: 'Failed to load game' }, 500);
   if (!data) return jsonResponse({ error: 'Game not found' }, 404);
-  return jsonResponse({ game: data });
+
+  let tournaments: Array<{ id: string; name: string; status: string }> = [];
+  try {
+    const { data: tgRows } = await supabase
+      .from('tournament_games')
+      .select('tournaments(id, name, status)')
+      .eq('game_id', id);
+    const seen = new Set<string>();
+    const rows = (tgRows || []) as unknown as Array<{
+      tournaments?: { id: string; name: string; status: string } | Array<{ id: string; name: string; status: string }> | null;
+    }>;
+    for (const row of rows) {
+      const list = Array.isArray(row.tournaments) ? row.tournaments : row.tournaments ? [row.tournaments] : [];
+      for (const t of list) {
+        if (t && !seen.has(t.id)) {
+          seen.add(t.id);
+          tournaments.push(t);
+        }
+      }
+    }
+  } catch {
+    // Graceful fallback in unit tests or schemas without tournament_games mocked.
+  }
+
+  return jsonResponse({ game: data, tournaments });
 }
 
 export async function handleCreateGame(request: Request, env: Env): Promise<Response> {
@@ -47,6 +85,9 @@ export async function handleCreateGame(request: Request, env: Env): Promise<Resp
   const payload = pickGameFields(body);
   const err = validateGamePayload(payload, true);
   if (err) return jsonResponse({ error: err }, 400);
+  if (!('held_since' in payload)) {
+    payload.held_since = isOnShelf(payload.currently_with, payload.owned_by) ? null : new Date().toISOString();
+  }
   const supabase = getSupabase(env);
   const { data, error } = await supabase.from('games').insert(payload).select('*').single();
   if (error || !data) return jsonResponse({ error: 'Failed to create game' }, 500);
@@ -61,6 +102,26 @@ export async function handleUpdateGame(id: string, request: Request, env: Env): 
   const err = validateGamePayload(payload, false);
   if (err) return jsonResponse({ error: err }, 400);
   const supabase = getSupabase(env);
+
+  if (('currently_with' in payload || 'owned_by' in payload) && !('held_since' in payload)) {
+    const { data: prior } = await supabase
+      .from('games')
+      .select('currently_with, owned_by')
+      .eq('id', id)
+      .maybeSingle();
+    if (prior) {
+      const nextHolder = 'currently_with' in payload ? payload.currently_with : prior.currently_with;
+      const nextOwner = 'owned_by' in payload ? payload.owned_by : prior.owned_by;
+      const prevHolder = (prior.currently_with ?? '').trim().toLowerCase();
+      const nextHolderNorm = typeof nextHolder === 'string' ? nextHolder.trim().toLowerCase() : '';
+      if (isOnShelf(nextHolder, nextOwner)) {
+        payload.held_since = null;
+      } else if (nextHolderNorm !== prevHolder) {
+        payload.held_since = new Date().toISOString();
+      }
+    }
+  }
+
   const { data, error } = await supabase.from('games').update(payload).eq('id', id).select('*').maybeSingle();
   if (error) return jsonResponse({ error: 'Failed to update game' }, 500);
   if (!data) return jsonResponse({ error: 'Game not found' }, 404);

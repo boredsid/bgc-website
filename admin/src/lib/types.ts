@@ -59,6 +59,8 @@ export interface Game {
   length: string | null;
   owned_by: string | null;
   currently_with: string | null;
+  notes?: string | null;
+  held_since?: string | null;
 }
 
 export interface CorporateEventCompany {
@@ -298,6 +300,7 @@ export interface User {
   is_community_host: boolean;
   community_host_since: string | null;
   community_host_notes: string | null;
+  notes?: string | null;
 }
 
 /** A member of the community host roster, with how much they've hosted. */
@@ -326,6 +329,7 @@ export interface SummaryCard {
   guild_member_count: number;
   host_count?: number; // confirmed community host seats; missing from workers deployed before it existed
   capacity_used: number;
+  paid_so_far?: number;
   custom_question_summary: Record<string, QuestionSummary>;
 }
 
@@ -353,12 +357,72 @@ export interface UserCreditEntry {
 
 export interface UserListItem extends User {
   credit_balance: number;
+  booking_count?: number;
+  latest_booking?: { event_name: string | null; event_date: string | null; seats: number; created_at: string } | null;
+  next_booking?: { event_id: string; event_name: string | null; event_date: string | null; seats: number } | null;
+  active_guild?: {
+    id: string;
+    tier: string;
+    label: string;
+    color: string | null;
+    never_expires: boolean;
+    is_host_perk: boolean;
+    expires_at: string;
+  } | null;
+}
+
+export interface UserPromoItem {
+  id: string;
+  user_id: string;
+  remaining_uses: number;
+  total_uses: number;
+  max_event_price: number | null;
+  expires_at: string | null;
+  note: string | null;
+  created_by: string | null;
+  created_at: string;
 }
 
 export interface UserDetail {
   user: User;
   credit_balance: number;
   credits: UserCreditEntry[];
+  registrations?: Array<{
+    id: string;
+    event_id: string;
+    seats: number;
+    total_amount: number;
+    discount_applied: string | null;
+    payment_status: 'pending' | 'confirmed' | 'cancelled';
+    payment_provider?: string | null;
+    is_community_host?: boolean;
+    created_at: string;
+    events?: {
+      id: string;
+      name: string;
+      date: string;
+      end_date: string | null;
+      is_all_day: boolean;
+      ends_at: string;
+      venue_name: string | null;
+    } | null;
+  }>;
+  guild_memberships?: Array<{
+    id: string;
+    tier: string;
+    plan_id: string | null;
+    amount: number;
+    status: 'pending' | 'paid' | 'cancelled';
+    starts_at: string;
+    expires_at: string;
+    never_expires: boolean;
+    plus_ones_used: number;
+    source: string | null;
+    payment_provider?: string | null;
+    created_at?: string | null;
+    plan?: (import('./guildPlan').GuildPlan & { label?: string }) | null;
+  }>;
+  promos?: UserPromoItem[];
 }
 
 export interface OwnerSummaryRow {
@@ -893,4 +957,170 @@ export interface TournamentDetailPayload {
   feasibility: FeasibilityResult;
   next_round?: NextRoundAvailability;
   undo_last_round_available?: boolean;
+}
+
+export interface NeedsYouLatePayment {
+  id: string;
+  razorpay_payment_id: string;
+  amount_paise: number;
+  convenience_fee_paise: number;
+  method: string | null;
+  acquirer_rrn: string | null;
+  attention_reason: string | null;
+  created_at: string;
+  registration_id: string | null;
+  guild_member_id: string | null;
+  manual_link_id: string | null;
+  event_capacity: number | null;
+  event_taken: number | null;
+  registrations?: {
+    id: string;
+    name: string;
+    phone: string;
+    seats: number;
+    total_amount: number;
+    payment_status: string;
+    event_id: string;
+    events?: { id: string; name: string; date: string; venue_name: string | null; capacity: number } | null;
+  } | null;
+  guild_path_members?: {
+    id: string;
+    tier: string;
+    amount: number;
+    status: string;
+    users?: { name: string | null; phone: string } | null;
+  } | null;
+  manual_payment_links?: {
+    id: string;
+    title: string;
+    customer_name: string | null;
+    customer_phone: string | null;
+  } | null;
+}
+
+export interface NeedsYouDropOffGroup {
+  event_id: string;
+  event_name: string;
+  event_date: string;
+  is_full: boolean;
+  count: number;
+  leads: Array<{
+    id: string;
+    name: string | null;
+    phone: string;
+    seats: number | null;
+    last_step: string | null;
+    created_at: string;
+  }>;
+  suggested_event: { id: string; name: string; date: string } | null;
+}
+
+export interface LatestBookingItem {
+  kind: 'registration' | 'guild';
+  id: string;
+  name: string;
+  seats: number | null;
+  amount: number;
+  event_name: string;
+  discount_applied: string | null;
+  is_community_host: boolean;
+  payment_provider: string | null;
+  created_at: string;
+}
+
+export interface EndingGuildMember {
+  id: string;
+  user_id: string;
+  user_name: string | null;
+  user_phone: string;
+  tier: string;
+  plan_label: string;
+  plan_color: string | null;
+  expires_at: string;
+}
+
+export interface AdminSummaryResponse {
+  upcoming: SummaryCard[];
+  past: SummaryCard[];
+  pending_guild_count?: number;
+  pending_registration_count?: number;
+  needs_you?: {
+    total: number;
+    late_payments: NeedsYouLatePayment[];
+    disputes: RazorpayDisputeSummary[];
+    drop_off_groups: NeedsYouDropOffGroup[];
+    rooms: { events: number; people: number; money: number };
+  };
+  latest_bookings?: LatestBookingItem[];
+  ending_guild_members?: EndingGuildMember[];
+  counts?: {
+    users_total: number;
+    active_guild_paid: number;
+    community_hosts: number;
+    open_drop_offs: number;
+    waitlist_count: number;
+    unused_giveaways: number;
+    total_games: number;
+    games_out: number;
+  };
+}
+
+export interface UnifiedPaymentItem {
+  id: string;
+  kind: 'payment' | 'refund' | 'dispute' | 'unpaid_link';
+  razorpay_payment_id: string | null;
+  razorpay_refund_id?: string | null;
+  razorpay_dispute_id?: string | null;
+  payment_order_id?: string | null;
+  manual_link_id?: string | null;
+  created_at: string;
+  who: string;
+  phone: string | null;
+  for_label: string;
+  amount_paise: number;
+  convenience_fee_paise: number;
+  how: string;
+  status_key: 'held' | 'paid' | 'not_paid' | 'refunded' | 'chargeback' | 'failed';
+  status_label: string;
+  needs_attention: boolean;
+  attention_reason: string | null;
+  acquirer_rrn: string | null;
+  payment_link_url?: string | null;
+  expires_at?: string | null;
+  respond_by?: string | null;
+  registration_id?: string | null;
+  guild_member_id?: string | null;
+  event_id?: string | null;
+  event_name?: string | null;
+  event_date?: string | null;
+  event_capacity?: number | null;
+  event_taken?: number | null;
+}
+
+export interface PaymentDetailResponse {
+  payment: RazorpayPaymentSummary & {
+    registration_id?: string | null;
+    guild_member_id?: string | null;
+    manual_link_id?: string | null;
+    registrations?: (NonNullable<RazorpayPaymentSummary['registrations']> & {
+      email?: string | null;
+      created_at?: string;
+      events?: { id: string; name: string; date: string; venue_name: string | null; capacity: number } | null;
+    }) | null;
+    guild_path_members?: (NonNullable<RazorpayPaymentSummary['guild_path_members']> & {
+      starts_at?: string;
+      expires_at?: string;
+      users?: { id: string; name: string | null; phone: string; email?: string | null } | null;
+    }) | null;
+    manual_payment_links?: (NonNullable<RazorpayPaymentSummary['manual_payment_links']> & {
+      amount_paise?: number;
+      customer_email?: string | null;
+      status?: string;
+    }) | null;
+  };
+  order: PaymentOrderSummary | null;
+  refunds: RazorpayRefundSummary[];
+  disputes: RazorpayDisputeSummary[];
+  event_taken: number | null;
+  event_capacity: number | null;
 }

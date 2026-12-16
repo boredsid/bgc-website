@@ -9,7 +9,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Plus, ChevronDown, MoreVertical } from 'lucide-react';
+import { Plus, ChevronDown, MoreVertical, Search } from 'lucide-react';
+import { PageHeader } from '@/components/fr';
 import DataTable, { Column } from '@/components/DataTable';
 import MobileCardList, { CardField } from '@/components/MobileCardList';
 import { StatusBadge } from '@/components/StatusBadge';
@@ -46,6 +47,7 @@ export default function RegistrationsList() {
   const [cancelTarget, setCancelTarget] = useState<Registration | null>(null);
   const [paymentTargets, setPaymentTargets] = useState<Registration[]>([]);
   const [viewsVersion, setViewsVersion] = useState(0);
+  const [searchQuery, setSearchQuery] = useState(params.get('phone') || '');
   const navigate = useNavigate();
 
   const who = useWhoAmI();
@@ -116,8 +118,16 @@ export default function RegistrationsList() {
 
   const filteredRegs = useMemo(() => {
     const entries = Object.entries(customFilters);
-    if (entries.length === 0) return regs;
+    const q = searchQuery.trim().toLowerCase();
+    const digits = q.replace(/\D/g, '');
     return regs.filter((r) => {
+      if (q) {
+        const nameMatch = r.name.toLowerCase().includes(q);
+        const phoneMatch = digits ? r.phone.includes(digits) : r.phone.toLowerCase().includes(q);
+        const emailMatch = (r.email || '').toLowerCase().includes(q);
+        if (!nameMatch && !phoneMatch && !emailMatch) return false;
+      }
+      if (entries.length === 0) return true;
       const ans = r.custom_answers || {};
       return entries.every(([qid, val]) => {
         const a = ans[qid];
@@ -126,7 +136,7 @@ export default function RegistrationsList() {
         return typeof a === 'string' && a === val;
       });
     });
-  }, [regs, customFilters]);
+  }, [regs, customFilters, searchQuery]);
 
   function setFilter(key: string, value: string) {
     const next = new URLSearchParams(params);
@@ -418,30 +428,60 @@ export default function RegistrationsList() {
   }
 
   return (
-    <div>
-      <div className="flex items-center justify-between mb-4">
-        <h1 className="text-2xl font-semibold">Registrations</h1>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="icon"
-            className="md:hidden"
-            onClick={() => setShareSheetOpen(true)}
-            aria-label="Export or share"
-          >
-            <MoreVertical className="h-5 w-5" />
-          </Button>
-          {!isGuest && (
-            <Button asChild variant="outline" className="hidden md:inline-flex">
-              <Link to="/registrations/host">Add community host</Link>
+    <div className="space-y-4">
+      <PageHeader
+        room={isGuest ? 'Partner view' : 'Events'}
+        back={isGuest ? undefined : { to: '/events', label: 'Events' }}
+        title="All bookings"
+        subtitle="Every booking for every event. Seats count toward capacity; cancelled ones do not."
+        actions={
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="icon"
+              className="md:hidden"
+              onClick={() => setShareSheetOpen(true)}
+              aria-label="Export or share"
+            >
+              <MoreVertical className="h-5 w-5" />
             </Button>
-          )}
-          <Button asChild className="hidden md:inline-flex">
-            <Link to="/registrations/new">New manual registration</Link>
-          </Button>
-        </div>
-      </div>
-      <div className="flex gap-2 mb-3 flex-wrap">
+            {!isGuest && (
+              <Button
+                type="button"
+                variant="outline"
+                className="hidden md:inline-flex"
+                onClick={() => exportCsvForIds(filteredRegs.map((r) => r.id))}
+                disabled={filteredRegs.length === 0}
+              >
+                Export CSV
+              </Button>
+            )}
+            {!isGuest && (
+              <Button asChild variant="outline" className="hidden lg:inline-flex">
+                <Link to="/bookings/host">Add host seat</Link>
+              </Button>
+            )}
+            <Button asChild className="hidden md:inline-flex">
+              <Link to="/bookings/new">
+                <Plus className="h-4 w-4" />
+                Book someone in
+              </Link>
+            </Button>
+          </div>
+        }
+      />
+      <div className="flex gap-2.5 flex-wrap items-center">
+        <label className="w-full sm:w-[260px] min-h-[42px] lg:min-h-[40px] flex items-center gap-2 px-3 rounded-[10px] border border-[#CDBFA9] bg-white text-[#5E574C]">
+          <Search className="h-4 w-4 shrink-0" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Name or phone"
+            aria-label="Name or phone"
+            className="flex-1 min-w-0 bg-transparent text-[15px] text-[#1A1A1A] outline-none placeholder:text-[#5E574C]"
+          />
+        </label>
         {isGuest ? (
           guestEvents.length > 1 ? (
             <Select value={eventFilter} onValueChange={(v) => setEventFilter(v)}>
@@ -552,7 +592,7 @@ export default function RegistrationsList() {
               rows={filteredRegs}
               columns={columns}
               rowKey={(r) => r.id}
-              onRowClick={(r) => navigate(`/registrations/${r.id}${params.toString() ? '?' + params.toString() : ''}`)}
+              onRowClick={(r) => navigate(`/bookings/${r.id}${params.toString() ? '?' + params.toString() : ''}`)}
               emptyMessage="No registrations match."
               selectable
               selectedIds={selectedIds}
@@ -563,10 +603,9 @@ export default function RegistrationsList() {
       )}
 
       <Link
-        to="/registrations/new"
-        className="md:hidden fixed right-4 bottom-20 z-30 h-14 w-14 rounded-full bg-primary text-primary-foreground shadow-lg flex items-center justify-center"
-        style={{ bottom: 'calc(5rem + env(safe-area-inset-bottom))' }}
-        aria-label="New manual registration"
+        to="/bookings/new"
+        className="md:hidden fixed right-4 bottom-24 z-30 h-14 w-14 rounded-full bg-[#1A1A1A] text-[#FFF8F0] shadow-lg flex items-center justify-center"
+        aria-label="Book someone in"
       >
         <Plus className="h-6 w-6" />
       </Link>

@@ -21,10 +21,10 @@ export default function MobileCardList<T>({
   rows, fields, rowKey, onRowClick, emptyMessage, trailing,
 }: Props<T>) {
   if (rows.length === 0) {
-    return <div className="text-sm text-muted-foreground p-4">{emptyMessage || 'Nothing to show.'}</div>;
+    return <div className="fr-card text-[15px] text-[#5E574C] p-6 text-center">{emptyMessage || 'Nothing to show.'}</div>;
   }
   return (
-    <ul className="space-y-2">
+    <ul className="fr-card overflow-hidden divide-y divide-[#F0E8DC]">
       {rows.map((row) => {
         const primary = fields.find((f) => f.primary);
         const secondaries = fields.filter((f) => !f.primary);
@@ -33,18 +33,18 @@ export default function MobileCardList<T>({
             key={rowKey(row)}
             onClick={onRowClick ? () => onRowClick(row) : undefined}
             className={cn(
-              'rounded-md border bg-card p-3 flex items-start gap-3 min-h-[44px]',
-              onRowClick && 'cursor-pointer hover:bg-muted/40 active:bg-muted/60',
+              'p-3.5 flex items-center gap-3 min-h-[60px] bg-white',
+              onRowClick && 'cursor-pointer hover:bg-[#FBF7F1] active:bg-[#F5EFE5]',
             )}
           >
             <div className="flex-1 min-w-0">
               {primary && (
-                <div className="font-semibold truncate">{primary.render(row)}</div>
+                <div className="text-[17px] font-semibold text-[#1A1A1A] truncate">{primary.render(row)}</div>
               )}
-              <div className="text-sm text-muted-foreground space-y-0.5 mt-0.5">
+              <div className="text-[14px] text-[#5E574C] space-y-0.5 mt-0.5">
                 {secondaries.map((f) => (
                   <div key={f.key} className="truncate">
-                    {f.label && <span className="text-xs uppercase tracking-wide mr-1">{f.label}</span>}
+                    {f.label && <span className="text-[12px] uppercase tracking-wide mr-1 font-semibold">{f.label}</span>}
                     {f.render(row)}
                   </div>
                 ))}

@@ -1,5 +1,4 @@
 import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
 
 export interface BulkAction {
   label: string;
@@ -17,23 +16,20 @@ interface Props {
 export function BulkActionBar({ count, actions, onClear }: Props) {
   if (count === 0) return null;
   return (
-    <div className="hidden md:flex sticky top-0 z-30 bg-secondary text-secondary-foreground rounded-md mb-3 px-3 py-2 items-center gap-2 flex-wrap">
-      <span className="font-medium">{count} selected</span>
-      <span className="opacity-50">·</span>
+    <div className="hidden md:flex sticky top-0 z-30 bg-[#F5EFE5] border border-[#E8DECF] text-[#1A1A1A] rounded-[12px] mb-3 px-4 py-2.5 items-center gap-2.5 flex-wrap">
+      <span className="font-bold text-[15px]">{count} selected</span>
       {actions.map((a) => (
         <Button
           key={a.label}
           size="sm"
-          variant={a.destructive ? 'destructive' : 'secondary'}
+          variant={a.destructive ? 'destructive' : 'outline'}
           onClick={a.onClick}
           disabled={a.disabled}
-          className={cn(a.destructive ? '' : 'bg-background text-foreground hover:bg-muted')}
         >
           {a.label}
         </Button>
       ))}
-      <span className="opacity-50">·</span>
-      <Button size="sm" variant="ghost" onClick={onClear} className="text-secondary-foreground hover:bg-secondary/80">
+      <Button size="sm" variant="ghost" onClick={onClear} className="ml-auto">
         Clear
       </Button>
     </div>

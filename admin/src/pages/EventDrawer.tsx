@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Trophy } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -38,6 +38,8 @@ const empty: Partial<Event> = {
 export default function EventDrawer({ mode }: Props) {
   const navigate = useNavigate();
   const { id } = useParams();
+  const [searchParams] = useSearchParams();
+  const copyFromId = searchParams.get('copy');
   const [form, setForm] = useState<Partial<Event>>(empty);
   const [initial, setInitial] = useState<Partial<Event>>(empty);
   const [loading, setLoading] = useState(mode === 'edit');
@@ -95,12 +97,16 @@ export default function EventDrawer({ mode }: Props) {
         .then((r) => {
           if (cancelled) return;
           const sorted = [...r.events].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-          const latest = sorted.find((e) => e.is_published) || sorted[0];
+          const latest = (copyFromId ? r.events.find((e) => e.id === copyFromId) : null)
+            || sorted.find((e) => e.is_published)
+            || sorted[0];
           if (latest) {
             const nextDate = new Date();
             nextDate.setDate(nextDate.getDate() + 14);
             const cloned: Partial<Event> = {
               ...empty,
+              name: copyFromId ? latest.name : '',
+              description: copyFromId ? (latest.description || '') : '',
               date: nextDate.toISOString(),
               venue_name: latest.venue_name || '',
               venue_area: latest.venue_area || '',
@@ -135,7 +141,10 @@ export default function EventDrawer({ mode }: Props) {
     [form, initial, guestAdmins, initialGuests],
   );
 
-  function close() { navigate('/events'); }
+  function close() {
+    if (mode === 'edit' && id) navigate(`/events/${id}`);
+    else navigate('/events');
+  }
 
   async function save() {
     setShowErrors(true);
@@ -279,7 +288,9 @@ export default function EventDrawer({ mode }: Props) {
   return (
     <FormDrawer
       open
+      size="lg"
       title={mode === 'create' ? 'New event' : 'Edit event'}
+      subtitle={mode === 'create' ? 'Drafts stay hidden from the website until you publish' : undefined}
       dirty={dirty}
       saving={saving}
       onCancel={close}

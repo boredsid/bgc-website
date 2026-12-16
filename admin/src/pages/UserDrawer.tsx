@@ -13,23 +13,30 @@ import { toast } from 'sonner';
 import type { User, GuildMember, UserCreditEntry } from '@/lib/types';
 
 const REASON_LABEL: Record<UserCreditEntry['reason'], string> = {
-  cancellation: 'Cancellation refund',
+  cancellation: 'Cancellation credit',
   cancellation_reversal: 'Cancellation reversed',
-  registration_use: 'Used at event registration',
-  guild_use: 'Used at guild purchase',
+  registration_use: 'Used on a booking',
+  guild_use: 'Used on a Guild plan',
   admin_adjustment: 'Admin adjustment',
   payment_expired_release: 'Unpaid hold expired (credits released)',
-  guild_cancellation: 'Guild membership cancellation credit',
+  guild_cancellation: 'Guild cancellation credit',
   guild_cancellation_reversal: 'Guild cancellation reversed',
 };
 
-export default function UserDrawer() {
+interface Props {
+  embedded?: boolean;
+  userId?: string;
+  onCloseEmbedded?: () => void;
+  onSaved?: () => void;
+}
+
+export default function UserDrawer({ embedded = false, userId: propUserId, onCloseEmbedded, onSaved }: Props = {}) {
   const navigate = useNavigate();
   const location = useLocation();
   const params = useParams();
-  const isGuildContext = location.pathname.startsWith('/guild/');
+  const isGuildContext = !embedded && (location.pathname.startsWith('/guild/') || location.pathname.startsWith('/people/guild/'));
   const guildMemberId = isGuildContext ? params.id : undefined;
-  const directUserId = !isGuildContext ? params.id : undefined;
+  const directUserId = embedded ? propUserId : (!isGuildContext ? params.id : undefined);
 
   const [user, setUser] = useState<User | null>(null);
   const [initial, setInitial] = useState<User | null>(null);
@@ -78,8 +85,13 @@ export default function UserDrawer() {
   const dirty = useMemo(() => JSON.stringify(user) !== JSON.stringify(initial), [user, initial]);
 
   function close() {
-    if (isGuildContext) navigate(`/guild/${guildMemberId}`);
-    else navigate('/users');
+    if (embedded && onCloseEmbedded) {
+      onCloseEmbedded();
+      return;
+    }
+    if (isGuildContext) navigate(`/people/guild/${guildMemberId}`);
+    else if (directUserId) navigate(`/people/${directUserId}`);
+    else navigate('/people/everyone');
   }
 
   async function save() {
@@ -97,9 +109,15 @@ export default function UserDrawer() {
     try {
       await fetchAdmin(`/api/admin/users/${user.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ name: user.name || '', phone: user.phone, email: user.email }),
+        body: JSON.stringify({
+          name: user.name || '',
+          phone: user.phone,
+          email: user.email,
+          notes: user.notes ?? null,
+        }),
       });
-      toast.success('User updated');
+      toast.success('Details updated');
+      onSaved?.();
       close();
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Something went wrong.');
@@ -125,11 +143,12 @@ export default function UserDrawer() {
         method: 'POST',
         body: JSON.stringify({ amount: amt, note: adjustNote.trim() }),
       });
-      toast.success('Credits adjusted');
+      toast.success('Store credit adjusted');
       setAdjustOpen(false);
       setAdjustAmount('');
       setAdjustNote('');
       loadUser(user.id);
+      onSaved?.();
     } catch (err) {
       showApiError(err);
     } finally {
@@ -151,8 +170,6 @@ export default function UserDrawer() {
           : 'Removed from community hosts',
       );
       setRemoveHostOpen(false);
-      // The plan the API reports back is the one actually in force, which may
-      // be a paid plan sitting above the free host perk.
       const paidPlan = r.active_label
         ? (r.active_label !== 'Community host perk' ? r.active_label : null)
         : (r.active_tier && r.active_tier !== 'initiate' ? r.active_tier : null);
@@ -160,6 +177,7 @@ export default function UserDrawer() {
         toast.info(`They keep their paid ${paidPlan} membership — the host perk applies once it lapses.`);
       }
       loadUser(user.id);
+      onSaved?.();
     } catch (err) {
       showApiError(err);
     } finally {
@@ -174,10 +192,10 @@ export default function UserDrawer() {
   function field(key: string, label: string, control: React.ReactNode) {
     const err = showErrors ? errors[key] : undefined;
     return (
-      <div id={`field-${key}`}>
-        <Label className={err ? 'text-destructive' : undefined}>{label}</Label>
+      <div id={`field-${key}`} className="space-y-1.5">
+        <Label className={err ? 'text-[#991B1B]' : undefined}>{label}</Label>
         {control}
-        {err && <div className="text-xs text-destructive mt-1">{err}</div>}
+        {err && <div className="text-xs text-[#991B1B] mt-1">{err}</div>}
       </div>
     );
   }
@@ -185,7 +203,8 @@ export default function UserDrawer() {
   return (
     <FormDrawer
       open
-      title="Edit user"
+      title="Edit person"
+      subtitle={user?.name || user?.phone}
       dirty={dirty}
       saving={saving}
       onCancel={close}
@@ -193,7 +212,7 @@ export default function UserDrawer() {
       errorCount={showErrors ? errorCount : 0}
       errorMessage={serverError}
     >
-      {!user ? <p>Loading…</p> : (
+      {!user ? <p className="text-sm text-[#5E574C]">Loading…</p> : (
         <div className="space-y-6">
           <div className="space-y-3">
             {field('name', 'Name', (
@@ -205,16 +224,23 @@ export default function UserDrawer() {
             {field('email', 'Email', (
               <Input value={user.email || ''} onChange={(e) => set('email', e.target.value || null)} />
             ))}
+            {field('notes', 'Notes (admins only)', (
+              <Textarea
+                value={user.notes || ''}
+                onChange={(e) => set('notes', e.target.value || null)}
+                rows={3}
+                maxLength={1000}
+                placeholder="e.g. Brings friends who are new. Prefers lighter games."
+              />
+            ))}
           </div>
 
-          <div className="border-t pt-4 space-y-3">
+          <div className="border-t border-[#E5DACB] pt-4 space-y-3">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <div className="text-sm font-medium">Community host</div>
-                <div className="text-xs text-muted-foreground">
-                  Hosts run BGC sessions for the community. They get the free community
-                  host perk, which never expires, and can be added to events as a free
-                  host seat.
+                <div className="text-sm font-semibold text-[#1A1A1A]">Community host</div>
+                <div className="text-xs text-[#5E574C] mt-0.5">
+                  Hosts run sessions and keep the free host perk for good (20% off events, 10% off REPLAY).
                 </div>
               </div>
               <Switch
@@ -229,18 +255,18 @@ export default function UserDrawer() {
             </div>
 
             {user.is_community_host && (
-              <div className="space-y-2 rounded-md border bg-muted/30 p-3">
-                <div className="text-xs text-muted-foreground">
+              <div className="space-y-2 rounded-2xl border border-[#E5DACB] bg-[#F5EFE5]/60 p-3.5">
+                <div className="text-xs text-[#5E574C]">
                   Host since {user.community_host_since
-                    ? new Date(user.community_host_since).toLocaleDateString()
+                    ? new Date(user.community_host_since).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
                     : 'today'}
                 </div>
-                <Label>Notes (optional)</Label>
+                <Label>Host notes (optional)</Label>
                 <Textarea
                   value={hostNotes}
                   onChange={(e) => setHostNotes(e.target.value)}
                   maxLength={500}
-                  placeholder="What do they usually host? e.g. Blood on the Clocktower nights"
+                  placeholder="What do they usually host?"
                 />
                 <Button
                   type="button"
@@ -249,60 +275,64 @@ export default function UserDrawer() {
                   disabled={hostSaving || hostNotes === (user.community_host_notes || '')}
                   onClick={() => setCommunityHost(true)}
                 >
-                  {hostSaving ? 'Saving…' : 'Save notes'}
+                  {hostSaving ? 'Saving…' : 'Save host notes'}
                 </Button>
               </div>
             )}
           </div>
 
-          <div className="border-t pt-4 space-y-3">
+          <div className="border-t border-[#E5DACB] pt-4 space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <div className="text-sm text-muted-foreground">Credit balance</div>
-                <div className="text-2xl font-semibold">₹{creditBalance}</div>
+                <div className="text-xs text-[#5E574C]">Store credit</div>
+                <div className="sg text-2xl font-bold text-[#1A1A1A]">₹{creditBalance.toLocaleString('en-IN')}</div>
               </div>
-              <Button type="button" variant="outline" onClick={() => setAdjustOpen((v) => !v)}>
-                {adjustOpen ? 'Cancel' : 'Adjust credits'}
+              <Button type="button" variant="outline" size="sm" onClick={() => setAdjustOpen((v) => !v)}>
+                {adjustOpen ? 'Cancel' : 'Adjust credit'}
               </Button>
             </div>
 
             {adjustOpen && (
-              <div className="space-y-2 rounded border p-3">
-                <Label>Amount (signed integer; negative deducts)</Label>
-                <Input
-                  type="number"
-                  value={adjustAmount}
-                  onChange={(e) => setAdjustAmount(e.target.value)}
-                  placeholder="e.g. 200 or -100"
-                />
-                <Label>Note</Label>
-                <Textarea value={adjustNote} onChange={(e) => setAdjustNote(e.target.value)} maxLength={500} />
-                <Button type="button" onClick={submitAdjust} disabled={adjustSaving}>
+              <div className="space-y-2.5 rounded-2xl border border-[#E5DACB] bg-white p-3.5">
+                <div className="space-y-1">
+                  <Label>Amount (whole rupees; negative deducts)</Label>
+                  <Input
+                    type="number"
+                    value={adjustAmount}
+                    onChange={(e) => setAdjustAmount(e.target.value)}
+                    placeholder="e.g. 200 or -100"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>Note</Label>
+                  <Textarea value={adjustNote} onChange={(e) => setAdjustNote(e.target.value)} maxLength={500} />
+                </div>
+                <Button type="button" size="sm" onClick={submitAdjust} disabled={adjustSaving}>
                   {adjustSaving ? 'Saving…' : 'Save adjustment'}
                 </Button>
               </div>
             )}
 
             <div className="space-y-1">
-              <div className="text-sm font-medium">Credit history</div>
+              <div className="fr-lbl">Credit history</div>
               {credits.length === 0 ? (
-                <div className="text-sm text-muted-foreground">No credit activity yet.</div>
+                <div className="text-sm text-[#5E574C]">No credit activity yet.</div>
               ) : (
-                <ul className="text-sm divide-y">
+                <ul className="text-sm divide-y divide-[#EDE4D8] rounded-2xl border border-[#E5DACB] bg-white px-3.5">
                   {credits.map((c) => (
-                    <li key={c.id} className="py-2 flex justify-between gap-4">
+                    <li key={c.id} className="py-2.5 flex justify-between gap-4">
                       <div>
-                        <div className={c.amount >= 0 ? 'text-emerald-600' : 'text-destructive'}>
-                          {c.amount >= 0 ? '+' : ''}₹{c.amount}
+                        <div className={c.amount >= 0 ? 'font-semibold text-[#166534]' : 'font-semibold text-[#991B1B]'}>
+                          {c.amount >= 0 ? '+' : '−'}₹{Math.abs(c.amount).toLocaleString('en-IN')}
                         </div>
-                        <div className="text-xs text-muted-foreground">
+                        <div className="text-xs text-[#5E574C]">
                           {REASON_LABEL[c.reason]}
                           {c.note ? ` · ${c.note}` : ''}
                           {c.created_by ? ` · ${c.created_by}` : ''}
                         </div>
                       </div>
-                      <div className="text-xs text-muted-foreground whitespace-nowrap">
-                        {new Date(c.created_at).toLocaleDateString()}
+                      <div className="text-xs text-[#5E574C] whitespace-nowrap">
+                        {new Date(c.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
                       </div>
                     </li>
                   ))}
@@ -314,16 +344,16 @@ export default function UserDrawer() {
       )}
 
       <Dialog open={removeHostOpen} onOpenChange={(o) => { if (!o) setRemoveHostOpen(false); }}>
-        <DialogContent>
+        <DialogContent className="bg-[#FFF8F0] border-[#E5DACB]">
           <DialogHeader>
-            <DialogTitle>Remove {user?.name || 'this person'} from community hosts?</DialogTitle>
+            <DialogTitle className="sg">Remove {user?.name || 'this person'} from community hosts?</DialogTitle>
           </DialogHeader>
-          <div className="text-sm text-muted-foreground space-y-2">
+          <div className="text-sm text-[#5E574C] space-y-2">
             <p>Their free host perk will be cancelled, so they lose its event discount unless they buy a membership.</p>
-            <p>Anything they paid for stays untouched, and past host registrations aren't changed.</p>
+            <p>Anything they paid for stays untouched, and past host registrations aren&apos;t changed.</p>
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setRemoveHostOpen(false)} disabled={hostSaving}>
+            <Button variant="outline" onClick={() => setRemoveHostOpen(false)} disabled={hostSaving}>
               Keep as host
             </Button>
             <Button variant="destructive" onClick={() => setCommunityHost(false)} disabled={hostSaving}>

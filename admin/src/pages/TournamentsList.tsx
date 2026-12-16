@@ -1,18 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Globe, Plus, Trophy } from 'lucide-react';
+import { Copy, Globe, Plus, Search, Trophy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
-import DataTable, { type Column } from '@/components/DataTable';
-import MobileCardList, { type CardField } from '@/components/MobileCardList';
 import { EventWhen } from '@/components/EventWhen';
 import { TournamentStatusBadge } from '@/components/tournaments/TournamentStatusBadge';
+import { DateStub, FilterPills, PageHeader, StatusChip } from '@/components/fr';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { useRevalidate } from '@/lib/revalidate';
 import { TOURNAMENT_FORMAT_META } from '@/lib/tournaments';
-import { cn } from '@/lib/utils';
 import type { TournamentListItem } from '@/lib/types';
+import { toast } from 'sonner';
 
 type StatusFilter = 'all' | 'active' | 'completed' | 'draft';
 
@@ -48,24 +45,15 @@ export default function TournamentsList() {
       .finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => {
-    load();
-  }, [load]);
-
+  useEffect(() => { load(); }, [load]);
   useRevalidate(load);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return tournaments.filter((t) => {
-      if (statusFilter === 'active' && t.status !== 'scheduled' && t.status !== 'in_progress') {
-        return false;
-      }
-      if (statusFilter === 'completed' && t.status !== 'completed') {
-        return false;
-      }
-      if (statusFilter === 'draft' && t.status !== 'draft') {
-        return false;
-      }
+      if (statusFilter === 'active' && t.status !== 'scheduled' && t.status !== 'in_progress') return false;
+      if (statusFilter === 'completed' && t.status !== 'completed') return false;
+      if (statusFilter === 'draft' && t.status !== 'draft') return false;
       if (q) {
         const hay = `${t.name} ${t.event?.name ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -74,195 +62,209 @@ export default function TournamentsList() {
     });
   }, [tournaments, statusFilter, search]);
 
-  const columns: Column<TournamentListItem>[] = [
-    {
-      key: 'name',
-      header: 'Tournament',
-      render: (t) => (
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="font-medium truncate">{t.name}</span>
-          {t.is_public && (
-            <span
-              className="inline-flex items-center gap-1 rounded-full bg-accent/15 text-accent px-1.5 py-0.5 text-[11px] font-medium shrink-0"
-              title="Ready for public leaderboard"
-            >
-              <Globe className="h-3 w-3" /> Public
-            </span>
-          )}
-        </div>
-      ),
-      sortable: true,
-      sortValue: (t) => t.name.toLowerCase(),
-    },
-    {
-      key: 'event',
-      header: 'Event',
-      render: (t) =>
-        t.event ? (
-          <div className="min-w-0">
-            <div className="truncate">{t.event.name}</div>
-            <div className="text-xs text-muted-foreground">
-              <EventWhen event={t.event} />
-            </div>
-          </div>
-        ) : (
-          '—'
-        ),
-      sortable: true,
-      sortValue: (t) => t.event?.date ?? '',
-    },
-    {
-      key: 'format',
-      header: 'Format',
-      render: (t) => (
-        <Badge variant="outline" className="font-normal">
-          {TOURNAMENT_FORMAT_META[t.format]?.label ?? t.format}
-        </Badge>
-      ),
-    },
-    {
-      key: 'players',
-      header: 'Players',
-      render: (t) => t.active_player_count,
-      sortable: true,
-      sortValue: (t) => t.active_player_count,
-    },
-    {
-      key: 'progress',
-      header: 'Progress',
-      render: (t) => (
-        <div>
-          <div className="text-sm">{formatRoundsProgress(t)}</div>
-          {t.format !== 'open_play' && t.tables_total > 0 && (
-            <div className="text-xs text-muted-foreground">
-              {t.tables_scored}/{t.tables_total} tables scored
-            </div>
-          )}
-        </div>
-      ),
-    },
-    {
-      key: 'status',
-      header: 'Status',
-      render: (t) => <TournamentStatusBadge status={t.status} />,
-      sortable: true,
-      sortValue: (t) => t.status,
-    },
-  ];
+  const running = filtered.filter((t) => t.status === 'in_progress' || t.status === 'scheduled');
+  const other = filtered.filter((t) => t.status !== 'in_progress' && t.status !== 'scheduled');
 
-  const fields: CardField<TournamentListItem>[] = [
-    {
-      key: 'name',
-      primary: true,
-      render: (t) => (
-        <span className="inline-flex items-center gap-1.5">
-          <span>{t.name}</span>
-          {t.is_public && (
-            <Globe className="h-3.5 w-3.5 text-accent shrink-0" aria-label="Public leaderboard" />
-          )}
-        </span>
-      ),
-    },
-    {
-      key: 'event',
-      render: (t) =>
-        t.event ? (
-          <span>
-            {t.event.name} · <EventWhen event={t.event} />
-          </span>
-        ) : (
-          '—'
-        ),
-    },
-    {
-      key: 'meta',
-      render: (t) =>
-        `${TOURNAMENT_FORMAT_META[t.format]?.label ?? t.format} · ${t.active_player_count} player${t.active_player_count === 1 ? '' : 's'} · ${formatRoundsProgress(t)}`,
-    },
-  ];
+  async function copyLeaderboardUrl() {
+    try {
+      await navigator.clipboard.writeText('https://boardgamecompany.in/leaderboard');
+      toast.success('Public leaderboard link copied');
+    } catch {
+      toast.error('Could not copy link');
+    }
+  }
 
   return (
-    <div>
-      <div className="flex items-center justify-between mb-4">
-        <div className="flex items-center gap-2">
-          <Trophy className="h-5 w-5 text-primary" />
-          <h1 className="text-2xl font-semibold">Tournaments</h1>
-        </div>
-        <Button asChild className="hidden md:inline-flex">
-          <Link to="/tournaments/new">New tournament</Link>
-        </Button>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        room="Events"
+        back={{ to: '/events', label: 'Events' }}
+        title="Tournaments"
+        subtitle="Rounds, table scores, and live public leaderboards."
+        actions={
+          <Button asChild>
+            <Link to="/tournaments/new">
+              <Plus className="h-4 w-4" />
+              New tournament
+            </Link>
+          </Button>
+        }
+      />
 
-      <div className="flex flex-col sm:flex-row sm:items-center gap-2 mb-4">
-        <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter by status">
-          {STATUS_FILTERS.map((f) => (
-            <button
-              key={f.value}
-              type="button"
-              onClick={() => setStatusFilter(f.value)}
-              aria-pressed={statusFilter === f.value}
-              className={cn(
-                'px-3 py-1.5 rounded-full text-xs font-medium transition-colors border',
-                statusFilter === f.value
-                  ? 'bg-primary text-primary-foreground border-primary'
-                  : 'bg-card text-foreground border-border hover:bg-muted',
-              )}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-        <Input
-          placeholder="Search tournament or event…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="sm:max-w-xs sm:ml-auto"
-          aria-label="Search tournaments"
+      {/* Search + filter pills */}
+      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+        <label className="sm:w-[260px] min-h-[44px] lg:min-h-[40px] flex items-center gap-2 px-3 rounded-[10px] border border-[#E3D8C6] bg-white text-[#5E574C]">
+          <Search className="h-4 w-4 shrink-0" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search tournaments"
+            aria-label="Search tournaments"
+            className="flex-1 min-w-0 bg-transparent text-[15px] text-[#1A1A1A] outline-none placeholder:text-[#5E574C]"
+          />
+        </label>
+        <FilterPills<StatusFilter>
+          value={statusFilter}
+          onChange={setStatusFilter}
+          options={STATUS_FILTERS}
         />
       </div>
 
       {loading ? (
-        <p className="text-sm text-muted-foreground">Loading…</p>
+        <div className="h-48 fr-card animate-pulse" />
+      ) : filtered.length === 0 ? (
+        <div className="fr-card p-8 text-center space-y-2">
+          <Trophy className="h-8 w-8 mx-auto text-[#5E574C]" />
+          <p className="text-[16px] font-semibold">No tournaments here yet.</p>
+          <p className="text-[14px] text-[#5E574C]">Create one attached to any event to run rounds and publish live standings.</p>
+        </div>
       ) : (
         <>
-          <div className="md:hidden">
-            <MobileCardList
-              rows={filtered}
-              fields={fields}
-              rowKey={(t) => t.id}
-              onRowClick={(t) => navigate(`/tournaments/${t.id}`)}
-              emptyMessage={
-                tournaments.length === 0
-                  ? 'No tournaments yet. Create your first one!'
-                  : 'No tournaments match these filters.'
-              }
-              trailing={(t) => <TournamentStatusBadge status={t.status} />}
-            />
+          {/* Mobile card sections (FR-Tournaments-phone) */}
+          <div className="lg:hidden space-y-5">
+            {running.length > 0 && (
+              <section className="space-y-2.5">
+                <h2 className="sg text-[22px] font-bold">Running</h2>
+                <div className="space-y-2.5">
+                  {running.map((t) => (
+                    <Link key={t.id} to={`/tournaments/${t.id}`} className="fr-card p-4 block space-y-2.5">
+                      <div className="flex items-center gap-3">
+                        {t.event?.date && <DateStub iso={t.event.date} dark size="sm" />}
+                        <div className="flex-1 min-w-0">
+                          <div className="sg text-[20px] font-bold leading-snug truncate">{t.name}</div>
+                          <div className="text-[14px] text-[#5E574C] truncate">
+                            {TOURNAMENT_FORMAT_META[t.format]?.label ?? t.format} · {t.game_count} games · {t.active_player_count} players
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#F0E8DC] text-[14px]">
+                        <span>
+                          {formatRoundsProgress(t)}
+                          {t.format !== 'open_play' && t.tables_total > 0 ? ` · ${t.tables_scored} of ${t.tables_total} tables` : ''}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {t.is_public && <StatusChip tone="teal"><Globe className="h-3 w-3" /> Public</StatusChip>}
+                          <TournamentStatusBadge status={t.status} />
+                        </div>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {other.length > 0 && (
+              <section className="space-y-2.5">
+                <h2 className="sg text-[22px] font-bold">{running.length > 0 ? 'Other tournaments' : 'Tournaments'}</h2>
+                <div className="space-y-2.5">
+                  {other.map((t) => (
+                    <Link key={t.id} to={`/tournaments/${t.id}`} className="fr-card p-4 block space-y-2">
+                      <div className="flex items-center gap-3">
+                        {t.event?.date && <DateStub iso={t.event.date} size="sm" />}
+                        <div className="flex-1 min-w-0">
+                          <div className="sg text-[20px] font-bold leading-snug truncate">{t.name}</div>
+                          <div className="text-[14px] text-[#5E574C] truncate">
+                            {TOURNAMENT_FORMAT_META[t.format]?.label ?? t.format} · {t.active_player_count} players
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#F0E8DC] text-[14px]">
+                        <span className="text-[#5E574C]">{formatRoundsProgress(t)}</span>
+                        <div className="flex items-center gap-1.5">
+                          {t.is_public ? (
+                            <StatusChip tone="teal"><Globe className="h-3 w-3" /> Public</StatusChip>
+                          ) : (
+                            <StatusChip tone="neutral">Hidden</StatusChip>
+                          )}
+                          <TournamentStatusBadge status={t.status} />
+                        </div>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
-          <div className="hidden md:block">
-            <DataTable
-              rows={filtered}
-              columns={columns}
-              rowKey={(t) => t.id}
-              onRowClick={(t) => navigate(`/tournaments/${t.id}`)}
-              emptyMessage={
-                tournaments.length === 0
-                  ? 'No tournaments yet. Create your first one!'
-                  : 'No tournaments match these filters.'
-              }
-            />
+
+          {/* Desktop table */}
+          <div className="hidden lg:block overflow-x-auto">
+            <table className="fr-tbl text-[15px]">
+              <thead>
+                <tr>
+                  <th className="w-[28%]">Tournament</th>
+                  <th className="w-[24%]">Event</th>
+                  <th className="w-[16%]">Format</th>
+                  <th className="w-[10%]">Players</th>
+                  <th className="w-[12%]">Progress</th>
+                  <th className="w-[10%]">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((t) => (
+                  <tr
+                    key={t.id}
+                    onClick={() => navigate(`/tournaments/${t.id}`)}
+                    className="hover:bg-[#FBF7F1] cursor-pointer"
+                  >
+                    <td>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-semibold truncate">{t.name}</span>
+                        {t.is_public && (
+                          <StatusChip tone="teal">
+                            <Globe className="h-3 w-3" /> Public
+                          </StatusChip>
+                        )}
+                      </div>
+                    </td>
+                    <td>
+                      {t.event ? (
+                        <div>
+                          <div className="font-medium truncate">{t.event.name}</div>
+                          <div className="text-[13px] text-[#5E574C]">
+                            <EventWhen event={t.event} />
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-[#5E574C]">—</span>
+                      )}
+                    </td>
+                    <td>
+                      <StatusChip tone="neutral">
+                        {TOURNAMENT_FORMAT_META[t.format]?.label ?? t.format}
+                      </StatusChip>
+                    </td>
+                    <td className="sg font-semibold">{t.active_player_count}</td>
+                    <td>
+                      <div>{formatRoundsProgress(t)}</div>
+                      {t.format !== 'open_play' && t.tables_total > 0 && (
+                        <div className="text-[13px] text-[#5E574C]">
+                          {t.tables_scored}/{t.tables_total} tables
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <TournamentStatusBadge status={t.status} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </>
       )}
 
-      <Link
-        to="/tournaments/new"
-        className="md:hidden fixed right-4 bottom-20 z-30 h-14 w-14 rounded-full bg-primary text-primary-foreground shadow-lg flex items-center justify-center"
-        style={{ bottom: 'calc(5rem + env(safe-area-inset-bottom))' }}
-        aria-label="New tournament"
-      >
-        <Plus className="h-6 w-6" />
-      </Link>
+      {/* Public leaderboard card (FR-Tournaments-phone) */}
+      <div className="fr-card p-4 flex items-center justify-between gap-3">
+        <div>
+          <div className="font-semibold text-[16px]">Public leaderboard</div>
+          <div className="text-[14px] text-[#5E574C]">Live at boardgamecompany.in/leaderboard</div>
+        </div>
+        <Button type="button" variant="outline" onClick={copyLeaderboardUrl} aria-label="Copy leaderboard link">
+          <Copy className="h-4 w-4" />
+          Copy link
+        </Button>
+      </div>
     </div>
   );
 }

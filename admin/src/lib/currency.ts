@@ -17,6 +17,8 @@ export function formatInr(amount: number | null | undefined): string {
   return roundedPaise < 0 ? `−₹${formatted}` : `₹${formatted}`;
 }
 
+export const formatINR = formatInr;
+
 export function formatPaise(paise: number | null | undefined): string {
   if (paise === null || paise === undefined || !Number.isFinite(paise)) return '—';
   return formatInr(paise / 100);

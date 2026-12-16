@@ -3,36 +3,33 @@ import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import BottomTabBar from './BottomTabBar';
 
-function renderAt(path: string) {
+function renderAt(path: string, dots?: { events?: boolean; people?: boolean; money?: boolean }) {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <BottomTabBar />
+      <BottomTabBar dots={dots} />
     </MemoryRouter>,
   );
 }
 
 describe('BottomTabBar', () => {
-  it('renders four primary tabs plus a More button', () => {
+  it('renders five room tabs with no More menu', () => {
     renderAt('/');
-    expect(screen.getByRole('link', { name: /dashboard/i })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /registrations/i })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /guild/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /home/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /events/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /more/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /people/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /money/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /library/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /more/i })).toBeNull();
   });
 
-  it('marks the active tab with aria-current', () => {
-    renderAt('/registrations');
-    const link = screen.getByRole('link', { name: /registrations/i });
+  it('marks the active room tab with aria-current', () => {
+    renderAt('/bookings');
+    const link = screen.getByRole('link', { name: /events/i });
     expect(link.getAttribute('aria-current')).toBe('page');
   });
 
-  it('shows pending counts when provided', () => {
-    render(
-      <MemoryRouter initialEntries={['/']}>
-        <BottomTabBar counts={{ pending_guild_count: 3 }} />
-      </MemoryRouter>,
-    );
-    expect(screen.getByText('3')).toBeInTheDocument();
+  it('shows orange attention dots on rooms that need attention', () => {
+    renderAt('/', { people: true, money: true });
+    expect(screen.getAllByLabelText('Needs attention')).toHaveLength(2);
   });
 });

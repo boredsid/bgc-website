@@ -151,7 +151,7 @@ export default function GuildPlanDrawer() {
     setForm((f) => (f ? { ...f, [k]: v } : f));
   }
 
-  function close() { navigate('/guild/plans'); }
+  function close() { navigate('..', { relative: 'path' }); }
 
   function attemptSave() {
     setShowErrors(true);
@@ -206,7 +206,9 @@ export default function GuildPlanDrawer() {
     <>
       <FormDrawer
         open
+        size="lg"
         title={plan ? `Edit ${plan.name}` : 'Edit plan'}
+        subtitle={plan ? `v${plan.version} · ${plan.on_sale ? 'on sale' : 'not on sale'}${plan.active_members > 0 ? ` · ${plan.active_members} hold it` : ''}` : undefined}
         dirty={dirty}
         saving={saving}
         onCancel={close}
@@ -219,7 +221,7 @@ export default function GuildPlanDrawer() {
           <div className="space-y-5">
             <GuildPlanCard plan={preview} />
             {plan.sold && (
-              <div className="text-xs rounded-md bg-muted/50 border p-2">
+              <div className="fr-card-needs p-3 text-xs text-[#1A1A1A]">
                 {plan.active_members > 0 ? `${plan.active_members} people hold this version. ` : 'Someone has bought this version. '}
                 Changing its price, length or benefits saves a new version; they keep what they bought.
               </div>
