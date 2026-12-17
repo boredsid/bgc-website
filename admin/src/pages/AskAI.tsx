@@ -20,6 +20,7 @@ import {
   Info,
   Loader2,
   ArrowUpDown,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -596,7 +597,20 @@ export default function AskAI() {
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [deletingThreadId, setDeletingThreadId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const loadedThreadRef = useRef<string | null>(null);
+
+  // Auto-grow composer textarea smoothly up to ~4 lines without clipping placeholder text.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (!input) {
+      el.style.height = '48px';
+    } else {
+      el.style.height = `${Math.min(132, Math.max(48, el.scrollHeight))}px`;
+    }
+  }, [input]);
 
   useEffect(() => {
     fetchAdmin<{ budget: AnalyticsBudget; ai_configured: boolean }>('/api/admin/analytics/budget')
@@ -756,32 +770,65 @@ export default function AskAI() {
       : 'bg-white border-[#E8DECF] text-[#3B362F]';
 
   return (
-    <div className="flex flex-col min-h-[calc(100dvh-9rem)] lg:min-h-[calc(100dvh-5rem)]">
+    <div className="flex flex-col lg:min-h-[calc(100dvh-5rem)]">
       {/* Header */}
-      <header className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 pb-5 border-b border-[#E8DECF]">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <span className="w-8 h-8 rounded-[9px] bg-[#FFF4EA] border border-[#F4C9A3] text-[#F47B20] inline-flex items-center justify-center">
+      <header className="space-y-3 pb-3.5 sm:pb-4 border-b border-[#E8DECF]">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-8 h-8 rounded-[9px] bg-[#FFF4EA] border border-[#F4C9A3] text-[#F47B20] inline-flex items-center justify-center shrink-0">
               <Sparkles className="h-4 w-4" />
             </span>
-            <h1 className="sg text-[28px] sm:text-[30px] font-bold text-[#1A1A1A] leading-tight">
+            <h1 className="sg text-[24px] sm:text-[30px] font-bold text-[#1A1A1A] leading-tight truncate">
               Ask AI
             </h1>
           </div>
-          <p className="text-[14px] text-[#5E574C]">
-            Read-only analytics across events, bookings, Guild Path, finance &amp; games.
-          </p>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {(turns.length > 0 || activeThreadId) && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={startNewChat}
+                disabled={submitting}
+                aria-label="New chat"
+                className="min-h-[40px] px-2.5 sm:px-3 border-[#E3D8C6] bg-white"
+              >
+                <RotateCcw className="h-4 w-4 sm:mr-1.5" />
+                <span className="hidden sm:inline">New chat</span>
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={openHistory}
+              className="min-h-[40px] px-3 border-[#E3D8C6] bg-white"
+            >
+              <History className="h-4 w-4 mr-1.5" />
+              <span>Recent chats</span>
+            </Button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+          <p className="text-[13px] sm:text-[14px] text-[#5E574C]">
+            Read-only analytics across events, bookings, Guild Path, finance &amp; games.
+          </p>
+
           {budget && (
             <div
-              className={cn('rounded-[10px] border px-3 py-2 text-[13px] space-y-1 min-w-[210px]', budgetTone)}
+              className={cn(
+                'rounded-[10px] border px-3 py-2 text-[12px] space-y-1.5 w-full sm:w-auto sm:min-w-[260px] shrink-0',
+                budgetTone,
+              )}
               title="Free Workers AI daily limit resets at 00:00 UTC (5:30 AM IST)"
             >
-              <div className="flex items-center justify-between gap-3 font-semibold tabular-nums">
-                <span>{budget.remaining_neurons.toLocaleString('en-IN')} / {budget.daily_limit.toLocaleString('en-IN')} neurons</span>
-                <span className="text-[11px] opacity-80">{remainingPct}%</span>
+              <div className="flex items-center justify-between gap-3 tabular-nums">
+                <span className="font-semibold">
+                  {budget.remaining_neurons.toLocaleString('en-IN')} / {budget.daily_limit.toLocaleString('en-IN')} neurons
+                </span>
+                <span className="text-[11px] opacity-75">Resets 5:30 AM IST</span>
               </div>
               <div className="h-1.5 w-full rounded-full bg-black/10 overflow-hidden">
                 <div
@@ -796,35 +843,8 @@ export default function AskAI() {
                   style={{ width: `${remainingPct}%` }}
                 />
               </div>
-              <div className="text-[11px] opacity-75">Resets daily at 5:30 AM IST</div>
             </div>
           )}
-
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={openHistory}
-              className="min-h-[40px] border-[#E3D8C6] bg-white"
-            >
-              <History className="h-4 w-4 mr-1.5" />
-              Recent chats
-            </Button>
-            {(turns.length > 0 || activeThreadId) && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={startNewChat}
-                disabled={submitting}
-                className="min-h-[40px] border-[#E3D8C6] bg-white"
-              >
-                <RotateCcw className="h-4 w-4 mr-1.5" />
-                New chat
-              </Button>
-            )}
-          </div>
         </div>
       </header>
 
@@ -835,25 +855,25 @@ export default function AskAI() {
       )}
 
       {/* Main conversation or starter state */}
-      <div className="flex-1 py-6 space-y-6">
+      <div className="flex-1 pt-4 lg:py-6 space-y-5">
         {threadLoading ? (
           <div className="rounded-[14px] bg-white border border-[#E8DECF] p-5 flex items-center gap-3 text-[15px] text-[#5E574C]">
             <Loader2 className="h-4 w-4 animate-spin text-[#F47B20] shrink-0" />
             <span>Loading saved conversation…</span>
           </div>
         ) : turns.length === 0 ? (
-          <div className="space-y-4">
-            <div className="text-[14px] font-semibold text-[#5E574C]">
+          <div className="space-y-3">
+            <div className="text-[13px] sm:text-[14px] font-semibold text-[#5E574C]">
               Try asking about your data
             </div>
-            <div className="grid gap-2.5 sm:grid-cols-2">
+            <div className="grid gap-2 sm:gap-2.5 sm:grid-cols-2">
               {STARTER_PROMPTS.map((prompt) => (
                 <button
                   key={prompt}
                   type="button"
                   disabled={submitting || Boolean(budget?.budget_exhausted)}
                   onClick={() => void submitQuestion(prompt)}
-                  className="text-left rounded-[12px] bg-white border border-[#E8DECF] hover:border-[#F47B20] hover:bg-[#FFFBF6] px-4 py-3.5 text-[15px] text-[#1A1A1A] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed min-h-[52px]"
+                  className="text-left rounded-[12px] bg-white border border-[#E8DECF] hover:border-[#F47B20] hover:bg-[#FFFBF6] px-3.5 py-3 text-[14px] sm:text-[15px] leading-snug text-[#1A1A1A] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed min-h-[46px]"
                 >
                   {prompt}
                 </button>
@@ -861,7 +881,7 @@ export default function AskAI() {
             </div>
           </div>
         ) : (
-          <div className="space-y-6">
+          <div className="space-y-5">
             {turns.map((turn) => (
               <TurnCard
                 key={turn.id}
@@ -872,13 +892,13 @@ export default function AskAI() {
             ))}
           </div>
         )}
-        <div ref={bottomRef} />
+        <div ref={bottomRef} className="h-24 lg:h-4 shrink-0" aria-hidden="true" />
       </div>
 
-      {/* Sticky composer */}
-      <div className="sticky bottom-0 pt-3 pb-1 bg-[#FFF8F0]/95 backdrop-blur-xs border-t border-[#E8DECF]">
+      {/* Composer: fixed edge-to-edge flush above BottomTabBar on mobile, sticky at bottom on desktop */}
+      <div className="fixed inset-x-0 z-30 bottom-[calc(57px+max(0.75rem,env(safe-area-inset-bottom)))] border-t border-[#E8DECF] bg-[#FFF8F0] px-4 py-2.5 shadow-[0_-4px_12px_rgba(26,26,26,0.04)] lg:sticky lg:bottom-0 lg:inset-x-auto lg:px-0 lg:py-3 lg:shadow-none">
         {budget?.budget_exhausted && (
-          <div className="mb-2.5 rounded-[10px] bg-[#FFF4EA] border border-[#F4C9A3] px-3.5 py-2.5 text-[13px] text-[#9A3F05] font-medium">
+          <div className="mb-2 rounded-[10px] bg-[#FFF4EA] border border-[#F4C9A3] px-3 py-2 text-[13px] text-[#9A3F05] font-medium">
             Daily free AI neuron limit reached. Resets at 5:30 AM IST (00:00 UTC).
           </div>
         )}
@@ -887,9 +907,10 @@ export default function AskAI() {
             e.preventDefault();
             void submitQuestion(input);
           }}
-          className="flex items-end gap-2"
+          className="flex items-end gap-2 max-w-[1200px] mx-auto"
         >
           <textarea
+            ref={textareaRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
@@ -902,17 +923,17 @@ export default function AskAI() {
             disabled={submitting || Boolean(budget?.budget_exhausted)}
             placeholder={
               budget?.budget_exhausted
-                ? 'Daily Ask AI limit reached — resets at 5:30 AM IST'
-                : 'Ask a question about events, turnout, Guild Path, revenue, or games…'
+                ? 'Daily limit reached — resets 5:30 AM IST'
+                : 'Ask about events, turnout, Guild, or revenue…'
             }
             aria-label="Ask an analytics question"
-            className="flex-1 min-h-[48px] max-h-[140px] resize-y rounded-[12px] border border-[#CDBFA9] bg-white px-3.5 py-3 text-[16px] text-[#1A1A1A] placeholder:text-[#7A7165] focus:outline-none focus:ring-2 focus:ring-[#F47B20] disabled:opacity-60"
+            className="flex-1 h-[48px] min-h-[48px] max-h-[132px] resize-none overflow-y-auto rounded-[12px] border border-[#CDBFA9] bg-white px-3.5 py-3 text-[16px] leading-[1.35] text-[#1A1A1A] placeholder:text-[#7A7165] focus:outline-none focus:ring-2 focus:ring-[#F47B20] disabled:opacity-60"
           />
           <Button
             type="submit"
             disabled={submitting || !input.trim() || Boolean(budget?.budget_exhausted)}
             aria-label="Send question"
-            className="min-h-[48px] px-4 rounded-[12px] bg-[#F47B20] hover:bg-[#DF6A12] text-[#1A1A1A] font-bold shrink-0"
+            className="h-[48px] min-w-[48px] px-4 rounded-[12px] bg-[#F47B20] hover:bg-[#DF6A12] text-[#1A1A1A] font-bold shrink-0 disabled:bg-[#E8DECF] disabled:text-[#8E8579] disabled:opacity-100"
           >
             {submitting ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
           </Button>
@@ -921,14 +942,29 @@ export default function AskAI() {
 
       {/* Recent saved chats drawer */}
       <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
-        <SheetContent side="right" className="w-full sm:max-w-md bg-[#FFF8F0] overflow-y-auto">
-          <SheetHeader>
-            <SheetTitle className="sg text-[20px]">Recent chats</SheetTitle>
+        <SheetContent
+          side="right"
+          showCloseButton={false}
+          className="w-full sm:max-w-md bg-[#FFF8F0] gap-0 p-0 overflow-hidden"
+          style={{ paddingTop: 'env(safe-area-inset-top)' }}
+        >
+          <SheetHeader className="px-4 pt-4 pb-3 border-b border-[#E8DECF]">
+            <div className="flex items-center justify-between gap-2">
+              <SheetTitle className="sg text-[20px]">Recent chats</SheetTitle>
+              <button
+                type="button"
+                aria-label="Close recent chats"
+                onClick={() => setHistoryOpen(false)}
+                className="w-10 h-10 -mr-1.5 rounded-[10px] inline-flex items-center justify-center text-[#5E574C] hover:bg-[#EDE3D3] hover:text-[#1A1A1A] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-[13px] text-[#5E574C]">
+              Reopening a saved chat restores its full history and charts at zero neuron cost.
+            </p>
           </SheetHeader>
-          <p className="mt-1 text-[13px] text-[#5E574C]">
-            Reopening a saved chat loads its full history and charts without using neurons.
-          </p>
-          <div className="mt-4 space-y-2.5">
+          <div className="flex-1 overflow-y-auto px-4 py-4 pb-8 space-y-2.5">
             {threadsLoading ? (
               <div className="text-[14px] text-[#5E574C] py-6 text-center">Loading saved chats…</div>
             ) : threads.length === 0 ? (
