@@ -1,6 +1,8 @@
+import { lazy, Suspense } from 'react';
 import { Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
 import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
+const AskAI = lazy(() => import('./pages/AskAI'));
 // Events room
 import EventsList from './pages/EventsList';
 import PastEventsList from './pages/PastEventsList';
@@ -63,6 +65,14 @@ function AdminRoutes() {
       <Route element={<Layout />}>
         {/* Home */}
         <Route path="/" element={<Dashboard />} />
+        <Route
+          path="/ask"
+          element={
+            <Suspense fallback={<div className="p-6 text-sm text-[#5E574C]">Loading Ask AI…</div>}>
+              <AskAI />
+            </Suspense>
+          }
+        />
 
         {/* Room 1: Events */}
         <Route path="/events" element={<EventsList />} />

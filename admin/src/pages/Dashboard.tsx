@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ChevronRight, Search, User, LogOut } from 'lucide-react';
+import { ChevronRight, Search, Sparkles, User, LogOut } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useSummary } from '@/lib/summary';
@@ -103,14 +103,23 @@ export default function Dashboard() {
               <h1 className="sg text-[30px] font-bold text-[#1A1A1A] leading-[1.08]">Home</h1>
             </div>
           </div>
-          <button
-            type="button"
-            aria-label="Your account"
-            onClick={() => setAccountOpen(true)}
-            className="w-11 h-11 rounded-full bg-white border border-[#E8DECF] inline-flex items-center justify-center text-[#1A1A1A] hover:bg-[#FBF7F1] cursor-pointer shrink-0"
-          >
-            <User className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              to="/ask"
+              className="min-h-[44px] px-3 rounded-full bg-[#FFF4EA] border border-[#F4C9A3] inline-flex items-center gap-1.5 text-[14px] font-bold text-[#1A1A1A] hover:bg-[#FFEAD6] shrink-0"
+            >
+              <Sparkles className="h-4 w-4 text-[#F47B20]" />
+              <span>Ask AI</span>
+            </Link>
+            <button
+              type="button"
+              aria-label="Your account"
+              onClick={() => setAccountOpen(true)}
+              className="w-11 h-11 rounded-full bg-white border border-[#E8DECF] inline-flex items-center justify-center text-[#1A1A1A] hover:bg-[#FBF7F1] cursor-pointer shrink-0"
+            >
+              <User className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         <button

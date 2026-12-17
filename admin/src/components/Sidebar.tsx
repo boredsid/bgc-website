@@ -1,6 +1,7 @@
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import {
   Home,
+  Sparkles,
   Calendar,
   Users,
   Wallet,
@@ -107,6 +108,15 @@ export default function Sidebar({ onOpenSearch, onNavigate }: Props) {
         >
           <Home className="h-[18px] w-[18px] shrink-0" />
           <span className="flex-1">Home</span>
+        </NavLink>
+
+        <NavLink
+          to="/ask"
+          onClick={onNavigate}
+          className={({ isActive }) => roomLinkClass(isActive)}
+        >
+          <Sparkles className="h-[18px] w-[18px] shrink-0 text-[#F47B20]" />
+          <span className="flex-1">Ask AI</span>
         </NavLink>
 
         {/* Events */}

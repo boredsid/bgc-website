@@ -41,6 +41,11 @@ DD_SUBMISSION_EMAILS = "boardgamecompany2024@gmail.com,saxenasrijan130@gmail.com
 PAYMENT_MODE = "razorpay"
 # Public Razorpay Key ID (safe to commit — sent to browser Checkout):
 RAZORPAY_KEY_ID = "rzp_live_UCMuET5vTyUbsd"
+# Daily Ask AI neuron ceiling (safety buffer below Cloudflare's 10,000 free daily neurons):
+AI_ANALYTICS_DAILY_NEURON_LIMIT = "9500"
+
+[ai]
+binding = "AI"
 
 # Set secrets via: wrangler secret put SUPABASE_SERVICE_KEY
 # Razorpay secrets:

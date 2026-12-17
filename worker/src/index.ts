@@ -132,6 +132,11 @@ import {
 import { resolveRole } from './guest/auth';
 import { handleGuestRequest } from './guest';
 import { syncCfAccessGroup } from './guest/cf-access';
+import {
+  handleAnalyticsAsk,
+  handleAnalyticsBudget,
+  handleAnalyticsHistory,
+} from './admin/analytics/handler';
 
 export interface Env {
   SUPABASE_URL: string;
@@ -162,6 +167,8 @@ export interface Env {
   RAZORPAY_KEY_ID?: string;
   RAZORPAY_KEY_SECRET?: string;
   RAZORPAY_WEBHOOK_SECRET?: string;
+  AI?: Ai;
+  AI_ANALYTICS_DAILY_NEURON_LIMIT?: string;
 }
 
 export type AdminContext =
@@ -857,6 +864,31 @@ export default {
                   headers: { 'Content-Type': 'application/json' },
                 });
               }
+            }
+          }
+
+          if (!adminResponse) {
+            if (url.pathname === '/api/admin/analytics/budget') {
+              adminResponse = request.method === 'GET'
+                ? await handleAnalyticsBudget(env)
+                : new Response(JSON.stringify({ error: 'Method not allowed' }), {
+                    status: 405,
+                    headers: { 'Content-Type': 'application/json' },
+                  });
+            } else if (url.pathname === '/api/admin/analytics/ask') {
+              adminResponse = request.method === 'POST'
+                ? await handleAnalyticsAsk(request, env, ctx, gate.admin.email)
+                : new Response(JSON.stringify({ error: 'Method not allowed' }), {
+                    status: 405,
+                    headers: { 'Content-Type': 'application/json' },
+                  });
+            } else if (url.pathname === '/api/admin/analytics/history') {
+              adminResponse = request.method === 'GET'
+                ? await handleAnalyticsHistory(url, env)
+                : new Response(JSON.stringify({ error: 'Method not allowed' }), {
+                    status: 405,
+                    headers: { 'Content-Type': 'application/json' },
+                  });
             }
           }
 
