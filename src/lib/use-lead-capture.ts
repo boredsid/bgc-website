@@ -11,6 +11,8 @@ interface Args {
   name: string;
   eventId: string | null;
   detailsTouched: boolean;
+  /** Stop sending form-step beacons once checkout or submission has started. */
+  paused?: boolean;
 }
 
 function sanitizePhone(raw: string): string | null {
@@ -49,12 +51,19 @@ function send(payload: Record<string, unknown>): void {
   }
 }
 
-export function useLeadCapture({ phone, name, eventId, detailsTouched }: Args): void {
+export function useLeadCapture({ phone, name, eventId, detailsTouched, paused = false }: Args): void {
   const lastPayloadRef = useRef<string>('');
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestRef = useRef<Record<string, unknown> | null>(null);
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
 
   useEffect(() => {
+    if (paused) {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      latestRef.current = null;
+      return;
+    }
     if (!eventId) return;
     const cleanedPhone = sanitizePhone(phone);
     if (!cleanedPhone) return;
@@ -75,6 +84,7 @@ export function useLeadCapture({ phone, name, eventId, detailsTouched }: Args): 
 
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = setTimeout(() => {
+      if (pausedRef.current) return;
       lastPayloadRef.current = serialised;
       send(payload);
     }, DEBOUNCE_MS);
@@ -82,11 +92,11 @@ export function useLeadCapture({ phone, name, eventId, detailsTouched }: Args): 
     return () => {
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     };
-  }, [phone, name, eventId, detailsTouched]);
+  }, [phone, name, eventId, detailsTouched, paused]);
 
   useEffect(() => {
     function flush() {
-      if (latestRef.current) send(latestRef.current);
+      if (!pausedRef.current && latestRef.current) send(latestRef.current);
     }
     window.addEventListener('beforeunload', flush);
     window.addEventListener('pagehide', flush);

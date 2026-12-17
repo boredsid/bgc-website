@@ -1,6 +1,7 @@
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { toCsv } from './csv';
+import { isAbandonedCheckoutRegistration } from '../lead-steps';
 
 export interface RegRow {
   id: string; name: string; phone: string; email: string | null;
@@ -61,6 +62,7 @@ export async function handleExportRegistrations(request: Request, env: Env): Pro
   const eventId = url.searchParams.get('event_id');
   const status = url.searchParams.get('status');
   const ids = url.searchParams.get('ids')?.split(',').filter(Boolean);
+  const includeAbandoned = url.searchParams.get('include_abandoned') === '1';
 
   const supabase = getSupabase(env);
   let q = supabase.from('registrations').select('*');
@@ -69,8 +71,12 @@ export async function handleExportRegistrations(request: Request, env: Env): Pro
     if (eventId) q = q.eq('event_id', eventId);
     if (status) q = q.eq('payment_status', status);
   }
-  const { data: regs, error } = await q;
+  const { data: rawRegs, error } = await q;
   if (error) return new Response(JSON.stringify({ error: 'Failed to load' }), { status: 500 });
+
+  const regs = includeAbandoned || (ids && ids.length > 0)
+    ? (rawRegs || [])
+    : (rawRegs || []).filter((r: any) => !isAbandonedCheckoutRegistration(r));
 
   const eventIds = Array.from(new Set((regs || []).map((r: any) => r.event_id)));
   const { data: events } = eventIds.length > 0

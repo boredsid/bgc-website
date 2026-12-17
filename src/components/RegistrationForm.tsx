@@ -352,7 +352,7 @@ export default function RegistrationForm() {
     setDetailsTouched(true);
   }, []);
 
-  useLeadCapture({ phone, name, eventId, detailsTouched });
+  useLeadCapture({ phone, name, eventId, detailsTouched, paused: step !== 'form' || submitting });
 
   function resetLookup() {
     setPhone('');
@@ -1280,7 +1280,10 @@ export default function RegistrationForm() {
                 <input
                   type="email"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setDetailsTouched(true);
+                  }}
                   placeholder="your@email.com"
                   required
                   className="input-brutal"
@@ -1292,7 +1295,10 @@ export default function RegistrationForm() {
                 <div className="flex items-center gap-3">
                   <button
                     type="button"
-                    onClick={() => setSeats(Math.max(1, seats - 1))}
+                    onClick={() => {
+                      setSeats(Math.max(1, seats - 1));
+                      setDetailsTouched(true);
+                    }}
                     className="w-10 h-10 rounded-lg font-heading font-bold text-lg cursor-pointer"
                     style={{ background: '#FFFFFF', border: '2px solid #1A1A1A', boxShadow: '3px 3px 0 #1A1A1A' }}
                   >
@@ -1303,7 +1309,12 @@ export default function RegistrationForm() {
                     type="button"
                     // Fresh counts can leave seats above the limit; never let
                     // "+" pull the count down.
-                    onClick={() => seats < maxSeats && setSeats(seats + 1)}
+                    onClick={() => {
+                      if (seats < maxSeats) {
+                        setSeats(seats + 1);
+                        setDetailsTouched(true);
+                      }
+                    }}
                     className="w-10 h-10 rounded-lg font-heading font-bold text-lg cursor-pointer"
                     style={{ background: '#FFFFFF', border: '2px solid #1A1A1A', boxShadow: '3px 3px 0 #1A1A1A' }}
                   >

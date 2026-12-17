@@ -1004,6 +1004,7 @@ export interface NeedsYouDropOffGroup {
   event_date: string;
   is_full: boolean;
   count: number;
+  checkout_count?: number;
   leads: Array<{
     id: string;
     name: string | null;

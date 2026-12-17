@@ -24,6 +24,7 @@ import {
   isRazorpayEnabled,
 } from './razorpay';
 import { releaseExpiredPaymentHolds, releaseUnpaidHold } from './payment-holds';
+import { advanceCheckoutLead } from './lead-steps';
 
 const WEB_HOLD_TTL_MS = 15 * 60_000; // 15 minutes for live website checkout
 const MCP_LINK_TTL_MS = 2 * 60 * 60_000; // 2 hours for MCP payment links
@@ -175,13 +176,20 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
     return jsonResponse({ success: false, error: 'guild_path_required' }, 403);
   }
 
+  const razorpayActive = isRazorpayEnabled(env);
+
   // Now safe to upsert the user — gate has passed.
+  // In Razorpay mode, skip bumping last_registered_at for existing users until
+  // payment actually succeeds (DB trigger bumps it on confirmation), so
+  // abandoned checkouts don't float someone to the top of People → Everyone.
   let userId: string;
   if (existingUser) {
     userId = existingUser.id;
+    const userUpdate: Record<string, unknown> = { name, email };
+    if (!razorpayActive) userUpdate.last_registered_at = new Date().toISOString();
     await supabase
       .from('users')
-      .update({ name, email, last_registered_at: new Date().toISOString() })
+      .update(userUpdate)
       .eq('id', userId);
   } else {
     const { data: newUser, error: userError } = await supabase
@@ -317,7 +325,6 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
   // Public callers never verify a positive payment. In Razorpay mode, paid
   // registrations start as a short-lived hold and confirm automatically via
   // /api/payments/verify or Razorpay webhooks.
-  const razorpayActive = isRazorpayEnabled(env);
   const needsRazorpay = razorpayActive && totalAmount > 0;
   const channel: 'web' | 'mcp' = body.channel === 'mcp' ? 'mcp' : 'web';
   const holdTtlMs = channel === 'mcp' ? MCP_LINK_TTL_MS : WEB_HOLD_TTL_MS;
@@ -433,6 +440,17 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
           throw new Error('Failed to persist payment order');
         }
 
+        await advanceCheckoutLead(supabase, {
+          phone,
+          eventId: body.event_id,
+          step: 'checkout_started',
+          name,
+          email,
+          seats,
+          checkoutAmountInr: totalAmount,
+          source: source ? { utm_source: source } : null,
+        });
+
         // Send a payment-link email for MCP bookings so the user also has the link in their inbox.
         const customQuestionsForEmail = customQuestions
           .filter((q) => {
@@ -508,6 +526,17 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
       if (orderErr || !orderRow) {
         throw new Error('Failed to persist payment order');
       }
+
+      await advanceCheckoutLead(supabase, {
+        phone,
+        eventId: body.event_id,
+        step: 'checkout_started',
+        name,
+        email,
+        seats,
+        checkoutAmountInr: totalAmount,
+        source: source ? { utm_source: source } : null,
+      });
 
       const siteUrl = (env.BGC_SITE_URL || 'https://boardgamecompany.in').replace(/\/$/, '');
       return jsonResponse({

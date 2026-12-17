@@ -9,6 +9,8 @@ import { isRazorpayEnabled } from '../razorpay';
 import { createPaymentLinkForEntity } from './payments';
 import { sendGuildPurchaseEmailTracked } from '../email';
 import { currentBangaloreDate } from '../finance-date';
+import { isAbandonedCheckoutGuildMember } from '../lead-steps';
+import { releaseExpiredPaymentHolds } from '../payment-holds';
 
 const MEMBER_SELECT = `*, users:user_id(name, phone, email), plan:guild_plans(${PLAN_COLUMNS})`;
 
@@ -54,8 +56,10 @@ function validateGM(p: Partial<Record<GMField, unknown>>): string | null {
 
 export async function handleListGuildMembers(url: URL, env: Env): Promise<Response> {
   const supabase = getSupabase(env);
+  await releaseExpiredPaymentHolds(supabase);
   const status = url.searchParams.get('status');
   const tier = url.searchParams.get('tier');
+  const includeAbandoned = url.searchParams.get('include_abandoned') === '1';
 
   let q = supabase
     .from('guild_path_members')
@@ -67,7 +71,11 @@ export async function handleListGuildMembers(url: URL, env: Env): Promise<Respon
   const { data, error } = await q;
   if (error) return jsonResponse({ error: 'Failed to load guild members' }, 500);
 
-  const members = (data || []).map((m: any) => ({
+  const visible = includeAbandoned
+    ? (data || [])
+    : (data || []).filter((m: any) => !isAbandonedCheckoutGuildMember(m));
+
+  const members = visible.map((m: any) => ({
     id: m.id,
     user_id: m.user_id,
     tier: m.tier,

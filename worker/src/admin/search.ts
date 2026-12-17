@@ -2,6 +2,7 @@ import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
 import { adminPlanLabel, PLAN_COLUMNS } from '../guild-plans';
+import { isAbandonedCheckoutGuildMember, isAbandonedCheckoutRegistration } from '../lead-steps';
 
 export type Query = { kind: 'phone' | 'text'; value: string };
 
@@ -78,10 +79,10 @@ export async function handleSearch(request: Request, env: Env): Promise<Response
   const [regsRes, usersRes, eventsRes, payByRefRes] = await Promise.all([
     supabase
       .from('registrations')
-      .select('id, name, phone, email, event_id, seats, total_amount, discount_applied, payment_status, email_status, email_sent_at, email_error, created_at, events(name, date)')
+      .select('id, name, phone, email, event_id, seats, total_amount, discount_applied, payment_status, cancellation_reason, razorpay_payment_id, source, email_status, email_sent_at, email_error, created_at, events(name, date)')
       .or(filter)
       .order('created_at', { ascending: false })
-      .limit(10),
+      .limit(25),
     supabase
       .from('users')
       .select('id, name, phone, email, last_registered_at')
@@ -110,20 +111,23 @@ export async function handleSearch(request: Request, env: Env): Promise<Response
     return jsonResponse({ error: 'Search failed' }, 500);
   }
 
-  const regs: SearchResults['registrations'] = (regsRes.data || []).map((r: any) => ({
-    id: r.id, name: r.name, phone: r.phone, email: r.email ?? null,
-    event_id: r.event_id,
-    event_name: r.events?.name ?? null,
-    event_date: r.events?.date ?? null,
-    seats: r.seats ?? 1,
-    total_amount: r.total_amount ?? 0,
-    discount_applied: r.discount_applied ?? null,
-    payment_status: r.payment_status,
-    email_status: r.email_status ?? null,
-    email_sent_at: r.email_sent_at ?? null,
-    email_error: r.email_error ?? null,
-    created_at: r.created_at,
-  }));
+  const regs: SearchResults['registrations'] = (regsRes.data || [])
+    .filter((r: any) => !isAbandonedCheckoutRegistration(r))
+    .slice(0, 10)
+    .map((r: any) => ({
+      id: r.id, name: r.name, phone: r.phone, email: r.email ?? null,
+      event_id: r.event_id,
+      event_name: r.events?.name ?? null,
+      event_date: r.events?.date ?? null,
+      seats: r.seats ?? 1,
+      total_amount: r.total_amount ?? 0,
+      discount_applied: r.discount_applied ?? null,
+      payment_status: r.payment_status,
+      email_status: r.email_status ?? null,
+      email_sent_at: r.email_sent_at ?? null,
+      email_error: r.email_error ?? null,
+      created_at: r.created_at,
+    }));
 
   const users: SearchResults['users'] = (usersRes.data || []) as SearchResults['users'];
   const events: SearchResults['events'] = (eventsRes.data || []) as SearchResults['events'];
@@ -137,9 +141,9 @@ export async function handleSearch(request: Request, env: Env): Promise<Response
     userIds.length > 0
       ? supabase
           .from('guild_path_members')
-          .select(`id, user_id, tier, status, expires_at, never_expires, users(name, phone), plan:guild_plans(${PLAN_COLUMNS})`)
+          .select(`id, user_id, tier, status, expires_at, never_expires, source, cancellation_reason, razorpay_payment_id, users(name, phone), plan:guild_plans(${PLAN_COLUMNS})`)
           .in('user_id', userIds)
-          .limit(10)
+          .limit(20)
       : Promise.resolve({ data: [], error: null }),
     regIds.length > 0
       ? supabase
@@ -153,7 +157,10 @@ export async function handleSearch(request: Request, env: Env): Promise<Response
 
   if (guildRes.error) return jsonResponse({ error: 'Search failed' }, 500);
 
-  guild = (guildRes.data || []).map((g: any) => ({
+  guild = (guildRes.data || [])
+    .filter((g: any) => !isAbandonedCheckoutGuildMember(g))
+    .slice(0, 10)
+    .map((g: any) => ({
     id: g.id,
     user_id: g.user_id,
     name: g.users?.name ?? null,

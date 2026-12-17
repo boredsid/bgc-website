@@ -21,10 +21,18 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { PaymentDetailsFields, type PaymentDetailsValue } from '@/components/PaymentDetailsFields';
-import { FilterPills, PageHeader } from '@/components/fr';
+import { FilterPills, PageHeader, StatusChip } from '@/components/fr';
 import { useWhoAmI } from '@/lib/whoami';
 import { useSummary } from '@/lib/summary';
 import { copyWhatsAppBroadcast, formatPhoneDisplay, whatsappDirectUrl } from '@/lib/whatsapp';
+import {
+  dropOffWhatsappMessage,
+  isCheckoutDropOff,
+  leadDetailParts,
+  leadStepMeta,
+  sortLeadsByStageThenRecency,
+  type LeadStep,
+} from '@/lib/leadSteps';
 import { toast } from 'sonner';
 import type { FinanceAccount, FinanceCategory } from '@/lib/types';
 
@@ -35,7 +43,9 @@ interface Lead {
   email: string | null;
   seats: number | null;
   event_id: string;
-  last_step: 'phone_entered' | 'name_entered' | 'details_entered';
+  last_step: LeadStep;
+  checkout_amount_inr?: number | null;
+  payment_error?: string | null;
   source: Record<string, unknown> | null;
   converted_at: string | null;
   junk_at: string | null;
@@ -45,6 +55,7 @@ interface Lead {
 }
 
 type DropOffTab = 'week' | 'later' | 'waitlist' | 'past';
+type StageFilter = 'all' | 'checkout';
 
 /** End of the 7th calendar day from now in Bangalore time (Asia/Kolkata). */
 function endOfThisWeekIstMs(): number {
@@ -66,12 +77,6 @@ function relativeTime(iso: string): string {
   return `${d} days ago`;
 }
 
-function stepLabel(step: Lead['last_step']): string {
-  if (step === 'details_entered') return 'At payment';
-  if (step === 'name_entered') return 'Filled details';
-  return 'Only a number';
-}
-
 function shortEventDate(iso?: string | null): string {
   if (!iso) return '';
   const d = new Date(iso);
@@ -86,6 +91,7 @@ export default function Leads() {
   const { summary } = useSummary();
 
   const [tab, setTab] = useState<DropOffTab>('week');
+  const [stageFilter, setStageFilter] = useState<StageFilter>('all');
   const [leads, setLeads] = useState<Lead[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -148,14 +154,16 @@ export default function Leads() {
     const later: Lead[] = [];
     const past: Lead[] = [];
     for (const l of leads) {
-      if (l.waitlist_at) {
-        wl.push(l);
-        continue;
-      }
       const startMs = l.events?.date ? Date.parse(l.events.date) : NaN;
       const endMs = l.events?.ends_at
         ? Date.parse(l.events.ends_at)
         : startMs;
+      if (l.waitlist_at) {
+        // Hide waitlisted players once the event has already ended.
+        if (!Number.isNaN(endMs) && endMs < now) continue;
+        wl.push(l);
+        continue;
+      }
       if (Number.isNaN(endMs) || endMs < now) {
         past.push(l);
       } else if (startMs <= weekEndMs) {
@@ -167,8 +175,20 @@ export default function Leads() {
     return { weekDropOffs: week, laterDropOffs: later, waitlistLeads: wl, pastDropOffs: past };
   }, [leads]);
 
+  const activeTabDropOffs = useMemo(
+    () => (tab === 'past' ? pastDropOffs : tab === 'later' ? laterDropOffs : weekDropOffs),
+    [tab, weekDropOffs, laterDropOffs, pastDropOffs],
+  );
+
+  const checkoutCountInTab = useMemo(
+    () => activeTabDropOffs.filter((l) => isCheckoutDropOff(l.last_step)).length,
+    [activeTabDropOffs],
+  );
+
   const dropOffGroupsForTab = useMemo(() => {
-    const list = tab === 'past' ? pastDropOffs : tab === 'later' ? laterDropOffs : weekDropOffs;
+    const list = stageFilter === 'checkout' && checkoutCountInTab > 0
+      ? activeTabDropOffs.filter((l) => isCheckoutDropOff(l.last_step))
+      : activeTabDropOffs;
     const map = new Map<string, { eventId: string; eventName: string; eventDate: string | null; items: Lead[] }>();
     for (const l of list) {
       const existing = map.get(l.event_id) ?? {
@@ -180,14 +200,19 @@ export default function Leads() {
       existing.items.push(l);
       map.set(l.event_id, existing);
     }
-    return [...map.values()].sort((a, b) => {
-      const da = a.eventDate ? Date.parse(a.eventDate) : 0;
-      const db = b.eventDate ? Date.parse(b.eventDate) : 0;
-      return tab === 'past' ? db - da : da - db;
-    });
-  }, [tab, weekDropOffs, laterDropOffs, pastDropOffs]);
+    return [...map.values()]
+      .map((g) => ({ ...g, items: sortLeadsByStageThenRecency(g.items) }))
+      .sort((a, b) => {
+        const da = a.eventDate ? Date.parse(a.eventDate) : 0;
+        const db = b.eventDate ? Date.parse(b.eventDate) : 0;
+        return tab === 'past' ? db - da : da - db;
+      });
+  }, [tab, activeTabDropOffs, stageFilter, checkoutCountInTab]);
 
-  const needsYouGroups = summary?.needs_you?.drop_off_groups ?? [];
+  const needsYouGroups = useMemo(
+    () => (summary?.needs_you?.drop_off_groups ?? []).filter((g) => g.is_full),
+    [summary],
+  );
 
   async function markJunk(id: string) {
     try {
@@ -201,7 +226,14 @@ export default function Leads() {
 
   function openConvert(lead: Lead) {
     if (!isGuest) {
-      navigate(`/bookings/new?event_id=${encodeURIComponent(lead.event_id)}&phone=${encodeURIComponent(lead.phone)}`);
+      const qs = new URLSearchParams({
+        event_id: lead.event_id,
+        phone: lead.phone,
+      });
+      if (lead.name) qs.set('name', lead.name);
+      if (lead.email) qs.set('email', lead.email);
+      if (lead.seats && lead.seats > 1) qs.set('seats', String(lead.seats));
+      navigate(`/bookings/new?${qs.toString()}`);
       return;
     }
     setConvertLead(lead);
@@ -297,11 +329,27 @@ export default function Leads() {
         }
       />
 
-      <FilterPills
-        items={filterItems}
-        value={tab}
-        onChange={(v) => setTab(v as DropOffTab)}
-      />
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <FilterPills
+          items={filterItems}
+          value={tab}
+          onChange={(v) => {
+            setTab(v as DropOffTab);
+            setStageFilter('all');
+          }}
+        />
+        {tab !== 'waitlist' && checkoutCountInTab > 0 && (
+          <FilterPills<StageFilter>
+            ariaLabel="Drop-off stage"
+            value={stageFilter}
+            onChange={setStageFilter}
+            options={[
+              { value: 'all', label: 'All stages', count: activeTabDropOffs.length },
+              { value: 'checkout', label: 'Reached checkout', count: checkoutCountInTab },
+            ]}
+          />
+        )}
+      </div>
 
       {/* Orange Needs-you callout for full-event drop-offs */}
       {!isGuest && tab === 'week' && needsYouGroups.length > 0 && (
@@ -431,7 +479,12 @@ export default function Leads() {
                             Show {group.items.length} {group.items.length === 1 ? 'person' : 'people'}
                           </div>
                           <div className="text-sm text-[#5E574C]">
-                            {group.items.filter((i) => i.last_step === 'details_entered').length} reached payment
+                            {(() => {
+                              const checkoutCount = group.items.filter((i) => isCheckoutDropOff(i.last_step)).length;
+                              return checkoutCount > 0
+                                ? `${checkoutCount} reached checkout`
+                                : `${group.items.length} stopped on the form`;
+                            })()}
                           </div>
                         </div>
                         <ChevronRight className="w-4 h-4 text-[#5E574C]" />
@@ -449,21 +502,20 @@ export default function Leads() {
                           </button>
                         )}
                         {group.items.map((l) => {
-                          const wa = whatsappDirectUrl(
-                            l.phone,
-                            `Hi${l.name ? ` ${l.name.split(' ')[0]}` : ''}! Saw you started signing up for ${group.eventName} at Board Game Company — anything we can help with?`,
-                          );
+                          const meta = leadStepMeta(l.last_step);
+                          const detailParts = leadDetailParts(l);
+                          const wa = whatsappDirectUrl(l.phone, dropOffWhatsappMessage(l, group.eventName));
                           return (
-                            <div key={l.id} className="fr-row justify-between">
-                              <div className="min-w-0 flex-1">
-                                <div className="font-semibold text-[16px] text-[#1A1A1A] truncate">
-                                  {l.name || formatPhoneDisplay(l.phone)}
+                            <div key={l.id} className="fr-row justify-between gap-3">
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-semibold text-[16px] text-[#1A1A1A] truncate">
+                                    {l.name || formatPhoneDisplay(l.phone)}
+                                  </span>
+                                  <StatusChip tone={meta.tone}>{meta.label}</StatusChip>
                                 </div>
                                 <div className="text-sm text-[#5E574C]">
-                                  {stepLabel(l.last_step)}
-                                  {l.seats ? ` · ${l.seats} seat${l.seats === 1 ? '' : 's'}` : ''}
-                                  {' · '}
-                                  {relativeTime(l.created_at)}
+                                  {[...detailParts, relativeTime(l.created_at)].join(' · ')}
                                 </div>
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">

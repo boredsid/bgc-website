@@ -8,6 +8,12 @@ import { useSummary } from '@/lib/summary';
 import { formatINR, formatPaise } from '@/lib/currency';
 import { formatEventDateLabel as formatEventDate } from '@/lib/eventDate';
 import { copyWhatsAppBroadcast, formatPhoneDisplay, whatsappDirectUrl } from '@/lib/whatsapp';
+import {
+  dropOffWhatsappMessage,
+  leadDetailParts,
+  leadStepMeta,
+  sortLeadsByStageThenRecency,
+} from '@/lib/leadSteps';
 import { DateStub, FilterPills, PageHeader, SeatTrack, StatusChip } from '@/components/fr';
 import { NeedsYouSection } from '@/components/fr/NeedsYouSection';
 import { RelativeDate } from '@/components/RelativeDate';
@@ -29,8 +35,11 @@ interface LeadRow {
   id: string;
   phone: string;
   name: string | null;
+  email?: string | null;
   seats: number | null;
   last_step: string | null;
+  checkout_amount_inr?: number | null;
+  payment_error?: string | null;
   waitlist_at: string | null;
   created_at: string;
 }
@@ -79,7 +88,7 @@ export default function EventDetail() {
   const [txns, setTxns] = useState<FinanceTransaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [guestSearch, setGuestSearch] = useState('');
-  const [guestFilter, setGuestFilter] = useState<'all' | 'confirmed' | 'pending' | 'cancelled'>('all');
+  const [guestFilter, setGuestFilter] = useState<'active' | 'confirmed' | 'pending' | 'cancelled'>('active');
 
   const refresh = useCallback(() => {
     if (!id) return;
@@ -112,6 +121,7 @@ export default function EventDetail() {
   const confirmedRegs = regs.filter((r) => r.payment_status === 'confirmed');
   const pendingRegs = regs.filter((r) => r.payment_status === 'pending');
   const cancelledRegs = regs.filter((r) => r.payment_status === 'cancelled');
+  const activeRegs = regs.filter((r) => r.payment_status !== 'cancelled');
 
   const bookedSeats = confirmedRegs.reduce((s, r) => s + r.seats, 0);
   const payingSeats = pendingRegs.reduce((s, r) => s + r.seats, 0);
@@ -126,13 +136,21 @@ export default function EventDetail() {
   const guildFreeSeats = Math.max(0, freeSeats - hostSeats - replaySeats);
   const heldPaise = eventLatePayments.reduce((s, p) => s + Math.max(0, p.amount_paise - (p.convenience_fee_paise || 0)), 0);
 
-  const dropOffs = leads.filter((l) => !l.waitlist_at);
-  const waitlist = leads.filter((l) => Boolean(l.waitlist_at));
+  const isPastEvent = event ? Date.parse(event.ends_at || event.date) < Date.now() : false;
+  const dropOffs = useMemo(
+    () => sortLeadsByStageThenRecency(leads.filter((l) => !l.waitlist_at)),
+    [leads],
+  );
+  const waitlist = useMemo(
+    () => (isPastEvent ? [] : leads.filter((l) => Boolean(l.waitlist_at))),
+    [leads, isPastEvent],
+  );
 
   const filteredGuests = useMemo(() => {
     const q = guestSearch.trim().toLowerCase();
     return regs.filter((r) => {
-      if (guestFilter !== 'all' && r.payment_status !== guestFilter) return false;
+      if (guestFilter === 'active' && r.payment_status === 'cancelled') return false;
+      if (guestFilter !== 'active' && r.payment_status !== guestFilter) return false;
       if (q && !r.name.toLowerCase().includes(q) && !r.phone.includes(q.replace(/\D/g, '') || q)) return false;
       return true;
     });
@@ -426,7 +444,7 @@ export default function EventDetail() {
                   </button>
                 </div>
 
-                {regs.length === 0 ? (
+                {activeRegs.length === 0 ? (
                   <div className="fr-card p-6 text-center text-[#5E574C]">No bookings yet.</div>
                 ) : (
                   <table className="fr-tbl text-[15px]">
@@ -439,7 +457,7 @@ export default function EventDetail() {
                       </tr>
                     </thead>
                     <tbody>
-                      {regs.slice(0, 6).map((r) => (
+                      {activeRegs.slice(0, 6).map((r) => (
                         <tr key={r.id} className="hover:bg-[#FBF7F1]">
                           <td className="font-semibold">
                             <Link to={`/bookings/${r.id}`} className="hover:underline">
@@ -561,7 +579,7 @@ export default function EventDetail() {
                   value={guestFilter}
                   onChange={setGuestFilter}
                   options={[
-                    { value: 'all', label: 'All', count: regs.length },
+                    { value: 'active', label: 'Active', count: activeRegs.length },
                     { value: 'confirmed', label: 'Confirmed', count: confirmedRegs.length },
                     { value: 'pending', label: 'Paying', count: pendingRegs.length },
                     { value: 'cancelled', label: 'Cancelled', count: cancelledRegs.length },
@@ -675,20 +693,28 @@ export default function EventDetail() {
                   </Button>
                 </div>
                 <div className="fr-card overflow-hidden">
-                  {dropOffs.map((l) => (
-                    <div key={l.id} className="fr-row">
-                      <div className="flex-1 min-w-0">
-                        <div className="font-semibold">{l.name || formatPhoneDisplay(l.phone)}</div>
-                        <div className="text-[14px] text-[#5E574C]">
-                          {l.last_step === 'payment_viewed' ? 'At payment' : l.name ? 'Filled details' : 'Only a number'}
-                          {l.seats ? ` · ${l.seats} ${l.seats === 1 ? 'seat' : 'seats'}` : ''} · <RelativeDate iso={l.created_at} />
+                  {dropOffs.map((l) => {
+                    const meta = leadStepMeta(l.last_step);
+                    const detailParts = leadDetailParts(l);
+                    const wa = whatsappDirectUrl(l.phone, dropOffWhatsappMessage(l, event.name));
+                    return (
+                      <div key={l.id} className="fr-row gap-3">
+                        <div className="flex-1 min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-semibold">{l.name || formatPhoneDisplay(l.phone)}</span>
+                            <StatusChip tone={meta.tone}>{meta.label}</StatusChip>
+                          </div>
+                          <div className="text-[14px] text-[#5E574C]">
+                            {detailParts.length > 0 ? `${detailParts.join(' · ')} · ` : ''}
+                            <RelativeDate iso={l.created_at} />
+                          </div>
                         </div>
+                        <Button asChild variant="outline" size="sm">
+                          <a href={wa} target="_blank" rel="noreferrer">WhatsApp</a>
+                        </Button>
                       </div>
-                      <Button asChild variant="outline" size="sm">
-                        <a href={whatsappDirectUrl(l.phone)} target="_blank" rel="noreferrer">WhatsApp</a>
-                      </Button>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </section>
             )}

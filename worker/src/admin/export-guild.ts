@@ -2,6 +2,7 @@ import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { toCsv } from './csv';
 import { adminPlanLabel, PLAN_COLUMNS, type GuildPlan } from '../guild-plans';
+import { isAbandonedCheckoutGuildMember } from '../lead-steps';
 
 export interface GuildRow {
   id: string;
@@ -42,6 +43,7 @@ export async function handleExportGuildMembers(request: Request, env: Env): Prom
   const status = url.searchParams.get('status');
   const tier = url.searchParams.get('tier');
   const ids = url.searchParams.get('ids')?.split(',').filter(Boolean);
+  const includeAbandoned = url.searchParams.get('include_abandoned') === '1';
 
   const supabase = getSupabase(env);
   let q = supabase
@@ -55,7 +57,11 @@ export async function handleExportGuildMembers(request: Request, env: Env): Prom
   const { data, error } = await q;
   if (error) return new Response(JSON.stringify({ error: 'Failed to load' }), { status: 500 });
 
-  const { headers, rows } = flattenGuildMembers((data || []) as unknown as GuildRow[]);
+  const filtered = includeAbandoned || (ids && ids.length > 0)
+    ? (data || [])
+    : (data || []).filter((m: any) => !isAbandonedCheckoutGuildMember(m));
+
+  const { headers, rows } = flattenGuildMembers(filtered as unknown as GuildRow[]);
   const csv = toCsv(headers, rows);
   const filename = `guild-members-${new Date().toISOString().slice(0, 10)}.csv`;
   return new Response(csv, {

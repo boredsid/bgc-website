@@ -2,6 +2,8 @@ import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
 import { PLAN_COLUMNS } from '../guild-plans';
+import { isAbandonedCheckoutRegistration, isCheckoutLeadStep } from '../lead-steps';
+import { releaseExpiredPaymentHolds } from '../payment-holds';
 
 function shortPlanName(plan: { name?: string | null } | null | undefined, tier: string | null | undefined): string {
   if (plan?.name) return plan.name;
@@ -104,6 +106,7 @@ export function aggregateRegistrations(event: EventRow, regs: RegRow[], guildUse
 
 export async function handleSummary(env: Env): Promise<Response> {
   const supabase = getSupabase(env);
+  await releaseExpiredPaymentHolds(supabase);
   const now = new Date();
   const nowIso = now.toISOString();
 
@@ -124,10 +127,10 @@ export async function handleSummary(env: Env): Promise<Response> {
   if (eventIds.length > 0) {
     const { data: rData, error: rErr } = await supabase
       .from('registrations')
-      .select('id, event_id, user_id, seats, total_amount, payment_status, custom_answers, is_community_host')
+      .select('id, event_id, user_id, phone, seats, total_amount, payment_status, cancellation_reason, razorpay_payment_id, source, custom_answers, is_community_host')
       .in('event_id', eventIds);
     if (rErr) return jsonResponse({ error: 'Failed to load registrations' }, 500);
-    regs = rData || [];
+    regs = (rData || []).filter((r: any) => !isAbandonedCheckoutRegistration(r));
   }
 
   const today = nowIso.split('T')[0];
@@ -182,7 +185,7 @@ export async function handleSummary(env: Env): Promise<Response> {
       .limit(10),
     supabase
       .from('leads')
-      .select('id, phone, name, seats, event_id, last_step, waitlist_at, created_at, events(id, name, date, ends_at, capacity, is_published)')
+      .select('id, phone, name, seats, event_id, last_step, checkout_amount_inr, payment_error, waitlist_at, created_at, events(id, name, date, ends_at, capacity, is_published)')
       .is('converted_at', null)
       .is('junk_at', null)
       .gte('created_at', fourteenDaysAgoIso)
@@ -222,12 +225,26 @@ export async function handleSummary(env: Env): Promise<Response> {
 
   const openDisputes = (disputesRes.data || []) as Array<any>;
 
-  // Group unconverted leads (non-waitlist) by upcoming event for "Needs you" drop-offs
+  // Group unconverted leads (non-waitlist) by upcoming event for "Needs you" drop-offs.
+  // Exclude leads whose (phone, event_id) currently has an active paying/confirmed
+  // registration so someone mid-checkout isn't treated as a drop-off yet, and only
+  // count waitlist entries for events that haven't ended yet.
+  const activeRegKeys = new Set<string>(
+    regs
+      .filter((r: any) => r.payment_status !== 'cancelled' && r.phone && r.event_id)
+      .map((r: any) => `${r.phone}|${r.event_id}`),
+  );
   const leadsList = (openLeadsRes.data || []) as Array<any>;
-  const waitlistCount = leadsList.filter((l) => Boolean(l.waitlist_at)).length;
-  const openDropOffs = leadsList.filter((l) => !l.waitlist_at);
+  const waitlistCount = leadsList.filter((l) => {
+    if (!l.waitlist_at) return false;
+    const endIso = l.events?.ends_at || l.events?.date;
+    return Boolean(endIso && endIso >= nowIso);
+  }).length;
+  const openDropOffs = leadsList.filter(
+    (l) => !l.waitlist_at && !activeRegKeys.has(`${l.phone}|${l.event_id}`),
+  );
 
-  const dropOffMap = new Map<string, { event_id: string; event_name: string; event_date: string; is_full: boolean; leads: Array<{ id: string; name: string | null; phone: string; seats: number | null; last_step: string | null; created_at: string }> }>();
+  const dropOffMap = new Map<string, { event_id: string; event_name: string; event_date: string; is_full: boolean; checkout_count: number; leads: Array<{ id: string; name: string | null; phone: string; seats: number | null; last_step: string | null; created_at: string }> }>();
   for (const lead of openDropOffs) {
     if (!lead.event_id || !lead.events) continue;
     const card = upcomingById.get(lead.event_id);
@@ -240,10 +257,12 @@ export async function handleSummary(env: Env): Promise<Response> {
         event_name: card.event.name,
         event_date: card.event.date,
         is_full: isFull,
+        checkout_count: 0,
         leads: [],
       };
       dropOffMap.set(lead.event_id, group);
     }
+    if (isCheckoutLeadStep(lead.last_step)) group.checkout_count += 1;
     group.leads.push({
       id: lead.id,
       name: lead.name ?? null,

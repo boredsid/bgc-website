@@ -2,8 +2,8 @@
 import type { Env } from './index';
 import { getSupabase } from './supabase';
 import { sanitizePhone, jsonResponse } from './validation';
+import { isCheckoutLeadStep, maxLeadStep, PUBLIC_LEAD_STEPS, type LeadStep } from './lead-steps';
 
-const VALID_STEPS = new Set(['phone_entered', 'name_entered', 'details_entered']);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Best-effort, per-isolate dedup of debounce-storms. Map(`${phone}|${event_id}` -> last ms).
@@ -63,7 +63,7 @@ export async function handleLead(request: Request, env: Env): Promise<Response> 
   if (!UUID_RE.test(eventId)) return jsonResponse({ error: 'Invalid event id' }, 400);
 
   const lastStep = body.last_step || '';
-  if (!VALID_STEPS.has(lastStep)) return jsonResponse({ error: 'Invalid last_step' }, 400);
+  if (!PUBLIC_LEAD_STEPS.has(lastStep)) return jsonResponse({ error: 'Invalid last_step' }, 400);
 
   // Rate-limit drop
   const key = `${phone}|${eventId}`;
@@ -81,18 +81,20 @@ export async function handleLead(request: Request, env: Env): Promise<Response> 
     return jsonResponse({ error: 'Invalid event id' }, 400);
   }
 
-  // Skip if already converted.
+  // Skip if already converted or already past the form into checkout (e.g. a
+  // delayed beforeunload beacon from the browser must never downgrade a checkout lead).
   const { data: existing } = await supabase
     .from('leads')
-    .select('converted_at')
+    .select('converted_at, last_step')
     .eq('phone', phone)
     .eq('event_id', eventId)
     .maybeSingle();
 
-  if (existing && existing.converted_at) {
+  if (existing && (existing.converted_at || isCheckoutLeadStep(existing.last_step))) {
     return jsonResponse({ ok: true });
   }
 
+  const effectiveStep = maxLeadStep(existing?.last_step, lastStep as LeadStep);
   const name = typeof body.name === 'string' ? body.name.trim().slice(0, 200) : null;
   const source = body.source && typeof body.source === 'object' ? body.source : null;
   const userAgent = typeof body.user_agent === 'string' ? body.user_agent.slice(0, 500) : null;
@@ -100,7 +102,7 @@ export async function handleLead(request: Request, env: Env): Promise<Response> 
   const row: Record<string, unknown> = {
     phone,
     event_id: eventId,
-    last_step: lastStep,
+    last_step: effectiveStep,
     updated_at: new Date().toISOString(),
   };
   if (name) row.name = name;

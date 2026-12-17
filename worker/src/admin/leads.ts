@@ -1,10 +1,55 @@
 // worker/src/admin/leads.ts
+import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
+import { releaseExpiredPaymentHolds } from '../payment-holds';
 
 const DEFAULT_WINDOW_DAYS = 30;
 const LIST_LIMIT = 500;
+
+async function filterAdminLeads(
+  supabase: SupabaseClient,
+  rows: Array<any>,
+  opts: { includePastWaitlist: boolean },
+): Promise<Array<any>> {
+  const nowMs = Date.now();
+  // 1. Hide waitlisted entries for events that have already ended (unless explicitly requested).
+  let out = rows.filter((l) => {
+    if (!l.waitlist_at || opts.includePastWaitlist) return true;
+    const endIso = l.events?.ends_at || l.events?.date;
+    if (!endIso) return true;
+    const endMs = Date.parse(endIso);
+    return Number.isNaN(endMs) || endMs >= nowMs;
+  });
+
+  // 2. Hide open drop-offs while the visitor currently holds an active
+  //    pending/confirmed registration for the same (phone, event_id) — e.g.
+  //    during their live 15-minute Razorpay checkout window.
+  const openDropOffs = out.filter((l) => !l.waitlist_at && !l.converted_at && l.phone && l.event_id);
+  if (openDropOffs.length > 0) {
+    const phones = Array.from(new Set(openDropOffs.map((l) => l.phone)));
+    const eventIds = Array.from(new Set(openDropOffs.map((l) => l.event_id)));
+    try {
+      const { data: activeRegs } = await supabase
+        .from('registrations')
+        .select('phone, event_id')
+        .in('phone', phones)
+        .in('event_id', eventIds)
+        .neq('payment_status', 'cancelled');
+      if (Array.isArray(activeRegs) && activeRegs.length > 0) {
+        const activeKeys = new Set(activeRegs.map((r: any) => `${r.phone}|${r.event_id}`));
+        out = out.filter(
+          (l) => Boolean(l.waitlist_at) || Boolean(l.converted_at) || !activeKeys.has(`${l.phone}|${l.event_id}`),
+        );
+      }
+    } catch {
+      // Fail soft for minimal mocks / transient lookup errors.
+    }
+  }
+
+  return out;
+}
 
 function applyListFilters(query: any, url: URL) {
   const includeConverted = url.searchParams.get('include_converted') === '1';
@@ -36,11 +81,13 @@ function applyListFilters(query: any, url: URL) {
 // ever sees leads for events they're authorised for.
 export async function handleListLeads(request: Request, env: Env, eventScope?: string[]): Promise<Response> {
   const supabase = getSupabase(env);
+  await releaseExpiredPaymentHolds(supabase);
   const url = new URL(request.url);
+  const includePastWaitlist = url.searchParams.get('include_past') === '1';
 
   let query = supabase
     .from('leads')
-    .select('id, phone, name, email, seats, event_id, last_step, source, user_agent, converted_at, registration_id, junk_at, waitlist_at, created_at, updated_at, events(name, date, ends_at)');
+    .select('id, phone, name, email, seats, event_id, last_step, checkout_amount_inr, payment_error, source, user_agent, converted_at, registration_id, junk_at, waitlist_at, created_at, updated_at, events(name, date, ends_at)');
 
   query = applyListFilters(query, url);
   if (eventScope) query = query.in('event_id', eventScope);
@@ -51,7 +98,8 @@ export async function handleListLeads(request: Request, env: Env, eventScope?: s
     : query.order('created_at', { ascending: false });
   const { data, error } = await sorted.limit(LIST_LIMIT);
   if (error) return jsonResponse({ error: 'Failed to load leads' }, 500);
-  return jsonResponse({ leads: data || [] });
+  const leads = await filterAdminLeads(supabase, data || [], { includePastWaitlist });
+  return jsonResponse({ leads });
 }
 
 export async function handleUpdateLead(id: string, request: Request, env: Env): Promise<Response> {
@@ -84,11 +132,13 @@ function csvEscape(v: unknown): string {
 
 export async function handleExportLeads(request: Request, env: Env): Promise<Response> {
   const supabase = getSupabase(env);
+  await releaseExpiredPaymentHolds(supabase);
   const url = new URL(request.url);
+  const includePastWaitlist = url.searchParams.get('include_past') === '1';
 
   let query = supabase
     .from('leads')
-    .select('id, phone, name, email, seats, event_id, last_step, source, converted_at, junk_at, waitlist_at, created_at, events(name)');
+    .select('id, phone, name, email, seats, event_id, last_step, checkout_amount_inr, payment_error, source, converted_at, junk_at, waitlist_at, created_at, events(name, date, ends_at)');
 
   query = applyListFilters(query, url);
   // Match the list view: waitlist-only exports are FIFO by join time so a
@@ -100,10 +150,11 @@ export async function handleExportLeads(request: Request, env: Env): Promise<Res
   const { data, error } = await sorted.limit(LIST_LIMIT);
   if (error) return new Response('Failed', { status: 500 });
 
-  const header = ['created_at', 'phone', 'name', 'email', 'seats', 'event', 'last_step', 'waitlist_at', 'source', 'converted_at', 'junk_at'];
-  const rows = (data || []).map((r: any) => [
+  const filtered = await filterAdminLeads(supabase, data || [], { includePastWaitlist });
+  const header = ['created_at', 'phone', 'name', 'email', 'seats', 'event', 'last_step', 'checkout_amount_inr', 'payment_error', 'waitlist_at', 'source', 'converted_at', 'junk_at'];
+  const rows = filtered.map((r: any) => [
     r.created_at, r.phone, r.name, r.email, r.seats, r.events?.name ?? '',
-    r.last_step, r.waitlist_at, r.source, r.converted_at, r.junk_at,
+    r.last_step, r.checkout_amount_inr, r.payment_error, r.waitlist_at, r.source, r.converted_at, r.junk_at,
   ].map(csvEscape).join(','));
 
   const csv = [header.join(','), ...rows].join('\n');

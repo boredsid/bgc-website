@@ -177,4 +177,70 @@ describe('handleLead', () => {
     expect(res2.status).toBe(200);
     expect(capture.upsertArg).toBeNull();
   });
+
+  it('never downgrades a checkout_started or payment_failed lead from a late form beacon', async () => {
+    const capture = { upsertArg: null as any, upsertOnConflict: null as any };
+    (getSupabase as any).mockReturnValue(buildSupabaseMock(
+      {
+        id: 'L2', phone: '9876543210', name: 'Anchal',
+        event_id: '11111111-1111-1111-1111-111111111111',
+        last_step: 'checkout_started',
+        converted_at: null,
+        junk_at: null,
+      },
+      capture,
+    ));
+    const req = new Request('http://localhost/api/lead', {
+      method: 'POST',
+      body: JSON.stringify({
+        phone: '9876543210',
+        name: 'Anchal',
+        event_id: '11111111-1111-1111-1111-111111111111',
+        last_step: 'name_entered',
+      }),
+    });
+    const res = await handleLead(req, mockEnv());
+    expect(res.status).toBe(200);
+    expect(capture.upsertArg).toBeNull();
+  });
+
+  it('never regresses details_entered back to name_entered', async () => {
+    const capture = { upsertArg: null as any, upsertOnConflict: null as any };
+    (getSupabase as any).mockReturnValue(buildSupabaseMock(
+      {
+        id: 'L3', phone: '9876543210', name: 'Asha',
+        event_id: '11111111-1111-1111-1111-111111111111',
+        last_step: 'details_entered',
+        converted_at: null,
+        junk_at: null,
+      },
+      capture,
+    ));
+    const req = new Request('http://localhost/api/lead', {
+      method: 'POST',
+      body: JSON.stringify({
+        phone: '9876543210',
+        name: 'Asha',
+        event_id: '11111111-1111-1111-1111-111111111111',
+        last_step: 'name_entered',
+      }),
+    });
+    const res = await handleLead(req, mockEnv());
+    expect(res.status).toBe(200);
+    expect(capture.upsertArg.last_step).toBe('details_entered');
+  });
+
+  it('rejects server-only checkout steps from public callers', async () => {
+    (getSupabase as any).mockReturnValue(buildSupabaseMock(null, { upsertArg: null, upsertOnConflict: null }));
+    const req = new Request('http://localhost/api/lead', {
+      method: 'POST',
+      body: JSON.stringify({
+        phone: '9876543210',
+        event_id: '11111111-1111-1111-1111-111111111111',
+        last_step: 'checkout_started',
+      }),
+    });
+    const res = await handleLead(req, mockEnv());
+    expect(res.status).toBe(400);
+  });
 });

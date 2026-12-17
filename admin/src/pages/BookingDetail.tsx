@@ -123,6 +123,16 @@ export default function BookingDetail() {
       ? { to: `/events/${event.id}/guests`, label: 'Guests' }
       : { to: '/bookings', label: 'Bookings' };
 
+  const isAbandonedUnpaid =
+    reg.payment_status === 'cancelled'
+    && !latestPayment
+    && !reg.razorpay_payment_id
+    && (
+      reg.cancellation_reason === 'payment_expired'
+      || reg.cancellation_reason === 'payment_failed'
+      || reg.cancellation_reason === 'user'
+    );
+
   const statusTone =
     reg.payment_status === 'confirmed'
       ? 'confirmed'
@@ -132,9 +142,15 @@ export default function BookingDetail() {
   const statusLabel =
     reg.payment_status === 'confirmed'
       ? 'Confirmed'
-      : reg.payment_status === 'cancelled'
-        ? 'Cancelled'
-        : 'Paying';
+      : isAbandonedUnpaid
+        ? reg.cancellation_reason === 'payment_failed'
+          ? 'Payment failed'
+          : reg.cancellation_reason === 'user'
+            ? 'Checkout cancelled'
+            : 'Checkout expired'
+        : reg.payment_status === 'cancelled'
+          ? 'Cancelled'
+          : 'Paying';
 
   const convenienceFeePaise = latestPayment?.convenience_fee_paise ?? reg.convenience_fee_paise ?? 0;
 
@@ -221,7 +237,17 @@ export default function BookingDetail() {
                 : reg.total_amount === 0
                   ? '₹0 (free / covered)'
                   : reg.payment_provider === 'razorpay'
-                    ? `Razorpay${latestPayment?.method ? ` · ${latestPayment.method.toUpperCase()}` : ''}${latestPayment?.captured_at ? ` · ${formatDateTimeIST(latestPayment.captured_at)}` : ''}`
+                    ? latestPayment && (latestPayment.status === 'captured' || latestPayment.status === 'refunded')
+                      ? `Razorpay${latestPayment.method ? ` · ${latestPayment.method.toUpperCase()}` : ''}${latestPayment.captured_at ? ` · ${formatDateTimeIST(latestPayment.captured_at)}` : ''}`
+                      : reg.payment_status === 'pending'
+                        ? 'Awaiting Razorpay payment'
+                        : reg.cancellation_reason === 'payment_expired'
+                          ? 'Never paid · checkout hold expired'
+                          : reg.cancellation_reason === 'payment_failed'
+                            ? 'Never paid · payment failed'
+                            : reg.payment_status === 'cancelled'
+                              ? 'Never paid'
+                              : 'Razorpay'
                     : reg.payment_method
                       ? `${reg.payment_method.toUpperCase()}${reg.paid_at ? ` · ${reg.paid_at}` : ''}`
                       : reg.payment_status === 'pending'

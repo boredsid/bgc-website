@@ -82,6 +82,62 @@ describe('handleListLeads', () => {
     await handleListLeads(req, mockEnv());
     expect(capture.filters).toContainEqual({ op: 'is', col: 'waitlist_at', val: null });
   });
+
+  it('hides waitlisted players for past events while keeping upcoming waitlists', async () => {
+    const capture: QueryCapture = { filters: [] };
+    const pastIso = new Date(Date.now() - 86400_000).toISOString();
+    const futureIso = new Date(Date.now() + 86400_000).toISOString();
+    (getSupabase as any).mockReturnValue(buildListMock([
+      {
+        id: 'WL_PAST', phone: '9000000001', name: 'Old Waitlist', event_id: 'E_OLD',
+        last_step: 'name_entered', waitlist_at: pastIso, converted_at: null, junk_at: null,
+        created_at: pastIso, events: { name: 'Past Event', date: pastIso, ends_at: pastIso },
+      },
+      {
+        id: 'WL_FUTURE', phone: '9000000002', name: 'Upcoming Waitlist', event_id: 'E_NEW',
+        last_step: 'name_entered', waitlist_at: pastIso, converted_at: null, junk_at: null,
+        created_at: pastIso, events: { name: 'Future Event', date: futureIso, ends_at: futureIso },
+      },
+    ], capture));
+
+    const res = await handleListLeads(new Request('http://localhost/api/admin/leads'), mockEnv());
+    expect(res.status).toBe(200);
+    const body = await res.json() as { leads: Array<{ id: string }> };
+    expect(body.leads.map((l) => l.id)).toEqual(['WL_FUTURE']);
+  });
+
+  it('hides open drop-offs while an active pending checkout hold exists for the same phone+event', async () => {
+    const futureIso = new Date(Date.now() + 86400_000).toISOString();
+    const leadsRows = [
+      {
+        id: 'L_PAYING', phone: '9000000001', name: 'Still Paying', event_id: 'E1',
+        last_step: 'checkout_started', waitlist_at: null, converted_at: null, junk_at: null,
+        created_at: futureIso, events: { name: 'Tabletop Tour', date: futureIso, ends_at: futureIso },
+      },
+      {
+        id: 'L_EXPIRED', phone: '9000000002', name: 'Abandoned', event_id: 'E1',
+        last_step: 'checkout_started', waitlist_at: null, converted_at: null, junk_at: null,
+        created_at: futureIso, events: { name: 'Tabletop Tour', date: futureIso, ends_at: futureIso },
+      },
+    ];
+    const leadsBuilder: any = {
+      select: () => leadsBuilder, is: () => leadsBuilder, eq: () => leadsBuilder,
+      not: () => leadsBuilder, gte: () => leadsBuilder, order: () => leadsBuilder,
+      limit: async () => ({ data: leadsRows, error: null }),
+    };
+    const regsBuilder: any = {
+      select: () => regsBuilder, in: () => regsBuilder,
+      neq: async () => ({ data: [{ phone: '9000000001', event_id: 'E1' }], error: null }),
+    };
+    (getSupabase as any).mockReturnValue({
+      from: (t: string) => (t === 'registrations' ? regsBuilder : leadsBuilder),
+    });
+
+    const res = await handleListLeads(new Request('http://localhost/api/admin/leads'), mockEnv());
+    expect(res.status).toBe(200);
+    const body = await res.json() as { leads: Array<{ id: string }> };
+    expect(body.leads.map((l) => l.id)).toEqual(['L_EXPIRED']);
+  });
 });
 
 describe('handleUpdateLead', () => {

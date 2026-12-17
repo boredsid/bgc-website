@@ -11,7 +11,7 @@ function mockEnv() {
 vi.mock('../supabase', () => ({ getSupabase: vi.fn() }));
 
 import { getSupabase } from '../supabase';
-import { handleUpdateRegistration } from './registrations';
+import { handleListRegistrations, handleUpdateRegistration } from './registrations';
 
 interface Prior {
   id: string;
@@ -189,5 +189,46 @@ describe('handleUpdateRegistration credit transitions', () => {
 
     const amountEdit = await handleUpdateRegistration('r7', patchReg('r7', { total_amount: 400 }), mockEnv());
     expect(amountEdit.status).toBe(409);
+  });
+});
+
+describe('handleListRegistrations abandoned checkout filtering', () => {
+  function mockList(rows: any[]) {
+    const builder: any = {
+      select: () => builder,
+      order: () => builder,
+      eq: () => builder,
+      then: (resolve: any) => resolve({ data: rows, error: null }),
+    };
+    (getSupabase as any).mockReturnValue({ from: () => builder });
+  }
+
+  it('hides unpaid self-serve abandoned Razorpay holds while keeping real bookings and admin cancellations', async () => {
+    mockList([
+      { id: 'confirmed_1', payment_status: 'confirmed', payment_provider: 'razorpay', razorpay_payment_id: 'pay_1', cancellation_reason: null, source: null },
+      { id: 'abandoned_exp', payment_status: 'cancelled', payment_provider: 'razorpay', razorpay_payment_id: null, cancellation_reason: 'payment_expired', source: null },
+      { id: 'abandoned_fail', payment_status: 'cancelled', payment_provider: 'razorpay', razorpay_payment_id: null, cancellation_reason: 'payment_failed', source: null },
+      { id: 'abandoned_user', payment_status: 'cancelled', payment_provider: 'razorpay', razorpay_payment_id: null, cancellation_reason: 'user', source: 'instagram' },
+      { id: 'real_cancel_paid', payment_status: 'cancelled', payment_provider: 'razorpay', razorpay_payment_id: 'pay_2', cancellation_reason: 'admin', source: null },
+      { id: 'real_cancel_manual', payment_status: 'cancelled', payment_provider: 'manual', razorpay_payment_id: null, cancellation_reason: null, source: null },
+      { id: 'admin_link_exp', payment_status: 'cancelled', payment_provider: 'razorpay', razorpay_payment_id: null, cancellation_reason: 'payment_expired', source: 'admin' },
+    ]);
+
+    const res = await handleListRegistrations(new URL('http://localhost/api/admin/registrations'), mockEnv());
+    expect(res.status).toBe(200);
+    const body = await res.json() as { registrations: Array<{ id: string }> };
+    expect(body.registrations.map((r) => r.id)).toEqual([
+      'confirmed_1',
+      'real_cancel_paid',
+      'real_cancel_manual',
+      'admin_link_exp',
+    ]);
+
+    const resAll = await handleListRegistrations(
+      new URL('http://localhost/api/admin/registrations?include_abandoned=1'),
+      mockEnv(),
+    );
+    const bodyAll = await resAll.json() as { registrations: Array<{ id: string }> };
+    expect(bodyAll.registrations).toHaveLength(7);
   });
 });

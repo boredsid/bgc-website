@@ -20,6 +20,7 @@ import {
   upsertAndReconcileSettlement,
 } from '../payment-holds';
 import { sendAdminPaymentAlertEmail } from '../email';
+import { advanceCheckoutLead } from '../lead-steps';
 
 interface RazorpayWebhookEnvelope {
   entity: 'event';
@@ -322,6 +323,33 @@ export async function handleRazorpayWebhook(
               .update({ status: 'attempted', updated_at: new Date().toISOString() })
               .eq('id', resolvedOrder.id)
               .eq('status', 'created');
+
+            // Mark the visitor's open lead as `payment_failed` with the short
+            // Razorpay error so if they don't recover within their 15-min hold,
+            // admins see a clear "Payment failed" badge in Drop-offs.
+            if (resolvedOrder.entity_type === 'registration' && resolvedOrder.registration_id) {
+              try {
+                const { data: reg } = await supabase
+                  .from('registrations')
+                  .select('phone, event_id, name, email, seats, total_amount, source')
+                  .eq('id', resolvedOrder.registration_id)
+                  .maybeSingle();
+                if (reg && reg.source !== 'admin' && reg.phone && reg.event_id) {
+                  await advanceCheckoutLead(supabase, {
+                    phone: reg.phone,
+                    eventId: reg.event_id,
+                    step: 'payment_failed',
+                    name: reg.name,
+                    email: reg.email,
+                    seats: reg.seats,
+                    checkoutAmountInr: reg.total_amount,
+                    paymentError: payment.error_description || payment.error_reason || null,
+                  });
+                }
+              } catch {
+                // Best-effort diagnostics — must never break webhook ack.
+              }
+            }
           }
         }
         await markEvent('processed');

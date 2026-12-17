@@ -2,6 +2,8 @@ import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
 import { aggregateRegistrations, type EventRow, type RegRow, type SummaryCard } from '../admin/summary';
+import { isAbandonedCheckoutRegistration } from '../lead-steps';
+import { releaseExpiredPaymentHolds } from '../payment-holds';
 
 // Guest-scoped dashboard summary: same per-event aggregation as the admin
 // dashboard, but limited to the events this guest is authorised for. No
@@ -11,6 +13,7 @@ export async function handleGuestSummary(env: Env, eventIds: string[]): Promise<
   if (eventIds.length === 0) return jsonResponse({ upcoming: [], past: [] });
 
   const supabase = getSupabase(env);
+  await releaseExpiredPaymentHolds(supabase);
   const nowIso = new Date().toISOString();
 
   const { data: events, error: evErr } = await supabase
@@ -28,11 +31,12 @@ export async function handleGuestSummary(env: Env, eventIds: string[]): Promise<
     .filter((e) => e.ends_at < nowIso)
     .sort((a, b) => b.date.localeCompare(a.date));
 
-  const { data: regs, error: rErr } = await supabase
+  const { data: rawRegs, error: rErr } = await supabase
     .from('registrations')
-    .select('id, event_id, user_id, seats, payment_status, custom_answers')
+    .select('id, event_id, user_id, seats, payment_status, cancellation_reason, razorpay_payment_id, source, custom_answers')
     .in('event_id', eventIds);
   if (rErr) return jsonResponse({ error: 'Failed to load registrations' }, 500);
+  const regs = (rawRegs || []).filter((r: any) => !isAbandonedCheckoutRegistration(r));
 
   const today = nowIso.split('T')[0];
   const { data: members } = await supabase

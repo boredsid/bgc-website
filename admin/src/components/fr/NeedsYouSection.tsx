@@ -220,7 +220,11 @@ export function NeedsYouSection({
                       ? `It is full now. Offer them ${g.suggested_event.name} on ${formatShortDate(g.suggested_event.date)}.`
                       : g.is_full
                         ? 'It is full now. Let them know about the next session.'
-                        : 'Started booking but didn’t finish.'}
+                        : (g.checkout_count ?? 0) > 0
+                          ? g.checkout_count === g.count
+                            ? `${g.checkout_count} reached checkout and didn’t finish payment.`
+                            : `${g.checkout_count} reached checkout · ${g.count - (g.checkout_count ?? 0)} stopped on the form.`
+                          : 'Started booking but didn’t finish.'}
                   </div>
                 </Link>
 

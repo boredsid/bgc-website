@@ -4,6 +4,7 @@ import { sanitizePhone, sanitizeEmail, sanitizeName, jsonResponse } from '../val
 import { getUserBalance, recordCreditEvent } from '../credits';
 import { adminPlanLabel, compareMemberships, PLAN_COLUMNS, type GuildPlan } from '../guild-plans';
 import { today as guildToday } from '../guild';
+import { isAbandonedCheckoutGuildMember, isAbandonedCheckoutRegistration } from '../lead-steps';
 
 function sanitizeNotes(raw: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
   if (raw === null || raw === undefined) return { ok: true, value: null };
@@ -254,13 +255,13 @@ export async function handleGetUser(id: string, env: Env): Promise<Response> {
       .limit(100),
     supabase
       .from('registrations')
-      .select('id, event_id, seats, total_amount, discount_applied, payment_status, payment_provider, is_community_host, created_at, events(id, name, date, end_date, is_all_day, ends_at, venue_name)')
+      .select('id, event_id, seats, total_amount, discount_applied, payment_status, payment_provider, cancellation_reason, razorpay_payment_id, source, is_community_host, created_at, events(id, name, date, end_date, is_all_day, ends_at, venue_name)')
       .eq('user_id', id)
       .order('created_at', { ascending: false })
       .limit(100),
     supabase
       .from('guild_path_members')
-      .select(`id, tier, plan_id, amount, status, starts_at, expires_at, never_expires, plus_ones_used, source, payment_provider, created_at, plan:guild_plans(${PLAN_COLUMNS})`)
+      .select(`id, tier, plan_id, amount, status, starts_at, expires_at, never_expires, plus_ones_used, source, payment_provider, cancellation_reason, razorpay_payment_id, created_at, plan:guild_plans(${PLAN_COLUMNS})`)
       .eq('user_id', id)
       .order('expires_at', { ascending: false }),
     supabase
@@ -271,16 +272,21 @@ export async function handleGetUser(id: string, env: Env): Promise<Response> {
     getUserBalance(supabase, id),
   ]);
 
-  const guildMemberships = ((guildRes.data || []) as Array<any>).map((m) => ({
-    ...m,
-    plan: m.plan ? { ...m.plan, label: adminPlanLabel(m.plan) } : null,
-  }));
+  const registrations = ((regsRes.data || []) as Array<any>).filter(
+    (r) => !isAbandonedCheckoutRegistration(r),
+  );
+  const guildMemberships = ((guildRes.data || []) as Array<any>)
+    .filter((m) => !isAbandonedCheckoutGuildMember(m))
+    .map((m) => ({
+      ...m,
+      plan: m.plan ? { ...m.plan, label: adminPlanLabel(m.plan) } : null,
+    }));
 
   return jsonResponse({
     user: data,
     credit_balance,
     credits: ledgerRes.data || [],
-    registrations: regsRes.data || [],
+    registrations,
     guild_memberships: guildMemberships,
     promos: promosRes.data || [],
   });

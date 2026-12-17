@@ -5,6 +5,8 @@ import { getUserBalance, recordCreditEvent } from '../credits';
 import { consumePromoUses, type ActivePromo } from '../promos';
 import { currentBangaloreDate } from '../finance-date';
 import { cancelRegistrationCore } from '../cancel';
+import { isAbandonedCheckoutRegistration } from '../lead-steps';
+import { releaseExpiredPaymentHolds } from '../payment-holds';
 
 const REG_FIELDS = [
   'event_id', 'name', 'phone', 'email', 'seats', 'total_amount',
@@ -44,8 +46,10 @@ function validateRegPayload(p: Partial<Record<RegField, unknown>>): string | nul
 
 export async function handleListRegistrations(url: URL, env: Env): Promise<Response> {
   const supabase = getSupabase(env);
+  await releaseExpiredPaymentHolds(supabase);
   const eventId = url.searchParams.get('event_id');
   const status = url.searchParams.get('status');
+  const includeAbandoned = url.searchParams.get('include_abandoned') === '1';
 
   let q = supabase.from('registrations').select('*').order('created_at', { ascending: false });
   if (eventId) q = q.eq('event_id', eventId);
@@ -53,7 +57,11 @@ export async function handleListRegistrations(url: URL, env: Env): Promise<Respo
 
   const { data, error } = await q;
   if (error) return jsonResponse({ error: 'Failed to load registrations' }, 500);
-  return jsonResponse({ registrations: data || [] });
+  const rows = (data || []) as Array<Record<string, any>>;
+  const registrations = includeAbandoned
+    ? rows
+    : rows.filter((r) => !isAbandonedCheckoutRegistration(r));
+  return jsonResponse({ registrations });
 }
 
 export async function handleGetRegistration(id: string, env: Env): Promise<Response> {

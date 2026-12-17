@@ -66,12 +66,15 @@ function makeSupabaseMock(opts: {
   dedupeErr?: { code: string } | null;
   orderLookup?: Record<string, unknown> | null;
   paymentLookup?: Record<string, unknown> | null;
+  registrationLookup?: Record<string, unknown> | null;
+  existingLead?: Record<string, unknown> | null;
 } = {}) {
   const calls = {
     webhookUpdates: [] as any[],
     paymentUpserts: [] as any[],
     refundUpserts: [] as any[],
     disputeUpserts: [] as any[],
+    leadUpserts: [] as any[],
     rpcs: [] as Array<{ fn: string; args: unknown }>,
   };
   const client = {
@@ -128,6 +131,26 @@ function makeSupabaseMock(opts: {
         return {
           upsert: async (row: any) => {
             calls.disputeUpserts.push(row);
+            return { error: null };
+          },
+        };
+      }
+      if (table === 'registrations') {
+        return {
+          select: () => ({
+            eq: () => ({ maybeSingle: async () => ({ data: opts.registrationLookup ?? null, error: null }) }),
+          }),
+        };
+      }
+      if (table === 'leads') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({ maybeSingle: async () => ({ data: opts.existingLead ?? null, error: null }) }),
+            }),
+          }),
+          upsert: async (row: any) => {
+            calls.leadUpserts.push(row);
             return { error: null };
           },
         };
@@ -294,6 +317,53 @@ describe('handleRazorpayWebhook', () => {
     expect(calls.paymentUpserts[0].status).toBe('failed');
     expect(calls.paymentUpserts[0].error_description).toBe('Insufficient funds');
     expect(releaseUnpaidHold).not.toHaveBeenCalled();
+  });
+
+  it('promotes the registration lead to payment_failed with the Razorpay error on payment.failed', async () => {
+    const { client, calls } = makeSupabaseMock({
+      orderLookup: { id: 'po_1', entity_type: 'registration', registration_id: 'reg_1' },
+      registrationLookup: {
+        phone: '6290919795',
+        event_id: 'ev_1',
+        name: 'Anchal Somani',
+        email: 'somanyaachal@gmail.com',
+        seats: 2,
+        total_amount: 800,
+        source: null,
+      },
+      existingLead: { converted_at: null, last_step: 'checkout_started' },
+    });
+    (getSupabase as any).mockReturnValue(client);
+
+    const req = await signedRequest({
+      entity: 'event',
+      event: 'payment.failed',
+      payload: {
+        payment: {
+          entity: {
+            id: 'pay_fail_2',
+            order_id: 'order_1',
+            amount: 80000,
+            status: 'failed',
+            method: 'upi',
+            error_description: 'UPI declined by bank',
+            created_at: 1700000000,
+          },
+        },
+      },
+    }, 'evt_fail_lead');
+
+    const res = await handleRazorpayWebhook(req, env, ctx);
+    expect(res.status).toBe(200);
+    expect(calls.leadUpserts).toHaveLength(1);
+    expect(calls.leadUpserts[0]).toMatchObject({
+      phone: '6290919795',
+      event_id: 'ev_1',
+      last_step: 'payment_failed',
+      seats: 2,
+      checkout_amount_inr: 800,
+      payment_error: 'UPI declined by bank',
+    });
   });
 
   it('releases unpaid hold on payment_link.expired', async () => {

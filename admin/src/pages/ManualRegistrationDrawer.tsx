@@ -114,10 +114,13 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
 
   const [events, setEvents] = useState<Event[]>([]);
   const [eventId, setEventId] = useState('');
-  const [name, setName] = useState('');
+  const [name, setName] = useState(() => searchParams.get('name') || '');
   const [phone, setPhone] = useState(() => searchParams.get('phone') || '');
-  const [email, setEmail] = useState('');
-  const [seats, setSeats] = useState<number>(1);
+  const [email, setEmail] = useState(() => searchParams.get('email') || '');
+  const [seats, setSeats] = useState<number>(() => {
+    const raw = parseInt(searchParams.get('seats') || '', 10);
+    return Number.isFinite(raw) && raw >= 1 && raw <= 20 ? raw : 1;
+  });
   // Four Rooms: Razorpay link is the default for full admins; UPI by hand is rare.
   const [paymentChoice, setPaymentChoice] = useState<AdminPaymentChoice>(() =>
     isGuest ? 'manual_upi' : 'razorpay_link',
@@ -164,13 +167,17 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
   useEffect(() => {
     const urlEvent = searchParams.get('event_id') || searchParams.get('event');
     const urlPhone = searchParams.get('phone') || '';
+    const urlName = searchParams.get('name') || '';
+    const urlEmail = searchParams.get('email') || '';
+    const parsedSeats = parseInt(searchParams.get('seats') || '', 10);
+    const urlSeats = Number.isFinite(parsedSeats) && parsedSeats >= 1 && parsedSeats <= 20 ? parsedSeats : 1;
 
     if (isGuest) {
       const evts = (guestEvents as unknown as Event[]).filter((e) => !e.externally_managed);
       setEvents(evts);
       const startEventId = (urlEvent && evts.some((e) => e.id === urlEvent) ? urlEvent : evts[0]?.id) ?? '';
       setEventId(startEventId);
-      setInitial({ eventId: startEventId, name: '', phone: urlPhone, email: '', seats: 1, customAnswers: {} });
+      setInitial({ eventId: startEventId, name: urlName, phone: urlPhone, email: urlEmail, seats: urlSeats, customAnswers: {} });
       return;
     }
 
@@ -191,7 +198,7 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
           startEventId = upcoming[0]?.id ?? '';
         }
         setEventId(startEventId);
-        setInitial({ eventId: startEventId, name: '', phone: urlPhone, email: '', seats: 1, customAnswers: {} });
+        setInitial({ eventId: startEventId, name: urlName, phone: urlPhone, email: urlEmail, seats: urlSeats, customAnswers: {} });
       })
       .catch(showApiError);
     // eslint-disable-next-line react-hooks/exhaustive-deps
