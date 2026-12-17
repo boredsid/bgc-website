@@ -182,6 +182,12 @@ export function validateChartSpec(
   return { ...chart, yKeys: validYKeys };
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isValidUuid(val: unknown): val is string {
+  return typeof val === 'string' && UUID_RE.test(val.trim());
+}
+
 function sanitizeHistory(raw: unknown): HistoryTurnInput[] {
   if (!Array.isArray(raw)) return [];
   const out: HistoryTurnInput[] = [];
@@ -215,7 +221,7 @@ export async function handleAnalyticsHistory(url: URL, env: Env): Promise<Respon
 
   const { data, error } = await supabase
     .from('ai_analytics_logs')
-    .select('id, admin_email, question, status, neurons_used, duration_ms, created_at')
+    .select('id, admin_email, question, status, neurons_used, duration_ms, created_at, thread_id')
     .in('status', ['ok', 'unsupported'])
     .order('created_at', { ascending: false })
     .limit(limit);
@@ -224,6 +230,79 @@ export async function handleAnalyticsHistory(url: URL, env: Env): Promise<Respon
     return jsonResponse({ error: 'Failed to load Ask AI history' }, 500);
   }
   return jsonResponse({ history: data ?? [] });
+}
+
+export async function handleAnalyticsListThreads(url: URL, env: Env): Promise<Response> {
+  const supabase = getSupabase(env);
+  const limit = Math.min(50, Math.max(1, Number.parseInt(url.searchParams.get('limit') || '30', 10) || 30));
+
+  const { data, error } = await supabase
+    .from('ai_analytics_threads')
+    .select('id, admin_email, title, message_count, total_neurons, created_at, updated_at')
+    .order('updated_at', { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    return jsonResponse({ error: 'Failed to load recent Ask AI chats' }, 500);
+  }
+  return jsonResponse({ threads: data ?? [] });
+}
+
+export async function handleAnalyticsGetThread(threadId: string, env: Env): Promise<Response> {
+  if (!isValidUuid(threadId)) {
+    return jsonResponse({ error: 'Invalid thread ID' }, 400);
+  }
+
+  const supabase = getSupabase(env);
+  const [threadRes, msgsRes] = await Promise.all([
+    supabase
+      .from('ai_analytics_threads')
+      .select('id, admin_email, title, message_count, total_neurons, created_at, updated_at')
+      .eq('id', threadId)
+      .maybeSingle(),
+    supabase
+      .from('ai_analytics_messages')
+      .select(
+        'id, thread_id, turn_index, admin_email, question, kind, answer, assumptions, suggested_actions, sql_queries, columns, rows, row_count, truncated, chart, input_tokens, output_tokens, neurons_used, duration_ms, created_at',
+      )
+      .eq('thread_id', threadId)
+      .order('turn_index', { ascending: true }),
+  ]);
+
+  if (threadRes.error || msgsRes.error) {
+    return jsonResponse({ error: 'Failed to load chat thread' }, 500);
+  }
+  if (!threadRes.data) {
+    return jsonResponse({ error: 'Chat thread not found' }, 404);
+  }
+
+  return jsonResponse({
+    thread: threadRes.data,
+    messages: msgsRes.data ?? [],
+  });
+}
+
+export async function handleAnalyticsDeleteThread(threadId: string, env: Env): Promise<Response> {
+  if (!isValidUuid(threadId)) {
+    return jsonResponse({ error: 'Invalid thread ID' }, 400);
+  }
+
+  const supabase = getSupabase(env);
+  const { data, error } = await supabase
+    .from('ai_analytics_threads')
+    .delete()
+    .eq('id', threadId)
+    .select('id')
+    .maybeSingle();
+
+  if (error) {
+    return jsonResponse({ error: 'Failed to delete chat thread' }, 500);
+  }
+  if (!data) {
+    return jsonResponse({ error: 'Chat thread not found' }, 404);
+  }
+
+  return jsonResponse({ deleted: true, id: threadId });
 }
 
 export async function handleAnalyticsAsk(
@@ -254,12 +333,41 @@ export async function handleAnalyticsAsk(
     return jsonResponse({ error: `Question must be ${MAX_QUESTION_CHARS} characters or fewer.` }, 400);
   }
 
-  const history = sanitizeHistory(body.history);
+  const requestedThreadId = isValidUuid(body.thread_id) ? body.thread_id.trim() : null;
+  let history = sanitizeHistory(body.history);
   const supabase = getSupabase(env);
   const startMs = Date.now();
   const now = new Date();
   const utcDay = getUtcDay(now);
   const dailyLimit = getDailyNeuronLimit(env);
+
+  // If continuing a saved thread, load the latest turns authoritatively from Postgres
+  // so reopened threads keep full multi-turn context across reloads.
+  if (requestedThreadId) {
+    const { data: priorMsgs } = await supabase
+      .from('ai_analytics_messages')
+      .select('question, answer, sql_queries, kind, turn_index')
+      .eq('thread_id', requestedThreadId)
+      .eq('kind', 'answer')
+      .order('turn_index', { ascending: false })
+      .limit(MAX_HISTORY_TURNS);
+
+    if (Array.isArray(priorMsgs) && priorMsgs.length > 0) {
+      history = [...priorMsgs]
+        .reverse()
+        .map((m) => {
+          const rec = m as { question: string; answer: string; sql_queries?: Array<{ sql?: string; error?: string }> };
+          const lastGoodSql = Array.isArray(rec.sql_queries)
+            ? [...rec.sql_queries].reverse().find((s) => s && !s.error && typeof s.sql === 'string')?.sql ?? null
+            : null;
+          return {
+            question: rec.question.slice(0, 400),
+            answer: rec.answer.slice(0, 600),
+            sql: lastGoodSql ? lastGoodSql.slice(0, 800) : null,
+          };
+        });
+    }
+  }
 
   // 1. Check daily neuron budget before invoking Workers AI.
   const currentUsage = await readDailyUsage(supabase, utcDay);
@@ -493,7 +601,38 @@ export async function handleAnalyticsAsk(
   const updatedBudget = buildBudgetPayload(utcDay, updatedUsed, updatedCount, dailyLimit, now);
   const durationMs = Math.max(0, Date.now() - startMs);
 
-  // 5. Audit log asynchronously.
+  // 5. Persist conversation thread & message snapshot synchronously on success
+  // so reopening or continuing the thread never loses history.
+  let savedThreadId: string | null = requestedThreadId;
+  let savedMessageId: string | null = null;
+  if (!fatalError && finalAnswer) {
+    const { data: appendData } = await supabase.rpc('ai_append_thread_message', {
+      p_thread_id: requestedThreadId,
+      p_admin_email: adminEmail,
+      p_question: question,
+      p_kind: finalKind,
+      p_answer: finalAnswer,
+      p_assumptions: finalAssumptions,
+      p_suggested_actions: finalSuggestedActions,
+      p_sql_queries: executedQueries,
+      p_columns: latestResult?.columns ?? [],
+      p_rows: latestResult?.rows ?? [],
+      p_row_count: latestResult?.row_count ?? 0,
+      p_truncated: latestResult?.truncated ?? false,
+      p_chart: finalChart,
+      p_input_tokens: totalInputTokens,
+      p_output_tokens: totalOutputTokens,
+      p_neurons_used: totalNeurons,
+      p_duration_ms: durationMs,
+    });
+    if (appendData && typeof appendData === 'object') {
+      const rec = appendData as { thread_id?: string; message_id?: string };
+      if (typeof rec.thread_id === 'string') savedThreadId = rec.thread_id;
+      if (typeof rec.message_id === 'string') savedMessageId = rec.message_id;
+    }
+  }
+
+  // 6. Audit log asynchronously.
   const logStatus = fatalError ? 'error' : (finalKind === 'unsupported' ? 'unsupported' : 'ok');
   ctx.waitUntil(
     (async () => {
@@ -509,6 +648,7 @@ export async function handleAnalyticsAsk(
         output_tokens: totalOutputTokens,
         neurons_used: totalNeurons,
         duration_ms: durationMs,
+        thread_id: savedThreadId,
       });
     })(),
   );
@@ -526,6 +666,8 @@ export async function handleAnalyticsAsk(
   }
 
   return jsonResponse({
+    thread_id: savedThreadId,
+    message_id: savedMessageId,
     kind: finalKind,
     answer: finalAnswer,
     assumptions: finalAssumptions,

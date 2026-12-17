@@ -26,9 +26,9 @@ const DEFAULT_BUDGET = {
   budget_exhausted: false,
 };
 
-function renderAskAI() {
+function renderAskAI(initialEntry = '/ask') {
   return render(
-    <MemoryRouter initialEntries={['/ask']}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
         <Route path="/ask" element={<AskAI />} />
         <Route path="/bookings/new" element={<div>New Booking Page</div>} />
@@ -160,5 +160,131 @@ describe('AskAI page', () => {
       expect(screen.getByText(/Daily Ask AI limit reached/i)).toBeInTheDocument(),
     );
     expect(screen.getByLabelText('Ask an analytics question')).toBeDisabled();
+  });
+
+  it('reopens a saved multi-turn thread from Recent chats without re-querying AI and passes thread_id on follow-up', async () => {
+    const threadId = '11111111-1111-4111-8111-111111111111';
+    const askBodies: Array<Record<string, unknown>> = [];
+
+    mockFetchAdmin.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === '/api/admin/analytics/budget') {
+        return { budget: DEFAULT_BUDGET, ai_configured: true };
+      }
+      if (path.startsWith('/api/admin/analytics/threads?')) {
+        return {
+          threads: [
+            {
+              id: threadId,
+              admin_email: 'admin@boardgamecompany.in',
+              title: 'Monthly income vs expenses',
+              message_count: 2,
+              total_neurons: 410,
+              created_at: '2026-12-17T10:00:00Z',
+              updated_at: '2026-12-17T10:05:00Z',
+            },
+          ],
+        };
+      }
+      if (path === `/api/admin/analytics/threads/${threadId}`) {
+        return {
+          thread: {
+            id: threadId,
+            admin_email: 'admin@boardgamecompany.in',
+            title: 'Monthly income vs expenses',
+            message_count: 2,
+            total_neurons: 410,
+            created_at: '2026-12-17T10:00:00Z',
+            updated_at: '2026-12-17T10:05:00Z',
+          },
+          messages: [
+            {
+              id: 'm1',
+              thread_id: threadId,
+              turn_index: 1,
+              admin_email: 'admin@boardgamecompany.in',
+              question: 'Monthly income vs expenses',
+              kind: 'answer',
+              answer: 'November net profit was ₹45,000.',
+              assumptions: ['Excluded transfers'],
+              suggested_actions: [],
+              sql_queries: [],
+              columns: [],
+              rows: [],
+              row_count: 0,
+              truncated: false,
+              chart: null,
+              input_tokens: 2000,
+              output_tokens: 300,
+              neurons_used: 200,
+              duration_ms: 1500,
+              created_at: '2026-12-17T10:00:00Z',
+            },
+            {
+              id: 'm2',
+              thread_id: threadId,
+              turn_index: 2,
+              admin_email: 'admin@boardgamecompany.in',
+              question: 'Break expenses down by category',
+              kind: 'answer',
+              answer: 'Venue rent was the largest expense category.',
+              assumptions: [],
+              suggested_actions: [],
+              sql_queries: [],
+              columns: [],
+              rows: [],
+              row_count: 0,
+              truncated: false,
+              chart: null,
+              input_tokens: 2100,
+              output_tokens: 300,
+              neurons_used: 210,
+              duration_ms: 1600,
+              created_at: '2026-12-17T10:05:00Z',
+            },
+          ],
+        };
+      }
+      if (path === '/api/admin/analytics/ask') {
+        askBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return {
+          thread_id: threadId,
+          message_id: 'm3',
+          kind: 'answer',
+          answer: 'December rent was ₹12,000.',
+          assumptions: [],
+          suggested_actions: [],
+          sql_queries: [],
+          rows: [],
+          columns: [],
+          row_count: 0,
+          truncated: false,
+          chart: null,
+          usage: { input_tokens: 1800, output_tokens: 200, neurons_used: 72, duration_ms: 1100 },
+          budget: DEFAULT_BUDGET,
+        };
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+
+    renderAskAI();
+    await waitFor(() => expect(screen.getByText(/8,000 \/ 9,500 neurons/)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /Recent chats/i }));
+    const savedThreadBtn = await screen.findByText('Monthly income vs expenses');
+    fireEvent.click(savedThreadBtn);
+
+    // Both saved turns render with zero calls to /ask
+    await waitFor(() => expect(screen.getByText('November net profit was ₹45,000.')).toBeInTheDocument());
+    expect(screen.getByText('Venue rent was the largest expense category.')).toBeInTheDocument();
+    expect(askBodies).toHaveLength(0);
+
+    // Asking a follow-up sends the reopened thread_id
+    const input = screen.getByLabelText('Ask an analytics question');
+    fireEvent.change(input, { target: { value: 'What about December rent?' } });
+    fireEvent.click(screen.getByLabelText('Send question'));
+
+    await waitFor(() => expect(screen.getByText('December rent was ₹12,000.')).toBeInTheDocument());
+    expect(askBodies).toHaveLength(1);
+    expect(askBodies[0].thread_id).toBe(threadId);
   });
 });

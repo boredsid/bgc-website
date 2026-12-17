@@ -136,6 +136,9 @@ import {
   handleAnalyticsAsk,
   handleAnalyticsBudget,
   handleAnalyticsHistory,
+  handleAnalyticsListThreads,
+  handleAnalyticsGetThread,
+  handleAnalyticsDeleteThread,
 } from './admin/analytics/handler';
 
 export interface Env {
@@ -889,6 +892,28 @@ export default {
                     status: 405,
                     headers: { 'Content-Type': 'application/json' },
                   });
+            } else if (url.pathname === '/api/admin/analytics/threads') {
+              adminResponse = request.method === 'GET'
+                ? await handleAnalyticsListThreads(url, env)
+                : new Response(JSON.stringify({ error: 'Method not allowed' }), {
+                    status: 405,
+                    headers: { 'Content-Type': 'application/json' },
+                  });
+            } else {
+              const threadMatch = url.pathname.match(/^\/api\/admin\/analytics\/threads\/([^/]+)$/);
+              if (threadMatch) {
+                const threadId = decodeURIComponent(threadMatch[1]);
+                if (request.method === 'GET') {
+                  adminResponse = await handleAnalyticsGetThread(threadId, env);
+                } else if (request.method === 'DELETE') {
+                  adminResponse = await handleAnalyticsDeleteThread(threadId, env);
+                } else {
+                  adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), {
+                    status: 405,
+                    headers: { 'Content-Type': 'application/json' },
+                  });
+                }
+              }
             }
           }
 

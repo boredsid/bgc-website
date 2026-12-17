@@ -3,6 +3,9 @@ import type { Env } from '../../index';
 import {
   handleAnalyticsAsk,
   handleAnalyticsBudget,
+  handleAnalyticsListThreads,
+  handleAnalyticsGetThread,
+  handleAnalyticsDeleteThread,
   summarizeResultForLlm,
   validateChartSpec,
 } from './handler';
@@ -18,11 +21,16 @@ function makeSupabaseMock(opts?: {
   dailyNeuronsUsed?: number;
   dailyRequestCount?: number;
   sqlRpcImpl?: (args: { p_sql: string; p_max_rows: number }) => Promise<{ data: unknown; error: unknown }>;
+  threads?: Array<Record<string, unknown>>;
+  messages?: Array<Record<string, unknown>>;
 }) {
   const insertedLogs: unknown[] = [];
   const recordedUsageCalls: unknown[] = [];
+  const appendedMessages: unknown[] = [];
   let neuronsUsed = opts?.dailyNeuronsUsed ?? 0;
   let requestCount = opts?.dailyRequestCount ?? 0;
+  const threads = [...(opts?.threads ?? [])];
+  const messages = [...(opts?.messages ?? [])];
 
   const client = {
     from(table: string) {
@@ -48,6 +56,57 @@ function makeSupabaseMock(opts?: {
             in: () => ({
               order: () => ({
                 limit: async () => ({ data: insertedLogs, error: null }),
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === 'ai_analytics_threads') {
+        return {
+          select: () => ({
+            order: () => ({
+              limit: async () => ({ data: threads, error: null }),
+            }),
+            eq: (_col: string, val: string) => ({
+              maybeSingle: async () => ({
+                data: threads.find((t) => t.id === val) ?? null,
+                error: null,
+              }),
+            }),
+          }),
+          delete: () => ({
+            eq: (_col: string, val: string) => ({
+              select: () => ({
+                maybeSingle: async () => {
+                  const idx = threads.findIndex((t) => t.id === val);
+                  if (idx === -1) return { data: null, error: null };
+                  const [removed] = threads.splice(idx, 1);
+                  return { data: { id: removed.id }, error: null };
+                },
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === 'ai_analytics_messages') {
+        return {
+          select: () => ({
+            eq: (_col: string, threadIdVal: string) => ({
+              eq: (_col2: string, kindVal: string) => ({
+                order: () => ({
+                  limit: async () => ({
+                    data: messages
+                      .filter((m) => m.thread_id === threadIdVal && m.kind === kindVal)
+                      .sort((a, b) => Number(b.turn_index) - Number(a.turn_index)),
+                    error: null,
+                  }),
+                }),
+              }),
+              order: async () => ({
+                data: messages
+                  .filter((m) => m.thread_id === threadIdVal)
+                  .sort((a, b) => Number(a.turn_index) - Number(b.turn_index)),
+                error: null,
               }),
             }),
           }),
@@ -132,11 +191,23 @@ function makeSupabaseMock(opts?: {
           error: null,
         };
       }
+      if (name === 'ai_append_thread_message') {
+        appendedMessages.push(args);
+        const tid = (args.p_thread_id as string | null) ?? '11111111-1111-4111-8111-111111111111';
+        return {
+          data: {
+            thread_id: tid,
+            message_id: '22222222-2222-4222-8222-222222222222',
+            turn_index: appendedMessages.length,
+          },
+          error: null,
+        };
+      }
       throw new Error(`Unexpected rpc: ${name}`);
     },
   };
 
-  return { client, insertedLogs, recordedUsageCalls };
+  return { client, insertedLogs, recordedUsageCalls, appendedMessages };
 }
 
 function makeCtx(): ExecutionContext {
@@ -448,5 +519,96 @@ describe('Ask AI analytics handler & helpers', () => {
     expect(body.budget.remaining_neurons).toBe(7000);
     expect(body.budget.budget_exhausted).toBe(false);
     expect(body.budget.reasoning_effort).toBe('medium');
+  });
+
+  it('persists new and follow-up turns into threads and supports list/get/delete thread endpoints', async () => {
+    const threadId = '11111111-1111-4111-8111-111111111111';
+    const sb = makeSupabaseMock({
+      threads: [
+        {
+          id: threadId,
+          admin_email: 'admin@boardgamecompany.in',
+          title: 'Who are our most regular attendees?',
+          message_count: 1,
+          total_neurons: 200,
+          created_at: '2026-12-17T10:00:00Z',
+          updated_at: '2026-12-17T10:00:00Z',
+        },
+      ],
+      messages: [
+        {
+          id: '22222222-2222-4222-8222-222222222222',
+          thread_id: threadId,
+          turn_index: 1,
+          admin_email: 'admin@boardgamecompany.in',
+          question: 'Who are our most regular attendees?',
+          kind: 'answer',
+          answer: 'Asha leads with 12 events.',
+          sql_queries: [{ sql: 'SELECT u.name FROM users u', purpose: 'Top regulars', row_count: 2, duration_ms: 8 }],
+          columns: ['name'],
+          rows: [{ name: 'Asha' }],
+          row_count: 1,
+          truncated: false,
+          chart: null,
+          neurons_used: 200,
+          duration_ms: 1500,
+          created_at: '2026-12-17T10:00:00Z',
+        },
+      ],
+    });
+    mockGetSupabase.mockReturnValue(sb.client);
+
+    // 1. Follow-up question loads server-side thread history and appends turn
+    const aiRun = vi.fn().mockResolvedValueOnce({
+      output_text: JSON.stringify({
+        action: 'answer',
+        summary: 'Filtering to this year, Asha attended 8 events.',
+        assumptions: ['Filtered to 2026 events'],
+        chart: null,
+      }),
+      usage: { input_tokens: 2100, output_tokens: 180 },
+    });
+
+    const askReq = new Request('https://api.boardgamecompany.in/api/admin/analytics/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: 'Only for this year?', thread_id: threadId }),
+    });
+    const askRes = await handleAnalyticsAsk(askReq, makeEnv(aiRun), makeCtx(), 'admin@boardgamecompany.in');
+    expect(askRes.status).toBe(200);
+    const askBody = (await askRes.json()) as Record<string, any>;
+    expect(askBody.thread_id).toBe(threadId);
+    expect(sb.appendedMessages).toHaveLength(1);
+    // Verify server hydrated prior turn into LLM input
+    const aiCallInput = aiRun.mock.calls[0][1].input as Array<{ role: string; content: string }>;
+    expect(aiCallInput[0].content).toBe('Who are our most regular attendees?');
+    expect(aiCallInput[1].content).toContain('Asha leads with 12 events.');
+    expect(aiCallInput[2].content).toBe('Only for this year?');
+
+    // 2. List threads
+    const listRes = await handleAnalyticsListThreads(
+      new URL('https://api.boardgamecompany.in/api/admin/analytics/threads?limit=10'),
+      makeEnv(),
+    );
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as { threads: Array<{ id: string }> };
+    expect(listBody.threads).toHaveLength(1);
+
+    // 3. Get thread with messages
+    const getRes = await handleAnalyticsGetThread(threadId, makeEnv());
+    expect(getRes.status).toBe(200);
+    const getBody = (await getRes.json()) as { thread: { id: string }; messages: unknown[] };
+    expect(getBody.thread.id).toBe(threadId);
+    expect(getBody.messages).toHaveLength(1);
+
+    // 4. Reject invalid UUID cleanly
+    const badRes = await handleAnalyticsGetThread('not-a-uuid', makeEnv());
+    expect(badRes.status).toBe(400);
+
+    // 5. Delete thread
+    const delRes = await handleAnalyticsDeleteThread(threadId, makeEnv());
+    expect(delRes.status).toBe(200);
+    const missingRes = await handleAnalyticsGetThread(threadId, makeEnv());
+    expect(missingRes.status).toBe(404);
   });
 });

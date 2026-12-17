@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Sparkles,
   Send,
@@ -12,7 +12,10 @@ import {
   Check,
   ArrowRight,
   RotateCcw,
+  RefreshCw,
   History,
+  Trash2,
+  MessageSquare,
   AlertTriangle,
   Info,
   Loader2,
@@ -52,6 +55,8 @@ export interface ExecutedSqlQuery {
 }
 
 export interface AskResponse {
+  thread_id?: string | null;
+  message_id?: string | null;
   kind: 'answer' | 'unsupported';
   answer: string;
   assumptions: string[];
@@ -68,14 +73,37 @@ export interface AskResponse {
     neurons_used: number;
     duration_ms: number;
   };
-  budget: AnalyticsBudget;
+  budget?: AnalyticsBudget;
 }
 
-interface HistoryLogItem {
+interface SavedThreadSummary {
   id: string;
   admin_email: string;
+  title: string;
+  message_count: number;
+  total_neurons: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface SavedThreadMessage {
+  id: string;
+  thread_id: string;
+  turn_index: number;
+  admin_email: string;
   question: string;
-  status: string;
+  kind: 'answer' | 'unsupported';
+  answer: string;
+  assumptions: string[];
+  suggested_actions: SuggestedAction[];
+  sql_queries: ExecutedSqlQuery[];
+  columns: string[];
+  rows: Array<Record<string, unknown>>;
+  row_count: number;
+  truncated: boolean;
+  chart: AskAIChartSpec | null;
+  input_tokens: number;
+  output_tokens: number;
   neurons_used: number;
   duration_ms: number;
   created_at: string;
@@ -84,10 +112,40 @@ interface HistoryLogItem {
 interface ThreadTurn {
   id: string;
   question: string;
+  createdAt?: string;
   loading?: boolean;
   error?: string;
   budgetExceeded?: boolean;
   response?: AskResponse;
+}
+
+function hydrateSavedMessage(m: SavedThreadMessage): ThreadTurn {
+  return {
+    id: m.id,
+    question: m.question,
+    createdAt: m.created_at,
+    loading: false,
+    response: {
+      thread_id: m.thread_id,
+      message_id: m.id,
+      kind: m.kind,
+      answer: m.answer,
+      assumptions: Array.isArray(m.assumptions) ? m.assumptions : [],
+      suggested_actions: Array.isArray(m.suggested_actions) ? m.suggested_actions : [],
+      sql_queries: Array.isArray(m.sql_queries) ? m.sql_queries : [],
+      columns: Array.isArray(m.columns) ? m.columns : [],
+      rows: Array.isArray(m.rows) ? m.rows : [],
+      row_count: Number(m.row_count ?? 0),
+      truncated: Boolean(m.truncated),
+      chart: m.chart ?? null,
+      usage: {
+        input_tokens: Number(m.input_tokens ?? 0),
+        output_tokens: Number(m.output_tokens ?? 0),
+        neurons_used: Number(m.neurons_used ?? 0),
+        duration_ms: Number(m.duration_ms ?? 0),
+      },
+    },
+  };
 }
 
 const STARTER_PROMPTS = [
@@ -261,9 +319,11 @@ function ResultsDataTable({
 function TurnCard({
   turn,
   onRetry,
+  disableRerun,
 }: {
   turn: ThreadTurn;
   onRetry: (question: string) => void;
+  disableRerun?: boolean;
 }) {
   const navigate = useNavigate();
   const res = turn.response;
@@ -404,16 +464,30 @@ function TurnCard({
                   </span>
                 )}
 
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => downloadRowsAsCsv(res.columns, res.rows, res.chart?.title || turn.question)}
-                  className="min-h-[36px] text-[13px] border-[#E3D8C6]"
-                >
-                  <Download className="h-3.5 w-3.5 mr-1.5" />
-                  Export CSV
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={disableRerun}
+                    onClick={() => onRetry(turn.question)}
+                    title="Re-run this question with the latest data"
+                    className="min-h-[36px] text-[13px] border-[#E3D8C6]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
+                    Refresh
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => downloadRowsAsCsv(res.columns, res.rows, res.chart?.title || turn.question)}
+                    className="min-h-[36px] text-[13px] border-[#E3D8C6]"
+                  >
+                    <Download className="h-3.5 w-3.5 mr-1.5" />
+                    Export CSV
+                  </Button>
+                </div>
               </div>
 
               {viewMode === 'chart' && res.chart ? (
@@ -509,15 +583,20 @@ function TurnCard({
 }
 
 export default function AskAI() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [budget, setBudget] = useState<AnalyticsBudget | null>(null);
   const [aiConfigured, setAiConfigured] = useState(true);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => searchParams.get('thread'));
+  const [threadLoading, setThreadLoading] = useState(false);
   const [turns, setTurns] = useState<ThreadTurn[]>([]);
   const [input, setInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [historyItems, setHistoryItems] = useState<HistoryLogItem[]>([]);
-  const [historyLoading, setHistoryLoading] = useState(false);
+  const [threads, setThreads] = useState<SavedThreadSummary[]>([]);
+  const [threadsLoading, setThreadsLoading] = useState(false);
+  const [deletingThreadId, setDeletingThreadId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const loadedThreadRef = useRef<string | null>(null);
 
   useEffect(() => {
     fetchAdmin<{ budget: AnalyticsBudget; ai_configured: boolean }>('/api/admin/analytics/budget')
@@ -530,6 +609,38 @@ export default function AskAI() {
       });
   }, []);
 
+  const loadThread = useCallback(async (threadId: string, syncUrl = true) => {
+    setThreadLoading(true);
+    try {
+      const data = await fetchAdmin<{ thread: SavedThreadSummary; messages: SavedThreadMessage[] }>(
+        `/api/admin/analytics/threads/${encodeURIComponent(threadId)}`,
+      );
+      loadedThreadRef.current = data.thread.id;
+      setActiveThreadId(data.thread.id);
+      setTurns((data.messages ?? []).map(hydrateSavedMessage));
+      if (syncUrl) {
+        setSearchParams({ thread: data.thread.id }, { replace: true });
+      }
+    } catch {
+      toast.error('Could not load saved chat');
+      if (syncUrl) {
+        setSearchParams({}, { replace: true });
+      }
+      setActiveThreadId(null);
+      loadedThreadRef.current = null;
+    } finally {
+      setThreadLoading(false);
+    }
+  }, [setSearchParams]);
+
+  // Restore saved conversation if opened with `?thread=<id>` (e.g. refresh or shared link).
+  useEffect(() => {
+    const urlThreadId = searchParams.get('thread');
+    if (urlThreadId && urlThreadId !== loadedThreadRef.current) {
+      void loadThread(urlThreadId, false);
+    }
+  }, [searchParams, loadThread]);
+
   useEffect(() => {
     if (turns.length > 0 && typeof bottomRef.current?.scrollIntoView === 'function') {
       bottomRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -538,14 +649,39 @@ export default function AskAI() {
 
   async function openHistory() {
     setHistoryOpen(true);
-    setHistoryLoading(true);
+    setThreadsLoading(true);
     try {
-      const res = await fetchAdmin<{ history: HistoryLogItem[] }>('/api/admin/analytics/history?limit=25');
-      setHistoryItems(res.history ?? []);
+      const res = await fetchAdmin<{ threads: SavedThreadSummary[] }>('/api/admin/analytics/threads?limit=30');
+      setThreads(res.threads ?? []);
     } catch {
-      toast.error('Could not load recent questions');
+      toast.error('Could not load recent chats');
     } finally {
-      setHistoryLoading(false);
+      setThreadsLoading(false);
+    }
+  }
+
+  function startNewChat() {
+    loadedThreadRef.current = null;
+    setActiveThreadId(null);
+    setTurns([]);
+    setSearchParams({}, { replace: true });
+  }
+
+  async function deleteThread(threadId: string) {
+    setDeletingThreadId(threadId);
+    try {
+      await fetchAdmin(`/api/admin/analytics/threads/${encodeURIComponent(threadId)}`, {
+        method: 'DELETE',
+      });
+      setThreads((prev) => prev.filter((t) => t.id !== threadId));
+      if (activeThreadId === threadId) {
+        startNewChat();
+      }
+      toast.success('Chat deleted');
+    } catch {
+      toast.error('Could not delete chat');
+    } finally {
+      setDeletingThreadId(null);
     }
   }
 
@@ -574,10 +710,19 @@ export default function AskAI() {
     try {
       const data = await fetchAdmin<AskResponse>('/api/admin/analytics/ask', {
         method: 'POST',
-        body: JSON.stringify({ question: q, history: priorHistory }),
+        body: JSON.stringify({
+          question: q,
+          thread_id: activeThreadId ?? undefined,
+          history: priorHistory,
+        }),
       });
 
-      setBudget(data.budget);
+      if (data.budget) setBudget(data.budget);
+      if (data.thread_id) {
+        loadedThreadRef.current = data.thread_id;
+        setActiveThreadId(data.thread_id);
+        setSearchParams({ thread: data.thread_id }, { replace: true });
+      }
       setTurns((prev) =>
         prev.map((t) => (t.id === turnId ? { ...t, loading: false, response: data } : t)),
       );
@@ -664,14 +809,14 @@ export default function AskAI() {
               className="min-h-[40px] border-[#E3D8C6] bg-white"
             >
               <History className="h-4 w-4 mr-1.5" />
-              Recent
+              Recent chats
             </Button>
-            {turns.length > 0 && (
+            {(turns.length > 0 || activeThreadId) && (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setTurns([])}
+                onClick={startNewChat}
                 disabled={submitting}
                 className="min-h-[40px] border-[#E3D8C6] bg-white"
               >
@@ -691,7 +836,12 @@ export default function AskAI() {
 
       {/* Main conversation or starter state */}
       <div className="flex-1 py-6 space-y-6">
-        {turns.length === 0 ? (
+        {threadLoading ? (
+          <div className="rounded-[14px] bg-white border border-[#E8DECF] p-5 flex items-center gap-3 text-[15px] text-[#5E574C]">
+            <Loader2 className="h-4 w-4 animate-spin text-[#F47B20] shrink-0" />
+            <span>Loading saved conversation…</span>
+          </div>
+        ) : turns.length === 0 ? (
           <div className="space-y-4">
             <div className="text-[14px] font-semibold text-[#5E574C]">
               Try asking about your data
@@ -716,6 +866,7 @@ export default function AskAI() {
               <TurnCard
                 key={turn.id}
                 turn={turn}
+                disableRerun={submitting || Boolean(budget?.budget_exhausted)}
                 onRetry={(q) => void submitQuestion(q)}
               />
             ))}
@@ -768,37 +919,71 @@ export default function AskAI() {
         </form>
       </div>
 
-      {/* Recent questions drawer */}
+      {/* Recent saved chats drawer */}
       <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
         <SheetContent side="right" className="w-full sm:max-w-md bg-[#FFF8F0] overflow-y-auto">
           <SheetHeader>
-            <SheetTitle className="sg text-[20px]">Recent questions</SheetTitle>
+            <SheetTitle className="sg text-[20px]">Recent chats</SheetTitle>
           </SheetHeader>
+          <p className="mt-1 text-[13px] text-[#5E574C]">
+            Reopening a saved chat loads its full history and charts without using neurons.
+          </p>
           <div className="mt-4 space-y-2.5">
-            {historyLoading ? (
-              <div className="text-[14px] text-[#5E574C] py-6 text-center">Loading history…</div>
-            ) : historyItems.length === 0 ? (
+            {threadsLoading ? (
+              <div className="text-[14px] text-[#5E574C] py-6 text-center">Loading saved chats…</div>
+            ) : threads.length === 0 ? (
               <div className="text-[14px] text-[#5E574C] py-6 text-center">
-                No Ask AI questions yet.
+                No saved chats yet. Ask a question to start one.
               </div>
             ) : (
-              historyItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={submitting || Boolean(budget?.budget_exhausted)}
-                  onClick={() => {
-                    setHistoryOpen(false);
-                    void submitQuestion(item.question);
-                  }}
-                  className="w-full text-left rounded-[12px] bg-white border border-[#E8DECF] hover:border-[#F47B20] p-3.5 space-y-1 cursor-pointer disabled:opacity-50"
-                >
-                  <div className="text-[14px] font-medium text-[#1A1A1A]">{item.question}</div>
-                  <div className="text-[12px] text-[#7A7165]">
-                    {item.neurons_used.toLocaleString('en-IN')} neurons · {new Date(item.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+              threads.map((thread) => {
+                const isActive = thread.id === activeThreadId;
+                return (
+                  <div
+                    key={thread.id}
+                    className={cn(
+                      'rounded-[12px] bg-white border p-3.5 flex items-start gap-2 transition-colors',
+                      isActive ? 'border-[#F47B20] bg-[#FFFBF6]' : 'border-[#E8DECF] hover:border-[#CDBFA9]',
+                    )}
+                  >
+                    <button
+                      type="button"
+                      disabled={submitting || threadLoading}
+                      onClick={() => {
+                        setHistoryOpen(false);
+                        void loadThread(thread.id, true);
+                      }}
+                      className="flex-1 min-w-0 text-left space-y-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <div className="text-[14px] font-semibold text-[#1A1A1A] line-clamp-2">
+                        {thread.title}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-[#7A7165]">
+                        <span className="inline-flex items-center gap-1">
+                          <MessageSquare className="h-3 w-3" />
+                          {thread.message_count} {thread.message_count === 1 ? 'turn' : 'turns'}
+                        </span>
+                        <span>·</span>
+                        <span>{thread.total_neurons.toLocaleString('en-IN')} neurons</span>
+                        <span>·</span>
+                        <span>
+                          {new Date(thread.updated_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                        </span>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Delete chat"
+                      title="Delete chat"
+                      disabled={deletingThreadId === thread.id}
+                      onClick={() => void deleteThread(thread.id)}
+                      className="p-2 rounded-[8px] text-[#7A7165] hover:bg-[#FFF5F5] hover:text-[#9B1C1C] shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
                   </div>
-                </button>
-              ))
+                );
+              })
             )}
           </div>
         </SheetContent>
