@@ -7,6 +7,7 @@ const WHATSAPP_URL =
   encodeURIComponent("Hi! I'd like to plan a corporate event for my team.");
 const MAILTO_URL =
   'mailto:hello@boardgamecompany.in?subject=' + encodeURIComponent('Corporate event enquiry');
+const DECK_URL = '/bgc-corporate-deck.pdf';
 
 const siteUrl = Astro.site!.toString().replace(/\/$/, '');
 const serviceSchema = {
@@ -95,6 +96,15 @@ const steps = [
           hello@boardgamecompany.in
         </a>
       </div>
+      <a
+        href={DECK_URL}
+        target="_blank"
+        rel="noopener"
+        class="inline-block mt-6 font-heading font-semibold text-sm md:text-base underline underline-offset-4"
+        style="color: #FFD166;"
+      >
+        Get the pitch deck
+      </a>
     </div>
   </section>
 
@@ -141,6 +151,9 @@ const steps = [
         </a>
         <a href={MAILTO_URL} class="btn btn-black no-underline">
           Email us
+        </a>
+        <a href={DECK_URL} target="_blank" rel="noopener" class="btn btn-secondary no-underline">
+          Get the pitch deck
         </a>
       </div>
       <p class="mt-6 text-[#1A1A1A]/70 text-sm font-semibold">
