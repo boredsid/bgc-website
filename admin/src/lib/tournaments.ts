@@ -1,6 +1,7 @@
 import type {
   KingOfTheHillConfig,
   KnockoutConfig,
+  LateSeatingSummary,
   NormalizedScoringConfig,
   OpenPlayConfig,
   RoundRobinConfig,
@@ -1414,6 +1415,86 @@ function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
     if (!b.has(v)) return false;
   }
   return true;
+}
+
+/** True once any table in the tournament has a score (mirror of the worker's `hasTournamentStarted`). */
+export function hasTournamentStarted(rounds: readonly TournamentRoundRecord[]): boolean {
+  return rounds.some((r) => r.tables_scored > 0);
+}
+
+/**
+ * Rounds a player who joins a running Tabletop Tour can still be seated in:
+ * every round after the last one with any score. Empty when the tournament
+ * hasn't started (no late seating needed) or every round has a score.
+ * Mirrors `firstOpenRoundNumber` in worker/src/tournaments/late-seating.ts.
+ */
+export function lateSeatRoundOptions(detail: TournamentDetailPayload): number[] {
+  if (detail.tournament.format !== 'tabletop_tour') return [];
+  if (!hasTournamentStarted(detail.rounds)) return [];
+  const lastScored = detail.rounds.reduce(
+    (m, r) => (r.tables_scored > 0 ? Math.max(m, r.round_number) : m),
+    0,
+  );
+  return detail.rounds
+    .map((r) => r.round_number)
+    .filter((n) => n > lastScored)
+    .sort((a, b) => a - b);
+}
+
+function formatRoundList(rounds: readonly number[]): string {
+  if (rounds.length === 0) return '';
+  const sorted = [...rounds].sort((a, b) => a - b);
+  const contiguous = sorted.every((n, i) => i === 0 || n === sorted[i - 1] + 1);
+  if (sorted.length === 1) return `Round ${sorted[0]}`;
+  if (contiguous) return `Rounds ${sorted[0]}–${sorted[sorted.length - 1]}`;
+  return `Rounds ${sorted.slice(0, -1).join(', ')} and ${sorted[sorted.length - 1]}`;
+}
+
+/**
+ * Plain-English result of seating late joiners: one success line plus a
+ * warning per player who couldn't get a seat in some round.
+ */
+export function describeLateSeating(seating: LateSeatingSummary): {
+  summary: string;
+  warnings: string[];
+} {
+  const warnings: string[] = [];
+  const names = seating.players.map((p) => p.display_name);
+  const who = names.length === 1 ? names[0] : `${names.length} new players`;
+
+  if (seating.from_round === null) {
+    return {
+      summary: `${who} ${names.length === 1 ? 'is' : 'are'} on the roster`,
+      warnings: [
+        `Every round has already started, so ${names.length === 1 ? 'they aren’t' : 'nobody new is'} seated anywhere.`,
+      ],
+    };
+  }
+
+  const missedEarly =
+    seating.from_round > 1
+      ? ` ${formatRoundList(Array.from({ length: seating.from_round - 1 }, (_, i) => i + 1))} count${seating.from_round - 1 === 1 ? 's' : ''} as 0.`
+      : '';
+
+  for (const p of seating.players) {
+    if (p.full_rounds.length > 0) {
+      warnings.push(
+        `No open seat for ${p.display_name} in ${formatRoundList(p.full_rounds)} — every table was full, so ${p.full_rounds.length === 1 ? 'that round counts' : 'those rounds count'} as 0.`,
+      );
+    }
+  }
+
+  if (seating.players.length === 1) {
+    const seats = seating.players[0].seats;
+    if (seats.length === 0) return { summary: `Added ${who}`, warnings };
+    const where = seats.map((s) => `R${s.round_number} T${s.table_number}`).join(', ');
+    return { summary: `Added ${who} · seated ${where}.${missedEarly}`, warnings };
+  }
+
+  return {
+    summary: `Added ${who} · seated in open spots from Round ${seating.from_round}.${missedEarly}`,
+    warnings,
+  };
 }
 
 /**

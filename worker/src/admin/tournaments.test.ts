@@ -572,6 +572,89 @@ function createFakeSupabase(initial: Partial<FakeDb> = {}, opts: MockOptions = {
         };
       }
 
+      if (fn === 'apply_tournament_roster_changes') {
+        const tournament = db.tournaments.find((t) => t.id === args.p_tournament_id);
+        if (!tournament) return { data: null, error: { message: 'TOURNAMENT_NOT_FOUND' } };
+        const tournamentTables = db.tournament_tables.filter(
+          (tb) => tb.tournament_id === args.p_tournament_id,
+        );
+        const started = tournamentTables.some((tb) => tb.scored_at);
+        if (args.p_expect_started !== null && started !== args.p_expect_started) {
+          return { data: null, error: { message: 'TOURNAMENT_STATE_CHANGED' } };
+        }
+        const removeIds: string[] = args.p_remove_player_ids ?? [];
+        if (removeIds.length > 0 && started) {
+          return { data: null, error: { message: 'ROSTER_REMOVE_AFTER_START' } };
+        }
+        const before = db.tournament_players.length;
+        db.tournament_players = db.tournament_players.filter(
+          (p) => !(p.tournament_id === args.p_tournament_id && removeIds.includes(p.id)),
+        );
+        db.tournament_table_players = db.tournament_table_players.filter(
+          (tp) => !removeIds.includes(tp.player_id),
+        );
+        const removed = before - db.tournament_players.length;
+
+        const playerIds: string[] = [];
+        for (const np of args.p_new_players ?? []) {
+          const id = `tournament_players-${idSeq++}`;
+          db.tournament_players.push({
+            id,
+            tournament_id: args.p_tournament_id,
+            user_id: np.user_id ?? null,
+            registration_id: np.registration_id ?? null,
+            seat_index: np.seat_index ?? 1,
+            display_name: np.display_name,
+            phone: np.phone ?? null,
+            source: np.source ?? 'walk_in',
+            is_active: true,
+            seed: null,
+            created_at: now,
+            updated_at: now,
+          });
+          playerIds.push(id);
+        }
+
+        const roundNumberOf = (roundId: string) =>
+          Number(db.tournament_rounds.find((r) => r.id === roundId)?.round_number ?? 0);
+        for (const seat of args.p_seats ?? []) {
+          const table = tournamentTables.find((tb) => tb.id === seat.table_id);
+          if (!table) return { data: null, error: { message: 'INVALID_SEAT_TABLE' } };
+          const roundNumber = roundNumberOf(table.round_id);
+          const roundStarted = tournamentTables.some(
+            (tb) => tb.scored_at && roundNumberOf(tb.round_id) >= roundNumber,
+          );
+          if (roundStarted) return { data: null, error: { message: 'LATE_SEAT_ROUND_STARTED' } };
+          const game = db.tournament_games.find((g) => g.id === table.tournament_game_id);
+          const seated = db.tournament_table_players.filter((tp) => tp.table_id === table.id);
+          if (seated.length >= Number(game?.max_players ?? 0)) {
+            return { data: null, error: { message: 'LATE_SEAT_TABLE_FULL' } };
+          }
+          db.tournament_table_players.push({
+            id: `tournament_table_players-${idSeq++}`,
+            tournament_id: args.p_tournament_id,
+            round_id: table.round_id,
+            table_id: table.id,
+            player_id: playerIds[seat.player_index],
+            raw_vp: null,
+            manual_rank: null,
+            is_winner: null,
+            team_label: null,
+            effective_vp: null,
+            table_rank: null,
+            bonus_awarded: false,
+            round_score: null,
+            created_at: now,
+            updated_at: now,
+          });
+        }
+
+        return {
+          data: { started, removed, player_ids: playerIds, seated: (args.p_seats ?? []).length },
+          error: null,
+        };
+      }
+
       return { data: { ok: true }, error: null };
     },
   };
@@ -880,7 +963,7 @@ describe('tournament games CRUD', () => {
 // ---------------------------------------------------------------------------
 
 describe('tournament players sync and CRUD', () => {
-  it('syncs only missing registration seats idempotently and counts active cancelled registrations', async () => {
+  it('before the start, sync refreshes the roster: adds new seats, drops cancelled ones, keeps renames', async () => {
     const { client, db } = createFakeSupabase({
       tournaments: [{ id: 't1', event_id: 'e1', name: 'Tour', format: 'tabletop_tour', status: 'draft', config: {} }],
       registrations: [
@@ -892,6 +975,7 @@ describe('tournament players sync and CRUD', () => {
         // Existing seat 1 renamed by admin — must NOT be overwritten
         { id: 'tp1', tournament_id: 't1', registration_id: 'reg1', seat_index: 1, display_name: 'Asha K.', user_id: 'u1', phone: '9876543210', source: 'registration', is_active: true, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
         { id: 'tp2', tournament_id: 't1', registration_id: 'reg2', seat_index: 1, display_name: 'Cancelled Bob', user_id: 'u2', phone: '9876543211', source: 'registration', is_active: true, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+        { id: 'tp-walk', tournament_id: 't1', registration_id: null, seat_index: 1, display_name: 'Walk-in Wes', user_id: null, phone: null, source: 'walk_in', is_active: true, created_at: '2026-12-01T00:02:00Z', updated_at: '2026-12-01T00:02:00Z' },
       ],
     });
     (getSupabase as any).mockReturnValue(client);
@@ -903,14 +987,16 @@ describe('tournament players sync and CRUD', () => {
     );
     expect(firstSync.status).toBe(200);
     const firstBody = await parseJson(firstSync);
+    expect(firstBody.mode).toBe('refresh');
     expect(firstBody.added).toBe(2); // reg1 seat 2 + reg3 seat 1
-    expect(firstBody.cancelled_count).toBe(1); // tp2 is active & reg2 is cancelled
-    expect(firstBody.players).toHaveLength(4);
-    expect(firstBody.players.find((p: any) => p.id === 'tp2')).toMatchObject({
-      registration_status: 'cancelled',
-      is_community_host: false,
-    });
+    expect(firstBody.removed).toBe(1); // cancelled Bob
+    expect(firstBody.cancelled_count).toBe(0);
+    expect(firstBody.seating).toBeNull();
+    expect(firstBody.players.map((p: any) => p.display_name).sort()).toEqual(
+      ['Asha +1', 'Asha K.', 'Newcomer', 'Walk-in Wes'].sort(),
+    );
     expect(db.tournament_players.find((p) => p.id === 'tp1')?.display_name).toBe('Asha K.');
+    expect(db.tournament_players.some((p) => p.id === 'tp2')).toBe(false);
 
     // Second sync is idempotent
     const secondSync = await handleSyncTournamentPlayers(
@@ -921,7 +1007,70 @@ describe('tournament players sync and CRUD', () => {
     expect(secondSync.status).toBe(200);
     const secondBody = await parseJson(secondSync);
     expect(secondBody.added).toBe(0);
-    expect(secondBody.cancelled_count).toBe(1);
+    expect(secondBody.removed).toBe(0);
+  });
+
+  it('before the start, unticking hosts / pending on a later sync removes those seats', async () => {
+    const { client, db } = createFakeSupabase({
+      tournaments: [{ id: 't1', event_id: 'e1', name: 'Tour', format: 'tabletop_tour', status: 'draft', config: {} }],
+      registrations: [
+        { id: 'reg-c', event_id: 'e1', user_id: 'u1', name: 'Confirmed Cara', phone: '9876543210', seats: 1, payment_status: 'confirmed', is_community_host: false },
+        { id: 'reg-h', event_id: 'e1', user_id: 'u2', name: 'Host Hari', phone: '9876543211', seats: 1, payment_status: 'confirmed', is_community_host: true },
+        { id: 'reg-p', event_id: 'e1', user_id: 'u3', name: 'Pending Pia', phone: '9876543212', seats: 2, payment_status: 'pending', is_community_host: false },
+      ],
+    });
+    (getSupabase as any).mockReturnValue(client);
+
+    const withAll = await handleSyncTournamentPlayers(
+      't1',
+      reqJson('/api/admin/tournaments/t1/players/sync', 'POST', { include_hosts: true, include_pending: true }),
+      mockEnv(),
+    );
+    expect((await parseJson(withAll)).added).toBe(4);
+
+    const confirmedOnly = await handleSyncTournamentPlayers(
+      't1',
+      reqJson('/api/admin/tournaments/t1/players/sync', 'POST', {}),
+      mockEnv(),
+    );
+    const body = await parseJson(confirmedOnly);
+    expect(body.added).toBe(0);
+    expect(body.removed).toBe(3); // host + both pending seats
+    expect(db.tournament_players.map((p) => p.display_name)).toEqual(['Confirmed Cara']);
+  });
+
+  it('after scoring starts, sync only adds — nobody is removed', async () => {
+    const { client, db } = createFakeSupabase({
+      tournaments: [{ id: 't1', event_id: 'e1', name: 'KOTH', format: 'king_of_the_hill', status: 'in_progress', config: {} }],
+      registrations: [
+        { id: 'reg-h', event_id: 'e1', user_id: 'u2', name: 'Host Hari', phone: '9876543211', seats: 1, payment_status: 'confirmed', is_community_host: true },
+        { id: 'reg-x', event_id: 'e1', user_id: 'u4', name: 'Cancelled Cy', phone: '9876543213', seats: 1, payment_status: 'cancelled', is_community_host: false },
+        { id: 'reg-n', event_id: 'e1', user_id: 'u5', name: 'New Nia', phone: '9876543214', seats: 1, payment_status: 'confirmed', is_community_host: false },
+      ],
+      tournament_players: [
+        { id: 'tp-h', tournament_id: 't1', registration_id: 'reg-h', seat_index: 1, display_name: 'Host Hari', source: 'registration', is_active: true, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'tp-x', tournament_id: 't1', registration_id: 'reg-x', seat_index: 1, display_name: 'Cancelled Cy', source: 'registration', is_active: true, created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+      ],
+      tournament_rounds: [{ id: 'r1', tournament_id: 't1', round_number: 1, status: 'completed', created_at: '2026-12-01T00:00:00Z' }],
+      tournament_tables: [{ id: 'tb1', tournament_id: 't1', round_id: 'r1', tournament_game_id: 'tg1', table_number: 1, copy_number: 1, scored_at: '2026-12-01T01:00:00Z', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' }],
+    });
+    (getSupabase as any).mockReturnValue(client);
+
+    const res = await handleSyncTournamentPlayers(
+      't1',
+      reqJson('/api/admin/tournaments/t1/players/sync', 'POST', {}),
+      mockEnv(),
+    );
+    expect(res.status).toBe(200);
+    const body = await parseJson(res);
+    expect(body.mode).toBe('add_only');
+    expect(body.added).toBe(1);
+    expect(body.removed).toBe(0);
+    expect(body.cancelled_count).toBe(1);
+    expect(body.seating).toBeNull(); // not a Tabletop Tour
+    expect(db.tournament_players.map((p) => p.id)).toEqual(
+      expect.arrayContaining(['tp-h', 'tp-x']),
+    );
   });
 
   it('adds walk-in player, links user_id by phone, updates phone, and guards deleting scored players', async () => {
@@ -1003,6 +1152,190 @@ describe('tournament players sync and CRUD', () => {
     const delOk = await handleDeleteTournamentPlayer('t1', tpId, mockEnv());
     expect(delOk.status).toBe(200);
     expect(await parseJson(delOk)).toMatchObject({ success: true, id: tpId });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Late joiners in a running Tabletop Tour
+// ---------------------------------------------------------------------------
+
+describe('late joiners in a running Tabletop Tour', () => {
+  const ts = '2026-12-01T00:00:00Z';
+
+  // 6 players, 3 games, 3 rounds of two 3-player tables. Round 1 is scored.
+  function runningTour(opts: { round2Scored?: boolean; cascadiaMax?: number } = {}) {
+    const games = [
+      { id: 'g-azul', title: 'Azul' },
+      { id: 'g-brass', title: 'Brass' },
+      { id: 'g-cascadia', title: 'Cascadia' },
+    ];
+    const tournament_games = [
+      { id: 'tg-a', tournament_id: 't1', game_id: 'g-azul', copies: 2, min_players: 3, max_players: 4, scoring_type: 'individual_vp', display_order: 0, created_at: ts },
+      { id: 'tg-b', tournament_id: 't1', game_id: 'g-brass', copies: 2, min_players: 3, max_players: 4, scoring_type: 'individual_vp', display_order: 1, created_at: ts },
+      { id: 'tg-c', tournament_id: 't1', game_id: 'g-cascadia', copies: 2, min_players: 3, max_players: opts.cascadiaMax ?? 4, scoring_type: 'individual_vp', display_order: 2, created_at: ts },
+    ];
+    const players = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'].map((id, i) => ({
+      id, tournament_id: 't1', registration_id: null, seat_index: 1, display_name: `Player ${i + 1}`,
+      source: 'walk_in', is_active: true, created_at: `2026-12-01T00:0${i}:00Z`, updated_at: ts,
+    }));
+    const rounds = [1, 2, 3].map((n) => ({
+      id: `r${n}`, tournament_id: 't1', round_number: n,
+      status: n === 1 ? 'completed' : n === 2 && opts.round2Scored ? 'in_progress' : 'pending', created_at: ts,
+    }));
+    // [round, table, game, players]
+    const layout: Array<[number, number, string, string[]]> = [
+      [1, 1, 'tg-a', ['p1', 'p2', 'p3']],
+      [1, 2, 'tg-b', ['p4', 'p5', 'p6']],
+      [2, 1, 'tg-b', ['p1', 'p2', 'p4']],
+      [2, 2, 'tg-c', ['p3', 'p5', 'p6']],
+      [3, 1, 'tg-c', ['p1', 'p4', 'p5']],
+      [3, 2, 'tg-a', ['p2', 'p3', 'p6']],
+    ];
+    const tournament_tables = layout.map(([r, t, g]) => ({
+      id: `tb${r}${t}`, tournament_id: 't1', round_id: `r${r}`, tournament_game_id: g,
+      table_number: t, copy_number: 1,
+      scored_at: r === 1 || (r === 2 && t === 1 && opts.round2Scored) ? '2026-12-01T01:00:00Z' : null,
+      created_at: ts, updated_at: ts,
+    }));
+    const tournament_table_players = layout.flatMap(([r, t, , ps]) =>
+      ps.map((pid) => ({
+        id: `ttp-${r}${t}-${pid}`, tournament_id: 't1', round_id: `r${r}`, table_id: `tb${r}${t}`, player_id: pid,
+        round_score: tournament_tables.find((tb) => tb.id === `tb${r}${t}`)!.scored_at ? '10' : null,
+        table_rank: tournament_tables.find((tb) => tb.id === `tb${r}${t}`)!.scored_at ? '1' : null,
+        bonus_awarded: false, created_at: ts, updated_at: ts,
+      })),
+    );
+    return createFakeSupabase({
+      tournaments: [{ id: 't1', event_id: 'e1', name: 'Tour', format: 'tabletop_tour', status: 'in_progress', config: {} }],
+      games,
+      tournament_games,
+      tournament_players: players,
+      tournament_rounds: rounds,
+      tournament_tables,
+      tournament_table_players,
+    });
+  }
+
+  it('seats a walk-in in every round after the last scored one, without moving anyone', async () => {
+    const { client, db } = runningTour();
+    (getSupabase as any).mockReturnValue(client);
+    const seatedBefore = db.tournament_table_players.map((tp) => `${tp.table_id}:${tp.player_id}`);
+
+    const res = await handleAddTournamentPlayer(
+      't1',
+      reqJson('/api/admin/tournaments/t1/players', 'POST', { display_name: 'Late Lou' }),
+      mockEnv(),
+    );
+    expect(res.status).toBe(201);
+    const body = await parseJson(res);
+    const louId = body.player.id;
+
+    expect(body.seating.from_round).toBe(2);
+    const lou = body.seating.players[0];
+    expect(lou.player_id).toBe(louId);
+    expect(lou.full_rounds).toEqual([]);
+    expect(lou.seats.map((s: any) => s.round_number)).toEqual([2, 3]);
+    // Two different games across the two rounds.
+    expect(new Set(lou.seats.map((s: any) => s.tournament_game_id)).size).toBe(2);
+
+    // Nobody already seated was touched; Lou was added on top.
+    const seatedAfter = db.tournament_table_players.map((tp) => `${tp.table_id}:${tp.player_id}`);
+    expect(seatedAfter).toEqual(expect.arrayContaining(seatedBefore));
+    expect(db.tournament_table_players.filter((tp) => tp.player_id === louId)).toHaveLength(2);
+    expect(db.tournament_table_players.some((tp) => tp.player_id === louId && tp.round_id === 'r1')).toBe(false);
+
+    // Lou has no scores yet, so the missed round counts as 0.
+    const standing = body.detail.standings.find((s: any) => s.player_id === louId);
+    expect(standing.total_score).toBe(0);
+  });
+
+  it('skips a round that is part-way scored and reports rounds with no open seat', async () => {
+    const { client } = runningTour({ round2Scored: true, cascadiaMax: 3 });
+    (getSupabase as any).mockReturnValue(client);
+
+    const res = await handleAddTournamentPlayer(
+      't1',
+      reqJson('/api/admin/tournaments/t1/players', 'POST', { display_name: 'Late Lou' }),
+      mockEnv(),
+    );
+    expect(res.status).toBe(201);
+    const body = await parseJson(res);
+    expect(body.seating.from_round).toBe(3);
+    // Round 3: Cascadia table is full (max 3), so Lou goes to the Azul table.
+    expect(body.seating.players[0].seats).toEqual([
+      expect.objectContaining({ round_number: 3, table_number: 2, game_title: 'Azul' }),
+    ]);
+  });
+
+  it('honours a later start round and refuses one that has already started', async () => {
+    const { client } = runningTour();
+    (getSupabase as any).mockReturnValue(client);
+
+    const tooEarly = await handleAddTournamentPlayer(
+      't1',
+      reqJson('/api/admin/tournaments/t1/players', 'POST', { display_name: 'Late Lou', seat_from_round: 1 }),
+      mockEnv(),
+    );
+    expect(tooEarly.status).toBe(409);
+    expect((await parseJson(tooEarly)).code).toBe('round_already_started');
+
+    const fromThree = await handleAddTournamentPlayer(
+      't1',
+      reqJson('/api/admin/tournaments/t1/players', 'POST', { display_name: 'Late Lou', seat_from_round: 3 }),
+      mockEnv(),
+    );
+    expect(fromThree.status).toBe(201);
+    const body = await parseJson(fromThree);
+    expect(body.seating.from_round).toBe(3);
+    expect(body.seating.players[0].seats.map((s: any) => s.round_number)).toEqual([3]);
+  });
+
+  it('a sync after the start seats new registrations the same way', async () => {
+    const { client, db } = runningTour();
+    db.registrations.push(
+      { id: 'reg-n', event_id: 'e1', user_id: null, name: 'New Nia', phone: '9876543214', seats: 2, payment_status: 'confirmed', is_community_host: false },
+    );
+    (getSupabase as any).mockReturnValue(client);
+
+    const res = await handleSyncTournamentPlayers(
+      't1',
+      reqJson('/api/admin/tournaments/t1/players/sync', 'POST', {}),
+      mockEnv(),
+    );
+    expect(res.status).toBe(200);
+    const body = await parseJson(res);
+    expect(body.mode).toBe('add_only');
+    expect(body.added).toBe(2);
+    expect(body.removed).toBe(0);
+    expect(body.seating.players.map((p: any) => p.display_name)).toEqual(['New Nia', 'New Nia +1']);
+    for (const p of body.seating.players) {
+      expect(p.seats.map((s: any) => s.round_number)).toEqual([2, 3]);
+    }
+    // Each table stays within its game's max (4).
+    const counts = new Map<string, number>();
+    for (const tp of db.tournament_table_players) counts.set(tp.table_id, (counts.get(tp.table_id) ?? 0) + 1);
+    for (const n of counts.values()) expect(n).toBeLessThanOrEqual(4);
+  });
+
+  it('retries when a score lands between planning and saving', async () => {
+    let calls = 0;
+    const { client } = runningTour();
+    const realRpc = client.rpc;
+    client.rpc = async (fn: string, args: Record<string, any>) => {
+      if (fn === 'apply_tournament_roster_changes' && calls++ === 0) {
+        return { data: null, error: { message: 'LATE_SEAT_ROUND_STARTED' } };
+      }
+      return realRpc(fn, args);
+    };
+    (getSupabase as any).mockReturnValue(client);
+
+    const res = await handleAddTournamentPlayer(
+      't1',
+      reqJson('/api/admin/tournaments/t1/players', 'POST', { display_name: 'Late Lou' }),
+      mockEnv(),
+    );
+    expect(res.status).toBe(201);
+    expect(calls).toBe(2);
   });
 });
 

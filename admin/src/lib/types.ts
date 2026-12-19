@@ -959,6 +959,25 @@ export interface TournamentDetailPayload {
   undo_last_round_available?: boolean;
 }
 
+/** Where a player who joined a running Tabletop Tour was seated (worker `LateSeatingSummary`). */
+export interface LateSeatingSummary {
+  /** First round they were seated from; `null` when every round had already started. */
+  from_round: number | null;
+  players: Array<{
+    player_id: string;
+    display_name: string;
+    seats: Array<{
+      round_number: number;
+      table_id: string;
+      table_number: number;
+      tournament_game_id: string;
+      game_title: string;
+    }>;
+    /** Rounds from `from_round` on where every table was already full. */
+    full_rounds: number[];
+  }>;
+}
+
 export interface NeedsYouLatePayment {
   id: string;
   razorpay_payment_id: string;

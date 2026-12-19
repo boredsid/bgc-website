@@ -26,6 +26,13 @@ import {
 } from '../tournaments/types';
 import type { StandingsScoreRecord } from '../tournaments/scoring';
 import { getFormatPlugin, openPlayPlugin } from '../tournaments/formats';
+import {
+  firstOpenRoundNumber,
+  hasTournamentStarted,
+  planLateSeating,
+  type LateSeat,
+  type LateSeatingPlan,
+} from '../tournaments/late-seating';
 
 type SupabaseClient = ReturnType<typeof getSupabase>;
 
@@ -460,6 +467,44 @@ interface RegistrationImportRow {
   is_community_host: boolean | null;
 }
 
+function registrationIncluded(
+  reg: RegistrationImportRow,
+  options: { includeHosts: boolean; includePending: boolean },
+): boolean {
+  const statusOk =
+    reg.payment_status === 'confirmed' ||
+    (options.includePending && reg.payment_status === 'pending');
+  if (!statusOk) return false;
+  if (!options.includeHosts && reg.is_community_host === true) return false;
+  return true;
+}
+
+function registrationSeatCount(reg: RegistrationImportRow): number {
+  return Math.max(1, Math.trunc(Number(reg.seats) || 1));
+}
+
+/**
+ * Registration seats on the roster that a pre-start sync should drop: the
+ * registration is gone, cancelled, or excluded by this sync's options, or the
+ * booking now has fewer seats. Walk-ins are never touched.
+ */
+function findStaleRegistrationPlayers(
+  players: readonly Pick<TournamentPlayerRecord, 'id' | 'source' | 'registration_id' | 'seat_index'>[],
+  registrations: readonly RegistrationImportRow[],
+  options: { includeHosts: boolean; includePending: boolean },
+): string[] {
+  const regById = new Map(registrations.map((r) => [r.id, r]));
+  const stale: string[] = [];
+  for (const p of players) {
+    if (p.source !== 'registration') continue;
+    const reg = p.registration_id ? regById.get(p.registration_id) : undefined;
+    if (!reg || !registrationIncluded(reg, options) || p.seat_index > registrationSeatCount(reg)) {
+      stale.push(p.id);
+    }
+  }
+  return stale;
+}
+
 function buildRegistrationPlayerRows(
   tournamentId: string,
   registrations: readonly RegistrationImportRow[],
@@ -487,18 +532,9 @@ function buildRegistrationPlayerRows(
   }> = [];
 
   for (const reg of registrations) {
-    if (reg.payment_status === 'cancelled') continue;
-    if (!options.includePending && reg.payment_status !== 'confirmed') continue;
-    if (
-      options.includePending &&
-      reg.payment_status !== 'confirmed' &&
-      reg.payment_status !== 'pending'
-    ) {
-      continue;
-    }
-    if (!options.includeHosts && reg.is_community_host === true) continue;
+    if (!registrationIncluded(reg, options)) continue;
 
-    const seats = Math.max(1, Math.trunc(Number(reg.seats) || 1));
+    const seats = registrationSeatCount(reg);
     for (let seatIndex = 1; seatIndex <= seats; seatIndex++) {
       const key = `${reg.id}:${seatIndex}`;
       if (existingKeys.has(key)) continue;
@@ -1810,6 +1846,220 @@ export async function handleDeleteTournamentGame(
 }
 
 // ---------------------------------------------------------------------------
+// Roster changes (sync + walk-in) — shared by sections 9 and 10
+// ---------------------------------------------------------------------------
+//
+// Both actions go through the `apply_tournament_roster_changes` RPC so the
+// "has the tournament started?" decision, removals, inserts and late seats are
+// all checked and written together under the tournament lock.
+//
+// * Before any table is scored, a sync *refreshes* the roster (adds new
+//   registration seats, drops ones that no longer match). Walk-ins are added.
+// * Once a score exists, nobody is removed. In a Tabletop Tour, every new
+//   player is seated in open spots of the rounds that haven't started yet
+//   (see `planLateSeating`); rounds before that count as 0.
+
+const ROSTER_RETRY_ERRORS = [
+  'TOURNAMENT_STATE_CHANGED',
+  'ROSTER_REMOVE_AFTER_START',
+  'PLAYER_HAS_SCORES',
+  'LATE_SEAT_ROUND_STARTED',
+  'LATE_SEAT_TABLE_FULL',
+];
+const ROSTER_MAX_ATTEMPTS = 3;
+
+interface NewRosterPlayer {
+  user_id: string | null;
+  registration_id: string | null;
+  seat_index: number;
+  display_name: string;
+  phone: string | null;
+  source: 'registration' | 'walk_in';
+}
+
+interface RosterChangePlan {
+  removeIds: string[];
+  newPlayers: NewRosterPlayer[];
+}
+
+export interface LateSeatingSummary {
+  /** First round new players were seated from; `null` when no round is left to seat them in. */
+  from_round: number | null;
+  players: Array<{
+    player_id: string;
+    display_name: string;
+    seats: LateSeat[];
+    /** Rounds from `from_round` on where every table was already full. */
+    full_rounds: number[];
+  }>;
+}
+
+interface RosterChangeOutcome {
+  detail: TournamentDetailPayload;
+  started: boolean;
+  removed: number;
+  insertedIds: string[];
+  seating: LateSeatingSummary | null;
+}
+
+function parseSeatFromRound(
+  body: Record<string, unknown>,
+): { ok: true; value: number | undefined } | { ok: false; response: Response } {
+  const raw = body.seat_from_round;
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1) {
+    return {
+      ok: false,
+      response: jsonResponse({ error: 'Choose which round they should start from.' }, 400),
+    };
+  }
+  return { ok: true, value: raw };
+}
+
+async function applyRosterChange(
+  supabase: SupabaseClient,
+  tournamentId: string,
+  seatFromRound: number | undefined,
+  buildPlan: (detail: TournamentDetailPayload, started: boolean) => RosterChangePlan,
+): Promise<RosterChangeOutcome | Response> {
+  for (let attempt = 1; attempt <= ROSTER_MAX_ATTEMPTS; attempt++) {
+    let detail: TournamentDetailPayload | null;
+    try {
+      detail = await loadTournamentDetail(supabase, tournamentId);
+    } catch (err) {
+      console.error('[tournaments] load detail before roster change failed', err);
+      return jsonResponse({ error: 'Failed to load tournament' }, 500);
+    }
+    if (!detail) return jsonResponse({ error: 'Tournament not found' }, 404);
+
+    const runtime = buildRuntimeState(
+      detail.tournament,
+      detail.games,
+      detail.players,
+      detail.rounds,
+    );
+    const runtimeRounds = runtime.rounds;
+    const started = hasTournamentStarted(runtimeRounds);
+    const plan = buildPlan(detail, started);
+    const removeIds = started ? [] : plan.removeIds;
+
+    // Late seating: running Tabletop Tour only.
+    let lateSeating: LateSeatingPlan | null = null;
+    let fromRound: number | null = null;
+    const seatsLate =
+      started && detail.tournament.format === 'tabletop_tour' && plan.newPlayers.length > 0;
+    if (seatsLate) {
+      const openRound = firstOpenRoundNumber(runtimeRounds);
+      const lastRound = runtimeRounds.reduce((m, r) => Math.max(m, r.round_number), 0);
+      if (seatFromRound !== undefined && openRound !== null) {
+        if (seatFromRound < openRound) {
+          return jsonResponse(
+            {
+              error: `Round ${seatFromRound} has already started. Choose Round ${openRound} or later.`,
+              code: 'round_already_started',
+            },
+            409,
+          );
+        }
+        if (seatFromRound > lastRound) {
+          return jsonResponse(
+            {
+              error: `This tournament only has ${lastRound} rounds. Choose Round ${openRound}–${lastRound}.`,
+              code: 'round_not_found',
+            },
+            400,
+          );
+        }
+      }
+      fromRound = openRound === null ? null : (seatFromRound ?? openRound);
+      if (fromRound !== null) {
+        lateSeating = planLateSeating({
+          games: runtime.games,
+          rounds: runtimeRounds,
+          playerIds: plan.newPlayers.map((_, i) => `new:${i}`),
+          fromRound,
+        });
+      }
+    }
+
+    if (removeIds.length === 0 && plan.newPlayers.length === 0) {
+      return { detail, started, removed: 0, insertedIds: [], seating: null };
+    }
+
+    const seats: Array<{ player_index: number; table_id: string }> = [];
+    lateSeating?.players.forEach((p, index) => {
+      for (const seat of p.seats) seats.push({ player_index: index, table_id: seat.table_id });
+    });
+
+    const { data, error } = await supabase.rpc('apply_tournament_roster_changes', {
+      p_tournament_id: tournamentId,
+      p_expect_started: started,
+      p_remove_player_ids: removeIds,
+      p_new_players: plan.newPlayers,
+      p_seats: seats,
+    });
+
+    if (error) {
+      const msg = error.message || '';
+      const retryable =
+        ROSTER_RETRY_ERRORS.some((code) => msg.includes(code)) || error.code === '23505';
+      if (retryable && attempt < ROSTER_MAX_ATTEMPTS) continue;
+      if (msg.includes('TOURNAMENT_NOT_FOUND')) {
+        return jsonResponse({ error: 'Tournament not found' }, 404);
+      }
+      if (retryable) {
+        return jsonResponse(
+          {
+            error:
+              'The tournament changed while saving (a score was entered or the roster was edited). Refresh and try again.',
+            code: 'roster_changed',
+          },
+          409,
+        );
+      }
+      console.error('[tournaments] roster change RPC failed', error);
+      return jsonResponse({ error: 'Failed to update players' }, 500);
+    }
+
+    const result = (data ?? {}) as { removed?: number; player_ids?: string[] };
+    const insertedIds = Array.isArray(result.player_ids) ? result.player_ids.map(String) : [];
+
+    let updated: TournamentDetailPayload | null;
+    try {
+      updated = await loadTournamentDetail(supabase, tournamentId);
+    } catch (err) {
+      console.error('[tournaments] reload after roster change failed', err);
+      return jsonResponse({ error: 'Failed to load tournament' }, 500);
+    }
+    if (!updated) return jsonResponse({ error: 'Tournament not found' }, 404);
+
+    let seating: LateSeatingSummary | null = null;
+    if (seatsLate) {
+      seating = {
+        from_round: fromRound,
+        players: plan.newPlayers.map((p, index) => ({
+          player_id: insertedIds[index] ?? '',
+          display_name: p.display_name,
+          seats: lateSeating?.players[index]?.seats ?? [],
+          full_rounds: lateSeating?.players[index]?.full_rounds ?? [],
+        })),
+      };
+    }
+
+    return {
+      detail: updated,
+      started,
+      removed: Number(result.removed ?? removeIds.length),
+      insertedIds,
+      seating,
+    };
+  }
+
+  // Unreachable: the loop either returns or retries until the last attempt.
+  return jsonResponse({ error: 'Failed to update players' }, 500);
+}
+
+// ---------------------------------------------------------------------------
 // 9. POST /api/admin/tournaments/:id/players/sync
 // ---------------------------------------------------------------------------
 
@@ -1828,13 +2078,17 @@ export async function handleSyncTournamentPlayers(
   if (body.include_pending !== undefined && typeof body.include_pending !== 'boolean') {
     return jsonResponse({ error: 'include_pending must be true or false' }, 400);
   }
-  const includeHosts = body.include_hosts === true;
-  const includePending = body.include_pending === true;
+  const options = {
+    includeHosts: body.include_hosts === true,
+    includePending: body.include_pending === true,
+  };
+  const seatFrom = parseSeatFromRound(body);
+  if (!seatFrom.ok) return seatFrom.response;
 
   const supabase = getSupabase(env);
   const { data: tournament, error: tournamentError } = await supabase
     .from('tournaments')
-    .select('id, event_id, format, config')
+    .select('id, event_id')
     .eq('id', tournamentId)
     .maybeSingle();
 
@@ -1846,114 +2100,71 @@ export async function handleSyncTournamentPlayers(
   }
   if (!tournament) return jsonResponse({ error: 'Tournament not found' }, 404);
 
-  const [regsRes, existingPlayersRes] = await Promise.all([
-    supabase
-      .from('registrations')
-      .select('id, user_id, name, phone, seats, payment_status, is_community_host, created_at')
-      .eq('event_id', tournament.event_id)
-      .order('created_at', { ascending: true }),
-    supabase
-      .from('tournament_players')
-      .select('id, registration_id, seat_index, is_active')
-      .eq('tournament_id', tournamentId),
-  ]);
+  const regsRes = await supabase
+    .from('registrations')
+    .select('id, user_id, name, phone, seats, payment_status, is_community_host, created_at')
+    .eq('event_id', tournament.event_id)
+    .order('created_at', { ascending: true });
 
-  if (regsRes.error || existingPlayersRes.error) {
-    console.error('[tournaments] sync load failed', {
-      regs: regsRes.error,
-      players: existingPlayersRes.error,
-    });
+  if (regsRes.error) {
+    console.error('[tournaments] sync load failed', { regs: regsRes.error });
     return jsonResponse({ error: 'Failed to sync registrations' }, 500);
   }
-
   const registrations = (regsRes.data || []) as RegistrationImportRow[];
-  const existingPlayers = (existingPlayersRes.data || []) as Array<{
-    id: string;
-    registration_id: string | null;
-    seat_index: number;
-    is_active: boolean;
-  }>;
 
-  const existingKeys = new Set<string>();
-  for (const p of existingPlayers) {
-    if (p.registration_id) {
-      existingKeys.add(`${p.registration_id}:${p.seat_index}`);
-    }
-  }
-
-  const toInsert = buildRegistrationPlayerRows(
+  const outcome = await applyRosterChange(
+    supabase,
     tournamentId,
-    registrations,
-    { includeHosts, includePending },
-    existingKeys,
+    seatFrom.value,
+    (detail, started) => {
+      // Before the start a sync is a refresh, so seats it is about to drop
+      // don't count as "already on the roster".
+      const removeIds = started
+        ? []
+        : findStaleRegistrationPlayers(detail.players, registrations, options);
+      const removing = new Set(removeIds);
+      const existingKeys = new Set<string>();
+      for (const p of detail.players) {
+        if (p.registration_id && !removing.has(p.id)) {
+          existingKeys.add(`${p.registration_id}:${p.seat_index}`);
+        }
+      }
+      const rows = buildRegistrationPlayerRows(tournamentId, registrations, options, existingKeys);
+      return {
+        removeIds,
+        newPlayers: rows.map((r) => ({
+          user_id: r.user_id,
+          registration_id: r.registration_id,
+          seat_index: r.seat_index,
+          display_name: r.display_name,
+          phone: r.phone,
+          source: 'registration' as const,
+        })),
+      };
+    },
   );
-
-  if (toInsert.length > 0) {
-    const { error: insertError } = await supabase.from('tournament_players').insert(toInsert);
-    if (insertError) {
-      console.error('[tournaments] sync insert failed', insertError);
-      return jsonResponse({ error: 'Failed to add synced players' }, 500);
-    }
-  }
+  if (outcome instanceof Response) return outcome;
 
   const regStatusById = new Map<string, string>(
     registrations.map((r) => [r.id, r.payment_status]),
   );
-
-  const [playersRes, scoredTpRes] = await Promise.all([
-    supabase
-      .from('tournament_players')
-      .select('*, registration:registrations(payment_status, is_community_host)')
-      .eq('tournament_id', tournamentId)
-      .order('created_at', { ascending: true })
-      .order('id', { ascending: true }),
-    supabase
-      .from('tournament_table_players')
-      .select('player_id, round_score')
-      .eq('tournament_id', tournamentId)
-      .not('round_score', 'is', null),
-  ]);
-
-  if (playersRes.error || scoredTpRes.error) {
-    return jsonResponse({ error: 'Failed to load players after sync' }, 500);
-  }
-
-  const scoredPlayerIds = new Set<string>(
-    ((scoredTpRes.data || []) as Array<{ player_id: string }>).map((r) => r.player_id),
-  );
-
-  const players: TournamentPlayerRecord[] = (
-    (playersRes.data || []) as Array<Record<string, unknown>>
-  ).map((row) => normalizeTournamentPlayerRow(row, scoredPlayerIds.has(String(row.id))));
-
   let cancelledCount = 0;
-  for (const p of players) {
+  for (const p of outcome.detail.players) {
     if (!p.is_active || !p.registration_id) continue;
     const status = p.registration?.payment_status ?? regStatusById.get(p.registration_id);
     if (status === 'cancelled') cancelledCount++;
   }
 
-  const format: TournamentFormat = isTournamentFormat(tournament.format)
-    ? tournament.format
-    : 'tabletop_tour';
-
-  try {
-    const feasibility = await computeFeasibilityForTournament(
-      supabase,
-      tournamentId,
-      format,
-      tournament.config,
-    );
-    return jsonResponse({
-      added: toInsert.length,
-      cancelled_count: cancelledCount,
-      players,
-      feasibility,
-    });
-  } catch (err) {
-    console.error('[tournaments] feasibility after sync failed', err);
-    return jsonResponse({ error: 'Failed to compute schedule feasibility' }, 500);
-  }
+  return jsonResponse({
+    mode: outcome.started ? 'add_only' : 'refresh',
+    added: outcome.insertedIds.length,
+    removed: outcome.removed,
+    cancelled_count: cancelledCount,
+    players: outcome.detail.players,
+    feasibility: outcome.detail.feasibility,
+    seating: outcome.seating,
+    detail: outcome.detail,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1998,10 +2209,13 @@ export async function handleAddTournamentPlayer(
     resolvedUserId = body.user_id.trim();
   }
 
+  const seatFrom = parseSeatFromRound(body);
+  if (!seatFrom.ok) return seatFrom.response;
+
   const supabase = getSupabase(env);
   const { data: tournament, error: tournamentError } = await supabase
     .from('tournaments')
-    .select('id, format, config')
+    .select('id')
     .eq('id', tournamentId)
     .maybeSingle();
 
@@ -2022,43 +2236,36 @@ export async function handleAddTournamentPlayer(
     if (matchedUser?.id) resolvedUserId = String(matchedUser.id);
   }
 
-  const { data: inserted, error: insertError } = await supabase
-    .from('tournament_players')
-    .insert({
-      tournament_id: tournamentId,
-      display_name: displayName,
-      phone: sanitizedPhone,
-      user_id: resolvedUserId,
-      registration_id: null,
-      seat_index: 1,
-      source: 'walk_in',
-      is_active: true,
-    })
-    .select('*, registration:registrations(payment_status, is_community_host)')
-    .single();
+  const outcome = await applyRosterChange(supabase, tournamentId, seatFrom.value, () => ({
+    removeIds: [],
+    newPlayers: [
+      {
+        user_id: resolvedUserId,
+        registration_id: null,
+        seat_index: 1,
+        display_name: displayName,
+        phone: sanitizedPhone,
+        source: 'walk_in',
+      },
+    ],
+  }));
+  if (outcome instanceof Response) return outcome;
 
-  if (insertError || !inserted) {
-    console.error('[tournaments] add player failed', insertError);
+  const player = outcome.detail.players.find((p) => p.id === outcome.insertedIds[0]);
+  if (!player) {
+    console.error('[tournaments] added walk-in missing after reload', outcome.insertedIds);
     return jsonResponse({ error: 'Failed to add player' }, 500);
   }
 
-  const format: TournamentFormat = isTournamentFormat(tournament.format)
-    ? tournament.format
-    : 'tabletop_tour';
-
-  try {
-    const feasibility = await computeFeasibilityForTournament(
-      supabase,
-      tournamentId,
-      format,
-      tournament.config,
-    );
-    const player = normalizeTournamentPlayerRow(inserted as Record<string, unknown>, false);
-    return jsonResponse({ player, feasibility }, 201);
-  } catch (err) {
-    console.error('[tournaments] feasibility after add player failed', err);
-    return jsonResponse({ error: 'Failed to compute schedule feasibility' }, 500);
-  }
+  return jsonResponse(
+    {
+      player,
+      feasibility: outcome.detail.feasibility,
+      seating: outcome.seating,
+      detail: outcome.detail,
+    },
+    201,
+  );
 }
 
 // ---------------------------------------------------------------------------

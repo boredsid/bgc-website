@@ -40,7 +40,10 @@ import { GameSearchPicker } from '@/components/GameSearchPicker';
 import { ApiError, fetchAdmin, showApiError } from '@/lib/api';
 import { parsePhone } from '@/lib/validation';
 import {
+  describeLateSeating,
+  hasTournamentStarted,
   isScheduleStale,
+  lateSeatRoundOptions,
   parseGamePlayerBounds,
   SCORING_TYPE_META,
   SCORING_TYPE_ORDER,
@@ -54,12 +57,69 @@ import type {
   Game,
   KingOfTheHillConfig,
   KnockoutConfig,
+  LateSeatingSummary,
   ScoringType,
   TournamentDetailPayload,
   TournamentFormat,
   TournamentGameRecord,
   TournamentPlayerRecord,
 } from '@/lib/types';
+
+/** Shows the outcome of seating late joiners: a success toast plus any "no open seat" warnings. */
+function toastLateSeating(seating: LateSeatingSummary) {
+  const { summary, warnings } = describeLateSeating(seating);
+  toast.success(summary);
+  for (const w of warnings) toast.warning(w, { duration: 10_000 });
+}
+
+/** "Seat them from" picker for players joining a running Tabletop Tour. */
+function SeatFromRoundField({
+  options,
+  value,
+  onChange,
+  disabled,
+}: {
+  options: number[];
+  value: number | null;
+  onChange: (round: number) => void;
+  disabled?: boolean;
+}) {
+  if (options.length === 0) {
+    return (
+      <div className="text-xs rounded-md bg-amber-50 text-amber-950 border border-amber-200 p-2">
+        Every round has already started, so they’ll be added to the roster but not seated anywhere.
+      </div>
+    );
+  }
+  const from = value ?? options[0];
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor="seat-from-round">Seat them from</Label>
+      <Select
+        value={String(from)}
+        onValueChange={(v) => onChange(Number(v))}
+        disabled={disabled}
+      >
+        <SelectTrigger id="seat-from-round" className="w-full h-9">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {options.map((n, i) => (
+            <SelectItem key={n} value={String(n)}>
+              Round {n}
+              {i === 0 ? ' (next unscored round)' : ''}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <p className="text-xs text-muted-foreground">
+        They get an open seat at a table in Round {from}
+        {from < options[options.length - 1] ? ' and every round after it' : ''}. Nobody already seated moves.
+        {from > 1 ? ` Rounds before Round ${from} count as 0.` : ''} If a round is still being played, start from the one after it.
+      </p>
+    </div>
+  );
+}
 
 interface Props {
   detail: TournamentDetailPayload;
@@ -374,6 +434,16 @@ export function TournamentSetupTab({
   const [syncIncludePending, setSyncIncludePending] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
+  // Late joiners in a running Tabletop Tour: which round to seat them from.
+  const rosterStarted = useMemo(() => hasTournamentStarted(detail.rounds), [detail.rounds]);
+  const seatRoundOptions = useMemo(() => lateSeatRoundOptions(detail), [detail]);
+  const seatsLateJoiners = rosterStarted && format === 'tabletop_tour';
+  const [seatFromRound, setSeatFromRound] = useState<number | null>(null);
+  const seatFromPayload =
+    seatsLateJoiners && seatRoundOptions.length > 0
+      ? { seat_from_round: seatFromRound ?? seatRoundOptions[0] }
+      : {};
+
   // Walk-in & Edit player dialog (phone-first)
   const [playerDialogOpen, setPlayerDialogOpen] = useState(false);
   const [editingPlayer, setEditingPlayer] = useState<TournamentPlayerRecord | null>(null);
@@ -565,34 +635,44 @@ export function TournamentSetupTab({
     setSyncing(true);
     try {
       const res = await fetchAdmin<{
+        mode: 'refresh' | 'add_only';
         added: number;
+        removed: number;
         cancelled_count: number;
-        players: TournamentPlayerRecord[];
-        feasibility: FeasibilityResult;
+        seating: LateSeatingSummary | null;
+        detail: TournamentDetailPayload;
       }>(`/api/admin/tournaments/${tournamentId}/players/sync`, {
         method: 'POST',
         body: JSON.stringify({
           include_hosts: syncIncludeHosts,
           include_pending: syncIncludePending,
+          ...seatFromPayload,
         }),
       });
-      onDetailChange({
-        ...detail,
-        players: res.players,
-        feasibility: res.feasibility,
-      });
+      onDetailChange(res.detail);
       setSyncOpen(false);
       setGenerateIssues(null);
       const parts: string[] = [];
-      parts.push(
-        res.added > 0
-          ? `Added ${res.added} new player${res.added === 1 ? '' : 's'}`
-          : 'Roster is up to date',
-      );
+      if (res.added === 0 && res.removed === 0) {
+        parts.push('Roster is up to date');
+      } else {
+        if (res.added > 0) parts.push(`Added ${res.added} player${res.added === 1 ? '' : 's'}`);
+        if (res.removed > 0) {
+          parts.push(`Removed ${res.removed} who no longer match${res.removed === 1 ? 'es' : ''}`);
+        }
+      }
       if (res.cancelled_count > 0) {
         parts.push(`${res.cancelled_count} cancelled registration${res.cancelled_count === 1 ? '' : 's'} flagged`);
       }
-      toast.success(parts.join(' · '));
+      if (res.seating && res.added > 0) {
+        const { warnings, summary } = describeLateSeating(res.seating);
+        toast.success(
+          [summary, ...parts.filter((p) => !p.startsWith('Added'))].join(' · '),
+        );
+        for (const w of warnings) toast.warning(w, { duration: 10_000 });
+      } else {
+        toast.success(parts.join(' · '));
+      }
     } catch (err) {
       showApiError(err);
     } finally {
@@ -600,7 +680,13 @@ export function TournamentSetupTab({
     }
   }
 
+  function openSync() {
+    setSeatFromRound(null);
+    setSyncOpen(true);
+  }
+
   function openAddWalkIn() {
+    setSeatFromRound(null);
     setEditingPlayer(null);
     setPlayerPhone('');
     setPlayerName('');
@@ -682,21 +768,23 @@ export function TournamentSetupTab({
       } else {
         const res = await fetchAdmin<{
           player: TournamentPlayerRecord;
-          feasibility: FeasibilityResult;
+          seating: LateSeatingSummary | null;
+          detail: TournamentDetailPayload;
         }>(`/api/admin/tournaments/${tournamentId}/players`, {
           method: 'POST',
           body: JSON.stringify({
             display_name: trimmedName,
             phone: digits || null,
             ...(playerUserId ? { user_id: playerUserId } : {}),
+            ...seatFromPayload,
           }),
         });
-        onDetailChange({
-          ...detail,
-          players: [...detail.players, res.player],
-          feasibility: res.feasibility,
-        });
-        toast.success(`Added ${res.player.display_name}`);
+        onDetailChange(res.detail);
+        if (res.seating) {
+          toastLateSeating(res.seating);
+        } else {
+          toast.success(`Added ${res.player.display_name}`);
+        }
       }
       setGenerateIssues(null);
       setPlayerDialogOpen(false);
@@ -1088,7 +1176,7 @@ export function TournamentSetupTab({
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setSyncOpen(true)}
+              onClick={openSync}
               disabled={busy}
             >
               <RefreshCw className="h-3.5 w-3.5 mr-1.5" /> Sync from event
@@ -1315,9 +1403,16 @@ export function TournamentSetupTab({
             <DialogTitle>Sync players from event</DialogTitle>
           </DialogHeader>
           <div className="space-y-3 text-sm">
-            <p className="text-muted-foreground">
-              Imports any newly registered attendees who aren’t on the roster yet, and flags anyone whose registration was cancelled. Existing players and renames stay untouched.
-            </p>
+            {!rosterStarted ? (
+              <p className="text-muted-foreground">
+                Makes the roster match the event: adds new registrations and removes seats that were cancelled or that the options below leave out. Walk-ins, renamed players and players you excluded stay as they are.
+                {detail.rounds.length > 0 ? ' Re-shuffle the schedule afterwards so it matches.' : ''}
+              </p>
+            ) : (
+              <p className="text-muted-foreground">
+                The tournament has started, so this only adds new registrations. Nobody is removed. Cancelled registrations are flagged on the roster.
+              </p>
+            )}
             <label className="flex items-center gap-2.5 cursor-pointer">
               <Checkbox
                 checked={syncIncludeHosts}
@@ -1332,6 +1427,14 @@ export function TournamentSetupTab({
               />
               <span>Include pending registrations</span>
             </label>
+            {seatsLateJoiners && (
+              <SeatFromRoundField
+                options={seatRoundOptions}
+                value={seatFromRound}
+                onChange={setSeatFromRound}
+                disabled={syncing}
+              />
+            )}
           </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setSyncOpen(false)} disabled={syncing}>
@@ -1395,6 +1498,15 @@ export function TournamentSetupTab({
                 className="mt-1"
               />
             </div>
+
+            {!editingPlayer && seatsLateJoiners && (
+              <SeatFromRoundField
+                options={seatRoundOptions}
+                value={seatFromRound}
+                onChange={setSeatFromRound}
+                disabled={savingPlayer}
+              />
+            )}
           </div>
           <DialogFooter>
             <Button

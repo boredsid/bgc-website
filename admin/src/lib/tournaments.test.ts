@@ -7,11 +7,13 @@ import {
   DEFAULT_SINGLE_GAME_OPEN_CONFIG,
   DEFAULT_TABLETOP_TOUR_CONFIG,
   defaultConfigForFormat,
+  describeLateSeating,
   formatFourPlayerBreakdown,
   formatRoundForWhatsApp,
   formatScore,
   formatStandingsForWhatsApp,
   isScheduleStale,
+  lateSeatRoundOptions,
   normalizeConfigForFormat,
   parseGamePlayerBounds,
   previewTableScores,
@@ -749,5 +751,58 @@ describe('tournaments helpers', () => {
       expect(opMsg).toContain('(12 games logged)');
       expect(opMsg).toContain('Best 3 of 4');
     });
+  });
+});
+
+describe('late joiners in a running Tabletop Tour', () => {
+  function detailWith(format: string, scoredPerRound: number[]): TournamentDetailPayload {
+    return {
+      tournament: { format },
+      rounds: scoredPerRound.map((scored, i) => ({
+        id: `r${i + 1}`,
+        round_number: i + 1,
+        tables_total: 2,
+        tables_scored: scored,
+        tables: [],
+      })),
+    } as unknown as TournamentDetailPayload;
+  }
+
+  it('offers the rounds after the last one with any score', () => {
+    expect(lateSeatRoundOptions(detailWith('tabletop_tour', [2, 1, 0, 0]))).toEqual([3, 4]);
+    expect(lateSeatRoundOptions(detailWith('tabletop_tour', [2, 2, 2]))).toEqual([]);
+  });
+
+  it('offers nothing before the start or for other formats', () => {
+    expect(lateSeatRoundOptions(detailWith('tabletop_tour', [0, 0]))).toEqual([]);
+    expect(lateSeatRoundOptions(detailWith('king_of_the_hill', [2, 0]))).toEqual([]);
+  });
+
+  it('describes where a single late joiner sits and which rounds count as 0', () => {
+    const { summary, warnings } = describeLateSeating({
+      from_round: 3,
+      players: [
+        {
+          player_id: 'p9',
+          display_name: 'Priya',
+          seats: [
+            { round_number: 3, table_id: 't3', table_number: 2, tournament_game_id: 'g', game_title: 'Azul' },
+          ],
+          full_rounds: [4],
+        },
+      ],
+    });
+    expect(summary).toBe('Added Priya · seated R3 T2. Rounds 1–2 count as 0.');
+    expect(warnings).toEqual([
+      'No open seat for Priya in Round 4 — every table was full, so that round counts as 0.',
+    ]);
+  });
+
+  it('warns when every round has already started', () => {
+    const { warnings } = describeLateSeating({
+      from_round: null,
+      players: [{ player_id: 'p9', display_name: 'Priya', seats: [], full_rounds: [] }],
+    });
+    expect(warnings[0]).toMatch(/Every round has already started/);
   });
 });
