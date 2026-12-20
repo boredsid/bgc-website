@@ -172,6 +172,7 @@ export default function Sidebar({ onOpenSearch, onNavigate }: Props) {
                 (pathname.startsWith('/people/') &&
                   !pathname.startsWith('/people/guild') &&
                   !pathname.startsWith('/people/hosts') &&
+                  !pathname.startsWith('/people/waitlist') &&
                   !pathname.startsWith('/people/drop-offs') &&
                   !pathname.startsWith('/people/giveaways')),
             )
@@ -192,6 +193,13 @@ export default function Sidebar({ onOpenSearch, onNavigate }: Props) {
           className={({ isActive }) => subLinkClass(isActive)}
         >
           Community hosts
+        </NavLink>
+        <NavLink
+          to="/people/waitlist"
+          onClick={onNavigate}
+          className={({ isActive }) => subLinkClass(isActive)}
+        >
+          Waitlist
         </NavLink>
         <NavLink
           to="/people/drop-offs"

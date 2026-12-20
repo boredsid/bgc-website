@@ -146,6 +146,7 @@ export async function handleSummary(env: Env): Promise<Response> {
     recentRegsRes,
     recentGuildRes,
     openLeadsRes,
+    openWaitlistRes,
     usersCountRes,
     hostsCountRes,
     unusedPromosRes,
@@ -188,8 +189,17 @@ export async function handleSummary(env: Env): Promise<Response> {
       .select('id, phone, name, seats, event_id, last_step, checkout_amount_inr, payment_error, waitlist_at, created_at, events(id, name, date, ends_at, capacity, is_published)')
       .is('converted_at', null)
       .is('junk_at', null)
+      .is('waitlist_at', null)
       .gte('created_at', fourteenDaysAgoIso)
       .order('created_at', { ascending: false })
+      .limit(200),
+    supabase
+      .from('leads')
+      .select('id, phone, name, email, seats, event_id, waitlist_at, created_at, events(id, name, date, ends_at, capacity, is_published)')
+      .is('converted_at', null)
+      .is('junk_at', null)
+      .not('waitlist_at', 'is', null)
+      .order('waitlist_at', { ascending: true })
       .limit(200),
     supabase.from('users').select('id', { count: 'exact', head: true }),
     supabase.from('users').select('id', { count: 'exact', head: true }).eq('is_community_host', true),
@@ -225,21 +235,22 @@ export async function handleSummary(env: Env): Promise<Response> {
 
   const openDisputes = (disputesRes.data || []) as Array<any>;
 
-  // Group unconverted leads (non-waitlist) by upcoming event for "Needs you" drop-offs.
-  // Exclude leads whose (phone, event_id) currently has an active paying/confirmed
-  // registration so someone mid-checkout isn't treated as a drop-off yet, and only
-  // count waitlist entries for events that haven't ended yet.
+  // Group unconverted drop-offs AND active waitlists separately by upcoming event
+  // for "Needs you". Exclude drop-offs whose (phone, event_id) currently holds an
+  // active pending/confirmed registration (mid-checkout), and only include
+  // waitlists for events that haven't ended yet.
   const activeRegKeys = new Set<string>(
     regs
       .filter((r: any) => r.payment_status !== 'cancelled' && r.phone && r.event_id)
       .map((r: any) => `${r.phone}|${r.event_id}`),
   );
   const leadsList = (openLeadsRes.data || []) as Array<any>;
-  const waitlistCount = leadsList.filter((l) => {
+  const activeWaitlist = ((openWaitlistRes.data || []) as Array<any>).filter((l) => {
     if (!l.waitlist_at) return false;
     const endIso = l.events?.ends_at || l.events?.date;
     return Boolean(endIso && endIso >= nowIso);
-  }).length;
+  });
+  const waitlistCount = activeWaitlist.length;
   const openDropOffs = leadsList.filter(
     (l) => !l.waitlist_at && !activeRegKeys.has(`${l.phone}|${l.event_id}`),
   );
@@ -273,10 +284,72 @@ export async function handleSummary(env: Env): Promise<Response> {
     });
   }
 
+  const waitlistMap = new Map<string, {
+    event_id: string;
+    event_name: string;
+    event_date: string;
+    is_full: boolean;
+    spots_open: number;
+    total_seats: number;
+    entries: Array<{
+      id: string;
+      name: string | null;
+      phone: string;
+      email: string | null;
+      seats: number;
+      waitlist_at: string;
+      created_at: string;
+    }>;
+  }>();
+  for (const wl of activeWaitlist) {
+    if (!wl.event_id || !wl.events) continue;
+    const card = upcomingById.get(wl.event_id);
+    if (!card || !card.event.is_published) continue;
+    const isFull = card.event.capacity > 0 && card.capacity_used >= card.event.capacity;
+    const spotsOpen = card.event.capacity > 0 ? Math.max(0, card.event.capacity - card.capacity_used) : 0;
+    const seats = Number(wl.seats) > 0 ? Number(wl.seats) : 1;
+    let group = waitlistMap.get(wl.event_id);
+    if (!group) {
+      group = {
+        event_id: wl.event_id,
+        event_name: card.event.name,
+        event_date: card.event.date,
+        is_full: isFull,
+        spots_open: spotsOpen,
+        total_seats: 0,
+        entries: [],
+      };
+      waitlistMap.set(wl.event_id, group);
+    }
+    group.total_seats += seats;
+    group.entries.push({
+      id: wl.id,
+      name: wl.name ?? null,
+      phone: wl.phone,
+      email: wl.email ?? null,
+      seats,
+      waitlist_at: wl.waitlist_at,
+      created_at: wl.created_at,
+    });
+  }
+
   // Find next published upcoming event with free seats as a follow-up suggestion when an event is full.
   const nextAvailableEvent = upcomingCards.find(
     (c) => c.event.is_published && !c.event.externally_managed && c.event.capacity > 0 && c.capacity_used < c.event.capacity,
   );
+
+  const waitlistGroups = [...waitlistMap.values()]
+    .sort((a, b) => {
+      if ((a.spots_open > 0) !== (b.spots_open > 0)) return a.spots_open > 0 ? -1 : 1;
+      return a.event_date.localeCompare(b.event_date);
+    })
+    .map((g) => ({
+      ...g,
+      count: g.entries.length,
+      suggested_event: g.is_full && nextAvailableEvent && nextAvailableEvent.event.id !== g.event_id
+        ? { id: nextAvailableEvent.event.id, name: nextAvailableEvent.event.name, date: nextAvailableEvent.event.date }
+        : null,
+    }));
 
   const dropOffGroups = [...dropOffMap.values()]
     .sort((a, b) => a.event_date.localeCompare(b.event_date))
@@ -350,7 +423,7 @@ export async function handleSummary(env: Env): Promise<Response> {
   const activePaidGuildCount = activeMembers.filter((m) => !m.never_expires && m.source !== 'community_host').length;
 
   const moneyNeedsCount = latePayments.length + openDisputes.length;
-  const peopleNeedsCount = dropOffGroups.length;
+  const peopleNeedsCount = waitlistGroups.length + dropOffGroups.length;
   const eventsNeedsCount = latePayments.filter((p) => Boolean(p.registration_id)).length;
 
   return jsonResponse({
@@ -362,6 +435,7 @@ export async function handleSummary(env: Env): Promise<Response> {
       total: moneyNeedsCount + peopleNeedsCount,
       late_payments: latePayments,
       disputes: openDisputes,
+      waitlist_groups: waitlistGroups,
       drop_off_groups: dropOffGroups,
       rooms: {
         events: eventsNeedsCount,

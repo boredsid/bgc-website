@@ -75,6 +75,16 @@ export default function GuestLayout() {
             Guests
           </NavLink>
           <NavLink
+            to="/waitlist"
+            className={({ isActive }) =>
+              `px-3.5 py-2.5 text-sm font-semibold border-b-2 transition-colors ${
+                isActive ? 'border-[#1A1A1A] text-[#1A1A1A]' : 'border-transparent text-[#5E574C] hover:text-[#1A1A1A]'
+              }`
+            }
+          >
+            Waitlist
+          </NavLink>
+          <NavLink
             to="/leads"
             className={({ isActive }) =>
               `px-3.5 py-2.5 text-sm font-semibold border-b-2 transition-colors ${
@@ -82,7 +92,7 @@ export default function GuestLayout() {
               }`
             }
           >
-            Drop-offs &amp; waitlist
+            Drop-offs
           </NavLink>
         </div>
       </nav>

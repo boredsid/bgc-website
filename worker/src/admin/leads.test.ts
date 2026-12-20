@@ -67,12 +67,21 @@ describe('handleListLeads', () => {
     expect(capture.filters).toContainEqual({ op: 'not.is', col: 'name', val: null });
   });
 
-  it('waitlist=only filters to rows with waitlist_at set', async () => {
+  it('waitlist=only filters to rows with waitlist_at set and skips default 30-day window', async () => {
     const capture: QueryCapture = { filters: [] };
     (getSupabase as any).mockReturnValue(buildListMock([], capture));
     const req = new Request('http://localhost/api/admin/leads?waitlist=only');
     await handleListLeads(req, mockEnv());
     expect(capture.filters).toContainEqual({ op: 'not.is', col: 'waitlist_at', val: null });
+    expect(capture.filters.some((f) => f.op === 'gte' && f.col === 'created_at')).toBe(false);
+  });
+
+  it('waitlist=only respects an explicit since parameter', async () => {
+    const capture: QueryCapture = { filters: [] };
+    (getSupabase as any).mockReturnValue(buildListMock([], capture));
+    const req = new Request('http://localhost/api/admin/leads?waitlist=only&since=2026-05-01T00:00:00Z');
+    await handleListLeads(req, mockEnv());
+    expect(capture.filters).toContainEqual({ op: 'gte', col: 'created_at', val: '2026-05-01T00:00:00.000Z' });
   });
 
   it('waitlist=exclude filters to rows with no waitlist_at', async () => {
@@ -137,6 +146,45 @@ describe('handleListLeads', () => {
     expect(res.status).toBe(200);
     const body = await res.json() as { leads: Array<{ id: string }> };
     expect(body.leads.map((l) => l.id)).toEqual(['L_EXPIRED']);
+  });
+
+  it('attaches matched_user for full admins and omits it for event-scoped partner views', async () => {
+    const futureIso = new Date(Date.now() + 86400_000).toISOString();
+    const leadsRows = [
+      {
+        id: 'WL1', phone: '9845012345', name: 'Asha', event_id: 'E1',
+        last_step: 'details_entered', waitlist_at: futureIso, converted_at: null, junk_at: null,
+        created_at: futureIso, events: { name: 'Board Game Night', date: futureIso, ends_at: futureIso },
+      },
+    ];
+    const leadsBuilder: any = {
+      select: () => leadsBuilder, is: () => leadsBuilder, eq: () => leadsBuilder, in: () => leadsBuilder,
+      not: () => leadsBuilder, gte: () => leadsBuilder, order: () => leadsBuilder,
+      limit: async () => ({ data: leadsRows, error: null }),
+    };
+    const usersBuilder: any = {
+      select: () => usersBuilder,
+      in: async () => ({
+        data: [{ id: 'U1', phone: '9845012345', name: 'Asha Rao', email: 'asha@example.com', is_community_host: true }],
+        error: null,
+      }),
+    };
+    (getSupabase as any).mockReturnValue({
+      from: (t: string) => (t === 'users' ? usersBuilder : leadsBuilder),
+    });
+
+    const adminRes = await handleListLeads(new Request('http://localhost/api/admin/leads?waitlist=only'), mockEnv());
+    const adminBody = await adminRes.json() as { leads: Array<{ matched_user?: any }> };
+    expect(adminBody.leads[0].matched_user).toEqual({
+      id: 'U1',
+      name: 'Asha Rao',
+      email: 'asha@example.com',
+      is_community_host: true,
+    });
+
+    const partnerRes = await handleListLeads(new Request('http://localhost/api/admin/leads?waitlist=only'), mockEnv(), ['E1']);
+    const partnerBody = await partnerRes.json() as { leads: Array<{ matched_user?: any }> };
+    expect(partnerBody.leads[0].matched_user).toBeUndefined();
   });
 });
 
@@ -207,5 +255,16 @@ describe('handleExportLeads', () => {
     const res = await handleExportLeads(req, mockEnv());
     const body = await res.text();
     expect(body).toContain("'=cmd|attack");
+  });
+
+  it('uses waitlist.csv and drop-offs.csv filenames based on waitlist filter', async () => {
+    const capture: QueryCapture = { filters: [] };
+    (getSupabase as any).mockReturnValue(buildListMock([], capture));
+
+    const wlRes = await handleExportLeads(new Request('http://localhost/api/admin/leads/export?waitlist=only'), mockEnv());
+    expect(wlRes.headers.get('Content-Disposition')).toContain('filename="waitlist.csv"');
+
+    const doRes = await handleExportLeads(new Request('http://localhost/api/admin/leads/export?waitlist=exclude'), mockEnv());
+    expect(doRes.headers.get('Content-Disposition')).toContain('filename="drop-offs.csv"');
   });
 });

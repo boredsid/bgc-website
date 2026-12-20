@@ -6,11 +6,12 @@ import { SeatLatePayerSheet } from './SeatLatePayerSheet';
 import { RefundPaymentSheet, type RefundSheetTarget } from './RefundPaymentSheet';
 import { formatInr, formatPaise } from '@/lib/currency';
 import { formatEventDateLabel as formatEventDate } from '@/lib/eventDate';
-import { copyWhatsAppBroadcast } from '@/lib/whatsapp';
+import { copyWhatsAppBroadcast, formatPhoneDisplay } from '@/lib/whatsapp';
 import type {
   AdminSummaryResponse,
   NeedsYouDropOffGroup,
   NeedsYouLatePayment,
+  NeedsYouWaitlistGroup,
   RazorpayDisputeSummary,
 } from '@/lib/types';
 
@@ -43,8 +44,9 @@ interface NeedsYouSectionProps {
   scope?: 'all' | 'people' | 'money';
   latePayments?: NeedsYouLatePayment[];
   disputes?: RazorpayDisputeSummary[];
+  waitlistGroups?: NeedsYouWaitlistGroup[];
   dropOffGroups?: NeedsYouDropOffGroup[];
-  /** Emphasize the first drop-off action as orange (used on People room when drop-offs are the primary item). */
+  /** Emphasize the first people action as orange (used on People room when people items are primary). */
   orangeDropOff?: boolean;
   /** Prefix category in small label (e.g. "Money · late payment" on Home vs "Late payment" inside Money). */
   showRoomPrefix?: boolean;
@@ -60,6 +62,7 @@ export function NeedsYouSection({
   scope = 'all',
   latePayments: lateProp,
   disputes: disputesProp,
+  waitlistGroups: waitlistProp,
   dropOffGroups: dropOffsProp,
   orangeDropOff: orangeDropOffProp,
   showRoomPrefix: showPrefixProp,
@@ -73,12 +76,13 @@ export function NeedsYouSection({
 
   const latePayments = lateProp ?? (scope === 'people' ? [] : summary?.needs_you?.late_payments ?? []);
   const disputes = disputesProp ?? (scope === 'people' ? [] : summary?.needs_you?.disputes ?? []);
+  const waitlistGroups = waitlistProp ?? (scope === 'money' ? [] : summary?.needs_you?.waitlist_groups ?? []);
   const dropOffGroups = dropOffsProp ?? (scope === 'money' ? [] : summary?.needs_you?.drop_off_groups ?? []);
   const orangeDropOff = orangeDropOffProp ?? scope === 'people';
   const showRoomPrefix = showPrefixProp ?? scope === 'all';
   const handleResolved = onResolved ?? onActionDone ?? (() => {});
 
-  const total = latePayments.length + disputes.length + dropOffGroups.length;
+  const total = latePayments.length + disputes.length + waitlistGroups.length + dropOffGroups.length;
   if (total === 0) return null;
 
   function openRefundForLatePayment(p: NeedsYouLatePayment) {
@@ -198,17 +202,62 @@ export function NeedsYouSection({
             );
           })}
 
+          {waitlistGroups.map((g, idx) => {
+            const first = g.entries[0];
+            const firstName = first?.name?.trim() || (first ? formatPhoneDisplay(first.phone) : null);
+            const hasOpenSpots = g.spots_open > 0;
+            const emphasize = hasOpenSpots || (orangeDropOff && idx === 0);
+            const waitlistHref = `/people/waitlist?event_id=${encodeURIComponent(g.event_id)}`;
+
+            return (
+              <div
+                key={`wl-${g.event_id}`}
+                className={`${emphasize ? 'bg-[#FFF4EA]' : 'bg-white'} p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3`}
+              >
+                <Link to={waitlistHref} className="min-w-0 flex-1 space-y-0.5 hover:opacity-90">
+                  <div className="fr-lbl">
+                    {showRoomPrefix ? 'People · ' : ''}Waitlist
+                    {hasOpenSpots ? ` · ${g.spots_open} ${g.spots_open === 1 ? 'spot' : 'spots'} open` : ''}
+                  </div>
+                  <div className="text-[17px] font-semibold text-[#1A1A1A] leading-snug">
+                    {g.count} {g.count === 1 ? 'person' : 'people'} on the waitlist for {g.event_name}
+                  </div>
+                  <div className="text-[15px] text-[#5E574C]">
+                    {hasOpenSpots
+                      ? `${g.spots_open} ${g.spots_open === 1 ? 'spot' : 'spots'} opened up.${firstName ? ` First in line: ${firstName} (${first.seats} ${first.seats === 1 ? 'seat' : 'seats'}).` : ''}`
+                      : g.suggested_event
+                        ? `Asking for ${g.total_seats} ${g.total_seats === 1 ? 'seat' : 'seats'} · Still full — offer ${g.suggested_event.name} on ${formatShortDate(g.suggested_event.date)}.`
+                        : `Asking for ${g.total_seats} ${g.total_seats === 1 ? 'seat' : 'seats'}${firstName ? ` · First in line: ${firstName}.` : '.'}`}
+                  </div>
+                </Link>
+
+                <div className="shrink-0">
+                  <Button
+                    asChild
+                    variant={emphasize ? 'decision' : 'outline'}
+                    className="w-full lg:w-auto"
+                  >
+                    <Link to={waitlistHref}>
+                      {hasOpenSpots ? 'Seat from waitlist' : 'Open waitlist'}
+                    </Link>
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+
           {dropOffGroups.map((g, idx) => {
             const msg = g.suggested_event
               ? `Hi! Saw you tried booking ${g.event_name} — it filled up, so we'd love to save you a spot at ${g.suggested_event.name} on ${formatEventDate({ date: g.suggested_event.date })} instead! Book here: https://boardgamecompany.in/calendar`
               : `Hi! Saw you started booking ${g.event_name} — seats are still open if you'd like to finish your booking: https://boardgamecompany.in/calendar`;
+            const emphasizeDropOff = orangeDropOff && waitlistGroups.length === 0 && idx === 0;
 
             return (
               <div
                 key={g.event_id}
-                className={`${orangeDropOff && idx === 0 ? 'bg-[#FFF4EA]' : 'bg-white'} p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3`}
+                className={`${emphasizeDropOff ? 'bg-[#FFF4EA]' : 'bg-white'} p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3`}
               >
-                <Link to="/people/drop-offs" className="min-w-0 flex-1 space-y-0.5 hover:opacity-90">
+                <Link to={`/people/drop-offs?event_id=${encodeURIComponent(g.event_id)}`} className="min-w-0 flex-1 space-y-0.5 hover:opacity-90">
                   <div className="fr-lbl">
                     {showRoomPrefix ? 'People · ' : ''}Drop-offs
                   </div>
@@ -231,7 +280,7 @@ export function NeedsYouSection({
                 <div className="shrink-0">
                   <Button
                     type="button"
-                    variant={orangeDropOff && idx === 0 ? 'decision' : 'outline'}
+                    variant={emphasizeDropOff ? 'decision' : 'outline'}
                     className="w-full lg:w-auto"
                     onClick={() =>
                       copyWhatsAppBroadcast(

@@ -5,5 +5,6 @@ export { InitialsAvatar, getInitials } from './InitialsAvatar';
 export { FilterPills, type FilterPillOption } from './FilterPills';
 export { PageHeader } from './PageHeader';
 export { NeedsYouSection } from './NeedsYouSection';
+export { LeadDetailSheet, type LeadDetailItem, type MatchedLeadUser } from './LeadDetailSheet';
 export { SeatLatePayerSheet } from './SeatLatePayerSheet';
 export { RefundPaymentSheet, type RefundSheetTarget } from './RefundPaymentSheet';

@@ -25,6 +25,7 @@ import GuildList from './pages/GuildList';
 import SellGuildPage from './pages/SellGuildPage';
 import GuildDrawer from './pages/GuildDrawer';
 import CommunityHosts from './pages/CommunityHosts';
+import Waitlist from './pages/Waitlist';
 import Leads from './pages/Leads';
 import Giveaways from './pages/Giveaways';
 // Money room
@@ -99,6 +100,7 @@ function AdminRoutes() {
         <Route path="/people/guild/:id" element={<><GuildList /><GuildDrawer /></>} />
         <Route path="/people/guild/:id/user" element={<><GuildList /><GuildDrawer /><UserDrawer /></>} />
         <Route path="/people/hosts" element={<CommunityHosts />} />
+        <Route path="/people/waitlist" element={<Waitlist />} />
         <Route path="/people/drop-offs" element={<Leads />} />
         <Route path="/people/giveaways" element={<Giveaways />} />
         <Route path="/people/:id" element={<PersonDetail />} />
@@ -129,6 +131,7 @@ function AdminRoutes() {
         <Route path="/tournaments/new" element={<LegacyRedirect to="/events/tournaments/new" />} />
         <Route path="/tournaments/:id" element={<LegacyIdRedirect prefix="/events/tournaments" />} />
         <Route path="/corporate" element={<LegacyRedirect to="/events/corporate" />} />
+        <Route path="/waitlist" element={<LegacyRedirect to="/people/waitlist" />} />
         <Route path="/leads" element={<LegacyRedirect to="/people/drop-offs" />} />
         <Route path="/giveaways" element={<LegacyRedirect to="/people/giveaways" />} />
         <Route path="/hosts" element={<LegacyRedirect to="/people/hosts" />} />

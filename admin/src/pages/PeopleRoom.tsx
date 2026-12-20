@@ -37,7 +37,8 @@ export default function PeopleRoom() {
 
   const counts = summary?.counts;
   const endingGuild = summary?.ending_guild_members ?? [];
-  const dropOffCount = summary?.needs_you?.drop_off_groups?.length ?? 0;
+  const peopleNeedsCount = (summary?.needs_you?.waitlist_groups?.length ?? 0)
+    + (summary?.needs_you?.drop_off_groups?.length ?? 0);
 
   async function remindEnding() {
     if (endingGuild.length === 0) return;
@@ -69,8 +70,8 @@ export default function PeopleRoom() {
         <span>Name or phone number</span>
       </button>
 
-      {/* Needs you (People-scoped: drop-off groups) */}
-      {dropOffCount > 0 && (
+      {/* Needs you (People-scoped: waitlist + drop-off groups) */}
+      {peopleNeedsCount > 0 && (
         <NeedsYouSection
           summary={summary}
           scope="people"
@@ -139,6 +140,17 @@ export default function PeopleRoom() {
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {counts && <span className="sg font-bold text-[#5E574C] tabular-nums">{counts.community_hosts}</span>}
+              <ChevronRight className="w-4 h-4 text-[#5E574C]" />
+            </div>
+          </Link>
+
+          <Link to="/people/waitlist" className="fr-row justify-between hover:bg-[#FBF7F1]">
+            <div className="min-w-0">
+              <div className="font-semibold text-[16px] text-[#1A1A1A]">Waitlist</div>
+              <div className="text-sm text-[#5E574C]">Waiting for a spot on a full event</div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {counts && <span className="sg font-bold text-[#5E574C] tabular-nums">{counts.waitlist_count}</span>}
               <ChevronRight className="w-4 h-4 text-[#5E574C]" />
             </div>
           </Link>

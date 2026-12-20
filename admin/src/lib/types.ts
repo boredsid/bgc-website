@@ -1017,6 +1017,26 @@ export interface NeedsYouLatePayment {
   } | null;
 }
 
+export interface NeedsYouWaitlistGroup {
+  event_id: string;
+  event_name: string;
+  event_date: string;
+  is_full: boolean;
+  spots_open: number;
+  count: number;
+  total_seats: number;
+  entries: Array<{
+    id: string;
+    name: string | null;
+    phone: string;
+    email: string | null;
+    seats: number;
+    waitlist_at: string;
+    created_at: string;
+  }>;
+  suggested_event: { id: string; name: string; date: string } | null;
+}
+
 export interface NeedsYouDropOffGroup {
   event_id: string;
   event_name: string;
@@ -1068,6 +1088,7 @@ export interface AdminSummaryResponse {
     total: number;
     late_payments: NeedsYouLatePayment[];
     disputes: RazorpayDisputeSummary[];
+    waitlist_groups?: NeedsYouWaitlistGroup[];
     drop_off_groups: NeedsYouDropOffGroup[];
     rooms: { events: number; people: number; money: number };
   };

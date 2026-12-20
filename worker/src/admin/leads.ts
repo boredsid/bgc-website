@@ -68,12 +68,48 @@ function applyListFilters(query: any, url: URL) {
   if (waitlist === 'only') query = query.not('waitlist_at', 'is', null);
   else if (waitlist === 'exclude') query = query.is('waitlist_at', null);
 
-  const since = sinceParam
-    ? new Date(sinceParam)
-    : new Date(Date.now() - DEFAULT_WINDOW_DAYS * 24 * 60 * 60 * 1000);
-  if (!isNaN(since.getTime())) query = query.gte('created_at', since.toISOString());
+  // Waitlist rows for upcoming events stay active until the event ends (even if
+  // someone joined >30 days ahead), so only apply the default rolling window to
+  // non-waitlist queries unless the caller explicitly passes `since`.
+  if (sinceParam) {
+    const since = new Date(sinceParam);
+    if (!isNaN(since.getTime())) query = query.gte('created_at', since.toISOString());
+  } else if (waitlist !== 'only') {
+    const since = new Date(Date.now() - DEFAULT_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+    query = query.gte('created_at', since.toISOString());
+  }
 
   return query;
+}
+
+async function enrichLeadsWithUsers(
+  supabase: SupabaseClient,
+  rows: Array<any>,
+): Promise<Array<any>> {
+  const phones = Array.from(new Set(rows.map((l) => l.phone).filter(Boolean)));
+  if (phones.length === 0) return rows;
+  try {
+    const { data: users } = await supabase
+      .from('users')
+      .select('id, phone, name, email, is_community_host')
+      .in('phone', phones);
+    if (!Array.isArray(users) || users.length === 0) return rows;
+    const byPhone = new Map<string, { id: string; name: string | null; email: string | null; is_community_host: boolean }>();
+    for (const u of users as Array<any>) {
+      if (u?.phone && u?.id) {
+        byPhone.set(u.phone, {
+          id: u.id,
+          name: u.name ?? null,
+          email: u.email ?? null,
+          is_community_host: Boolean(u.is_community_host),
+        });
+      }
+    }
+    return rows.map((l) => ({ ...l, matched_user: byPhone.get(l.phone) ?? null }));
+  } catch {
+    // Fail soft for minimal mocks / transient lookup errors.
+    return rows;
+  }
 }
 
 // `eventScope`, when passed, hard-limits the result to those event ids on top
@@ -98,7 +134,9 @@ export async function handleListLeads(request: Request, env: Env, eventScope?: s
     : query.order('created_at', { ascending: false });
   const { data, error } = await sorted.limit(LIST_LIMIT);
   if (error) return jsonResponse({ error: 'Failed to load leads' }, 500);
-  const leads = await filterAdminLeads(supabase, data || [], { includePastWaitlist });
+  const filtered = await filterAdminLeads(supabase, data || [], { includePastWaitlist });
+  // Only full admins see global user-profile links; partner views stay event-scoped.
+  const leads = eventScope ? filtered : await enrichLeadsWithUsers(supabase, filtered);
   return jsonResponse({ leads });
 }
 
@@ -157,12 +195,17 @@ export async function handleExportLeads(request: Request, env: Env): Promise<Res
     r.last_step, r.checkout_amount_inr, r.payment_error, r.waitlist_at, r.source, r.converted_at, r.junk_at,
   ].map(csvEscape).join(','));
 
+  const filename = waitlistParam === 'only'
+    ? 'waitlist.csv'
+    : waitlistParam === 'exclude'
+      ? 'drop-offs.csv'
+      : 'leads.csv';
   const csv = [header.join(','), ...rows].join('\n');
   return new Response(csv, {
     status: 200,
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',
-      'Content-Disposition': 'attachment; filename="leads.csv"',
+      'Content-Disposition': `attachment; filename="${filename}"`,
       'Cache-Control': 'no-store',
     },
   });

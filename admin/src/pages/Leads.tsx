@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ChevronDown, ChevronRight, MessageCircle, MoreHorizontal, Trash2 } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { ChevronDown, ChevronRight, MessageCircle, MoreHorizontal, Phone, Trash2, X } from 'lucide-react';
 import { fetchAdmin, ApiError } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,10 +21,11 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { PaymentDetailsFields, type PaymentDetailsValue } from '@/components/PaymentDetailsFields';
-import { FilterPills, PageHeader, StatusChip } from '@/components/fr';
+import { FilterPills, LeadDetailSheet, PageHeader, StatusChip, type MatchedLeadUser } from '@/components/fr';
 import { useWhoAmI } from '@/lib/whoami';
 import { useSummary } from '@/lib/summary';
-import { copyWhatsAppBroadcast, formatPhoneDisplay, whatsappDirectUrl } from '@/lib/whatsapp';
+import { useRevalidate } from '@/lib/revalidate';
+import { copyWhatsAppBroadcast, formatPhoneDisplay, telHref, whatsappDirectUrl } from '@/lib/whatsapp';
 import {
   dropOffWhatsappMessage,
   isCheckoutDropOff,
@@ -51,10 +52,12 @@ interface Lead {
   junk_at: string | null;
   waitlist_at: string | null;
   created_at: string;
+  updated_at?: string | null;
   events: { name: string; date: string; ends_at?: string | null } | null;
+  matched_user?: MatchedLeadUser | null;
 }
 
-type DropOffTab = 'week' | 'later' | 'waitlist' | 'past';
+type DropOffTab = 'week' | 'later' | 'past';
 type StageFilter = 'all' | 'checkout';
 
 /** End of the 7th calendar day from now in Bangalore time (Asia/Kolkata). */
@@ -88,7 +91,9 @@ export default function Leads() {
   const who = useWhoAmI();
   const isGuest = who?.role === 'guest';
   const navigate = useNavigate();
-  const { summary } = useSummary();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const eventIdFilter = searchParams.get('event_id') || '';
+  const { summary, refresh: refreshSummary } = useSummary();
 
   const [tab, setTab] = useState<DropOffTab>('week');
   const [stageFilter, setStageFilter] = useState<StageFilter>('all');
@@ -96,8 +101,13 @@ export default function Leads() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [detailTarget, setDetailTarget] = useState<{
+    lead: Lead;
+    eventName: string;
+    eventDate: string | null;
+  } | null>(null);
 
-  // Waitlist quick-convert dialog (preserved for partner view + quick waitlist conversion)
+  // Partner quick-convert dialog (full admins navigate to /bookings/new)
   const [convertLead, setConvertLead] = useState<Lead | null>(null);
   const [convName, setConvName] = useState('');
   const [convEmail, setConvEmail] = useState('');
@@ -135,35 +145,32 @@ export default function Leads() {
     setError(null);
     try {
       const since = new Date(Date.now() - 90 * 86400_000).toISOString();
-      const data = await fetchAdmin<{ leads: Lead[] }>(`/api/admin/leads?since=${encodeURIComponent(since)}`);
+      const qs = new URLSearchParams({ waitlist: 'exclude', since });
+      if (eventIdFilter) qs.set('event_id', eventIdFilter);
+      const data = await fetchAdmin<{ leads: Lead[] }>(`/api/admin/leads?${qs.toString()}`);
       setLeads(data.leads ?? []);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Failed to load drop-offs');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [eventIdFilter]);
 
   useEffect(() => { load(); }, [load]);
+  useRevalidate(load);
 
-  const { weekDropOffs, laterDropOffs, waitlistLeads, pastDropOffs } = useMemo(() => {
+  const { weekDropOffs, laterDropOffs, pastDropOffs } = useMemo(() => {
     const now = Date.now();
     const weekEndMs = endOfThisWeekIstMs();
-    const wl: Lead[] = [];
     const week: Lead[] = [];
     const later: Lead[] = [];
     const past: Lead[] = [];
     for (const l of leads) {
+      if (l.waitlist_at) continue;
       const startMs = l.events?.date ? Date.parse(l.events.date) : NaN;
       const endMs = l.events?.ends_at
         ? Date.parse(l.events.ends_at)
         : startMs;
-      if (l.waitlist_at) {
-        // Hide waitlisted players once the event has already ended.
-        if (!Number.isNaN(endMs) && endMs < now) continue;
-        wl.push(l);
-        continue;
-      }
       if (Number.isNaN(endMs) || endMs < now) {
         past.push(l);
       } else if (startMs <= weekEndMs) {
@@ -172,8 +179,25 @@ export default function Leads() {
         later.push(l);
       }
     }
-    return { weekDropOffs: week, laterDropOffs: later, waitlistLeads: wl, pastDropOffs: past };
+    return { weekDropOffs: week, laterDropOffs: later, pastDropOffs: past };
   }, [leads]);
+
+  // If filtered to a single event that lives in Later or Past, jump straight to its tab.
+  useEffect(() => {
+    if (!eventIdFilter || loading) return;
+    if (weekDropOffs.length > 0) setTab('week');
+    else if (laterDropOffs.length > 0) setTab('later');
+    else if (pastDropOffs.length > 0) setTab('past');
+  }, [eventIdFilter, loading, weekDropOffs.length, laterDropOffs.length, pastDropOffs.length]);
+
+  const filteredEventName = useMemo(() => {
+    if (!eventIdFilter) return null;
+    return leads[0]?.events?.name
+      || (summary?.upcoming ?? []).find((c) => c.event.id === eventIdFilter)?.event.name
+      || (summary?.past ?? []).find((c) => c.event.id === eventIdFilter)?.event.name
+      || (who?.events ?? []).find((e) => e.id === eventIdFilter)?.name
+      || 'selected event';
+  }, [eventIdFilter, leads, summary, who]);
 
   const activeTabDropOffs = useMemo(
     () => (tab === 'past' ? pastDropOffs : tab === 'later' ? laterDropOffs : weekDropOffs),
@@ -210,14 +234,17 @@ export default function Leads() {
   }, [tab, activeTabDropOffs, stageFilter, checkoutCountInTab]);
 
   const needsYouGroups = useMemo(
-    () => (summary?.needs_you?.drop_off_groups ?? []).filter((g) => g.is_full),
-    [summary],
+    () => (summary?.needs_you?.drop_off_groups ?? []).filter(
+      (g) => g.is_full && (!eventIdFilter || g.event_id === eventIdFilter),
+    ),
+    [summary, eventIdFilter],
   );
 
   async function markJunk(id: string) {
     try {
       await fetchAdmin(`/api/admin/leads/${id}`, { method: 'PATCH', body: JSON.stringify({ junk: true }) });
       setLeads((cur) => cur.filter((l) => l.id !== id));
+      refreshSummary();
       toast.success('Marked as junk');
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : 'Failed');
@@ -276,6 +303,7 @@ export default function Leads() {
       setLeads((cur) => cur.filter((l) => l.id !== convertedId));
       setConvertLead(null);
       setConvCapacityWarning(null);
+      refreshSummary();
       if (res.payment_link_url) {
         toast.success('Booked with Razorpay payment link');
         setConvCreatedLink({
@@ -302,7 +330,6 @@ export default function Leads() {
   const filterItems = [
     { value: 'week', label: 'This week', count: weekDropOffs.length },
     { value: 'later', label: 'Later', count: laterDropOffs.length },
-    { value: 'waitlist', label: 'Waitlist', count: waitlistLeads.length },
     { value: 'past', label: 'Past events', count: pastDropOffs.length },
   ];
 
@@ -320,7 +347,9 @@ export default function Leads() {
               variant="outline"
               size="sm"
               onClick={() => {
-                window.location.href = `${import.meta.env.VITE_API_BASE ?? ''}/api/admin/leads/export`;
+                const qs = new URLSearchParams({ waitlist: 'exclude' });
+                if (eventIdFilter) qs.set('event_id', eventIdFilter);
+                window.location.href = `${import.meta.env.VITE_API_BASE ?? ''}/api/admin/leads/export?${qs.toString()}`;
               }}
             >
               Export CSV
@@ -328,6 +357,28 @@ export default function Leads() {
           ) : undefined
         }
       />
+
+      {eventIdFilter && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5DACB] bg-[#FBF7F1] px-3.5 py-2.5 text-sm">
+          <span className="text-[#3B362F] truncate">
+            Filtered to <strong className="text-[#1A1A1A]">{filteredEventName}</strong>
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              const next = new URLSearchParams(searchParams);
+              next.delete('event_id');
+              setSearchParams(next, { replace: true });
+            }}
+            className="h-7 px-2 text-xs shrink-0"
+          >
+            <X className="w-3.5 h-3.5 mr-1" />
+            Show all events
+          </Button>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <FilterPills
@@ -338,7 +389,7 @@ export default function Leads() {
             setStageFilter('all');
           }}
         />
-        {tab !== 'waitlist' && checkoutCountInTab > 0 && (
+        {checkoutCountInTab > 0 && (
           <FilterPills<StageFilter>
             ariaLabel="Drop-off stage"
             value={stageFilter}
@@ -382,55 +433,8 @@ export default function Leads() {
       {loading && <div className="fr-card p-6 text-sm text-[#5E574C]">Loading drop-offs…</div>}
       {error && <div className="fr-card p-4 text-sm text-[#991B1B]">{error}</div>}
 
-      {/* Waitlist view */}
-      {!loading && tab === 'waitlist' && (
-        waitlistLeads.length === 0 ? (
-          <div className="fr-card p-8 text-center space-y-1">
-            <div className="font-semibold text-[#1A1A1A]">No one on the waitlist</div>
-            <p className="text-sm text-[#5E574C]">When an event fills up, people who ask for a spot show up here.</p>
-          </div>
-        ) : (
-          <section className="space-y-2.5">
-            <h2 className="fr-lbl">Waitlist · {waitlistLeads.length}</h2>
-            <div className="fr-card overflow-hidden">
-              {waitlistLeads.map((l) => {
-                const wa = whatsappDirectUrl(
-                  l.phone,
-                  `Hi${l.name ? ` ${l.name.split(' ')[0]}` : ''}! Checking in on your waitlist request for ${l.events?.name || 'our event'} at Board Game Company.`,
-                );
-                return (
-                  <div key={l.id} className="fr-row justify-between">
-                    <div className="min-w-0 flex-1">
-                      <div className="font-semibold text-[16px] text-[#1A1A1A] truncate">
-                        {l.name || formatPhoneDisplay(l.phone)}
-                      </div>
-                      <div className="text-sm text-[#5E574C]">
-                        {l.events?.name ? `${l.events.name} · ` : ''}
-                        Wants {l.seats || 1} seat{(l.seats || 1) === 1 ? '' : 's'} · {relativeTime(l.created_at)}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {wa && (
-                        <Button variant="outline" size="icon" asChild aria-label="WhatsApp">
-                          <a href={wa} target="_blank" rel="noreferrer">
-                            <MessageCircle className="w-4 h-4" />
-                          </a>
-                        </Button>
-                      )}
-                      <Button variant="outline" size="sm" onClick={() => openConvert(l)}>
-                        Book in
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )
-      )}
-
-      {/* Drop-offs grouped by event (This week / Older) */}
-      {!loading && tab !== 'waitlist' && (
+      {/* Drop-offs grouped by event */}
+      {!loading && (
         dropOffGroupsForTab.length === 0 ? (
           <div className="fr-card p-8 text-center space-y-1">
             <div className="font-semibold text-[#1A1A1A]">
@@ -505,20 +509,33 @@ export default function Leads() {
                           const meta = leadStepMeta(l.last_step);
                           const detailParts = leadDetailParts(l);
                           const wa = whatsappDirectUrl(l.phone, dropOffWhatsappMessage(l, group.eventName));
+                          const openDetail = () => setDetailTarget({
+                            lead: l,
+                            eventName: group.eventName,
+                            eventDate: group.eventDate,
+                          });
                           return (
-                            <div key={l.id} className="fr-row justify-between gap-3">
+                            <div
+                              key={l.id}
+                              onClick={openDetail}
+                              className="fr-row justify-between gap-3 cursor-pointer hover:bg-[#FBF7F1]"
+                            >
                               <div className="min-w-0 flex-1 space-y-0.5">
                                 <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="font-semibold text-[16px] text-[#1A1A1A] truncate">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => { e.stopPropagation(); openDetail(); }}
+                                    className="font-semibold text-[16px] text-[#1A1A1A] truncate max-w-full text-left hover:underline cursor-pointer"
+                                  >
                                     {l.name || formatPhoneDisplay(l.phone)}
-                                  </span>
+                                  </button>
                                   <StatusChip tone={meta.tone}>{meta.label}</StatusChip>
                                 </div>
                                 <div className="text-sm text-[#5E574C]">
                                   {[...detailParts, relativeTime(l.created_at)].join(' · ')}
                                 </div>
                               </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
                                 {wa && (
                                   <Button variant="outline" size="icon" asChild aria-label="WhatsApp">
                                     <a href={wa} target="_blank" rel="noreferrer">
@@ -526,6 +543,11 @@ export default function Leads() {
                                     </a>
                                   </Button>
                                 )}
+                                <Button variant="outline" size="icon" asChild aria-label="Call">
+                                  <a href={telHref(l.phone)}>
+                                    <Phone className="w-4 h-4" />
+                                  </a>
+                                </Button>
                                 <DropdownMenu>
                                   <DropdownMenuTrigger asChild>
                                     <Button variant="ghost" size="icon" aria-label="More, including mark as junk">
@@ -533,6 +555,9 @@ export default function Leads() {
                                     </Button>
                                   </DropdownMenuTrigger>
                                   <DropdownMenuContent align="end">
+                                    <DropdownMenuItem onClick={openDetail}>
+                                      View details
+                                    </DropdownMenuItem>
                                     <DropdownMenuItem
                                       onClick={() => {
                                         navigator.clipboard?.writeText(l.phone).then(() => toast.success('Phone copied'));
@@ -562,44 +587,30 @@ export default function Leads() {
                 </section>
               );
             })}
-
-            {/* Waitlist preview at bottom of This week tab */}
-            {tab === 'week' && waitlistLeads.length > 0 && (
-              <section className="space-y-2 pt-2">
-                <h2 className="fr-lbl">Waitlist · {waitlistLeads.length}</h2>
-                <div className="fr-card overflow-hidden">
-                  {waitlistLeads.map((l) => (
-                    <div key={l.id} className="fr-row justify-between">
-                      <div className="min-w-0 flex-1">
-                        <div className="font-semibold text-[16px] text-[#1A1A1A] truncate">
-                          {l.name || formatPhoneDisplay(l.phone)}
-                        </div>
-                        <div className="text-sm text-[#5E574C]">
-                          {l.events?.name ? `${l.events.name} · ` : ''}
-                          Wants {l.seats || 1} seat{(l.seats || 1) === 1 ? '' : 's'} if any open up
-                        </div>
-                      </div>
-                      <Button variant="outline" size="sm" onClick={() => openConvert(l)}>
-                        Book in
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
           </div>
         )
       )}
 
       <p className="text-sm text-[#5E574C]">
-        Once someone books, they leave this list by themselves. Use ⋯ on a row to mark it as junk.
+        Tap a row for full details. Once someone books, they leave this list by themselves.
       </p>
 
-      {/* Partner waitlist convert modal */}
+      <LeadDetailSheet
+        lead={detailTarget?.lead ?? null}
+        kind="drop-off"
+        eventName={detailTarget?.eventName}
+        eventDate={detailTarget?.eventDate}
+        isGuest={isGuest}
+        onClose={() => setDetailTarget(null)}
+        onBookIn={(item) => openConvert(item as Lead)}
+        onRemove={(item) => markJunk(item.id)}
+      />
+
+      {/* Partner quick-convert modal */}
       <Dialog open={!!convertLead} onOpenChange={(o) => { if (!o) setConvertLead(null); }}>
         <DialogContent className="bg-[#FFF8F0] border-[#E5DACB]">
           <DialogHeader>
-            <DialogTitle className="sg">Book from waitlist</DialogTitle>
+            <DialogTitle className="sg">Book them in</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
             <div className="text-sm text-[#5E574C]">

@@ -1,20 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ChevronRight, Copy, ExternalLink, MessageCircle, Plus, Search, Trophy } from 'lucide-react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { ChevronRight, Copy, ExternalLink, MessageCircle, Phone, Plus, Search, Trophy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { useRevalidate } from '@/lib/revalidate';
 import { useSummary } from '@/lib/summary';
 import { formatINR, formatPaise } from '@/lib/currency';
 import { formatEventDateLabel as formatEventDate } from '@/lib/eventDate';
-import { copyWhatsAppBroadcast, formatPhoneDisplay, whatsappDirectUrl } from '@/lib/whatsapp';
+import { copyWhatsAppBroadcast, formatPhoneDisplay, telHref, whatsappDirectUrl } from '@/lib/whatsapp';
 import {
   dropOffWhatsappMessage,
   leadDetailParts,
   leadStepMeta,
   sortLeadsByStageThenRecency,
 } from '@/lib/leadSteps';
-import { DateStub, FilterPills, PageHeader, SeatTrack, StatusChip } from '@/components/fr';
+import { DateStub, FilterPills, LeadDetailSheet, PageHeader, SeatTrack, StatusChip, type MatchedLeadUser } from '@/components/fr';
 import { NeedsYouSection } from '@/components/fr/NeedsYouSection';
 import { RelativeDate } from '@/components/RelativeDate';
 import type {
@@ -25,7 +25,7 @@ import type {
 } from '@/lib/types';
 import { toast } from 'sonner';
 
-type EventTab = 'overview' | 'guests' | 'drop-offs' | 'money' | 'tournament' | 'partners';
+type EventTab = 'overview' | 'guests' | 'waitlist' | 'drop-offs' | 'money' | 'tournament' | 'partners';
 
 interface EventWithGuests extends Event {
   guest_admins?: string[];
@@ -33,6 +33,7 @@ interface EventWithGuests extends Event {
 
 interface LeadRow {
   id: string;
+  event_id: string;
   phone: string;
   name: string | null;
   email?: string | null;
@@ -40,8 +41,11 @@ interface LeadRow {
   last_step: string | null;
   checkout_amount_inr?: number | null;
   payment_error?: string | null;
+  source?: Record<string, unknown> | null;
   waitlist_at: string | null;
   created_at: string;
+  updated_at?: string | null;
+  matched_user?: MatchedLeadUser | null;
 }
 
 function paidSummary(r: Registration): string {
@@ -73,36 +77,46 @@ function partnerExpiryLabel(endsAt: string): string {
 
 export default function EventDetail() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { summary, refresh: refreshSummary } = useSummary();
 
   const rawTab = (searchParams.get('tab') || 'overview') as EventTab;
-  const tab: EventTab = ['overview', 'guests', 'drop-offs', 'money', 'tournament', 'partners'].includes(rawTab)
+  const tab: EventTab = ['overview', 'guests', 'waitlist', 'drop-offs', 'money', 'tournament', 'partners'].includes(rawTab)
     ? rawTab
     : 'overview';
 
   const [event, setEvent] = useState<EventWithGuests | null>(null);
   const [regs, setRegs] = useState<Registration[]>([]);
-  const [leads, setLeads] = useState<LeadRow[]>([]);
+  const [dropOffRows, setDropOffRows] = useState<LeadRow[]>([]);
+  const [waitlistRows, setWaitlistRows] = useState<LeadRow[]>([]);
   const [tournaments, setTournaments] = useState<TournamentListItem[]>([]);
   const [txns, setTxns] = useState<FinanceTransaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [guestSearch, setGuestSearch] = useState('');
   const [guestFilter, setGuestFilter] = useState<'active' | 'confirmed' | 'pending' | 'cancelled'>('active');
+  const [leadDetail, setLeadDetail] = useState<{
+    lead: LeadRow;
+    kind: 'waitlist' | 'drop-off';
+    queuePosition?: number;
+  } | null>(null);
 
   const refresh = useCallback(() => {
     if (!id) return;
+    const since90d = new Date(Date.now() - 90 * 86400_000).toISOString();
     Promise.all([
       fetchAdmin<{ event: EventWithGuests }>(`/api/admin/events/${id}`),
       fetchAdmin<{ registrations: Registration[] }>(`/api/admin/registrations?event_id=${encodeURIComponent(id)}`),
-      fetchAdmin<{ leads: LeadRow[] }>(`/api/admin/leads?event_id=${encodeURIComponent(id)}`).catch(() => ({ leads: [] })),
+      fetchAdmin<{ leads: LeadRow[] }>(`/api/admin/leads?waitlist=exclude&event_id=${encodeURIComponent(id)}&since=${encodeURIComponent(since90d)}`).catch(() => ({ leads: [] })),
+      fetchAdmin<{ leads: LeadRow[] }>(`/api/admin/leads?waitlist=only&event_id=${encodeURIComponent(id)}`).catch(() => ({ leads: [] })),
       fetchAdmin<{ tournaments: TournamentListItem[] }>(`/api/admin/tournaments?event_id=${encodeURIComponent(id)}`).catch(() => ({ tournaments: [] })),
       fetchAdmin<{ transactions: FinanceTransaction[] }>(`/api/admin/finance/transactions?event_id=${encodeURIComponent(id)}&limit=50`).catch(() => ({ transactions: [] })),
     ])
-      .then(([evRes, regRes, leadRes, tourRes, txnRes]) => {
+      .then(([evRes, regRes, dropOffRes, waitlistRes, tourRes, txnRes]) => {
         setEvent(evRes.event);
         setRegs(regRes.registrations || []);
-        setLeads(leadRes.leads || []);
+        setDropOffRows(dropOffRes.leads || []);
+        setWaitlistRows(waitlistRes.leads || []);
         setTournaments(tourRes.tournaments || []);
         setTxns(txnRes.transactions || []);
       })
@@ -138,13 +152,20 @@ export default function EventDetail() {
 
   const isPastEvent = event ? Date.parse(event.ends_at || event.date) < Date.now() : false;
   const dropOffs = useMemo(
-    () => sortLeadsByStageThenRecency(leads.filter((l) => !l.waitlist_at)),
-    [leads],
+    () => sortLeadsByStageThenRecency(dropOffRows.filter((l) => !l.waitlist_at)),
+    [dropOffRows],
   );
   const waitlist = useMemo(
-    () => (isPastEvent ? [] : leads.filter((l) => Boolean(l.waitlist_at))),
-    [leads, isPastEvent],
+    () => (
+      isPastEvent
+        ? []
+        : [...waitlistRows]
+          .filter((l) => Boolean(l.waitlist_at))
+          .sort((a, b) => Date.parse(a.waitlist_at || a.created_at) - Date.parse(b.waitlist_at || b.created_at))
+    ),
+    [waitlistRows, isPastEvent],
   );
+  const openSpots = event && event.capacity > 0 ? Math.max(0, event.capacity - usedSeats) : 0;
 
   const filteredGuests = useMemo(() => {
     const q = guestSearch.trim().toLowerCase();
@@ -163,6 +184,30 @@ export default function EventDetail() {
     if (next === 'overview') sp.delete('tab');
     else sp.set('tab', next);
     setSearchParams(sp, { replace: true });
+  }
+
+  function bookLeadIn(l: LeadRow) {
+    if (!event) return;
+    const qs = new URLSearchParams({ event_id: event.id, phone: l.phone });
+    if (l.name) qs.set('name', l.name);
+    if (l.email) qs.set('email', l.email);
+    if (l.seats && l.seats > 1) qs.set('seats', String(l.seats));
+    navigate(`/bookings/new?${qs.toString()}`);
+  }
+
+  async function removeLead(l: LeadRow, kind: 'waitlist' | 'drop-off') {
+    try {
+      await fetchAdmin(`/api/admin/leads/${l.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ junk: true }),
+      });
+      if (kind === 'waitlist') setWaitlistRows((cur) => cur.filter((x) => x.id !== l.id));
+      else setDropOffRows((cur) => cur.filter((x) => x.id !== l.id));
+      refreshSummary();
+      toast.success(kind === 'waitlist' ? 'Removed from waitlist' : 'Marked as junk');
+    } catch (e) {
+      showApiError(e);
+    }
   }
 
   async function copyBookingLink() {
@@ -275,15 +320,27 @@ export default function EventDetail() {
             <ChevronRight className="h-5 w-5 text-[#5E574C] shrink-0" />
           </Link>
 
+          <Link to={`/people/waitlist?event_id=${event.id}`} className="fr-row fr-row-interactive">
+            <div className="flex-1 min-w-0">
+              <div className="text-[17px] font-semibold">Waitlist · {waitlist.length}</div>
+              <div className="text-[14px] text-[#5E574C] truncate">
+                {waitlist.length > 0 && openSpots > 0
+                  ? `${openSpots} ${openSpots === 1 ? 'spot' : 'spots'} open · ${waitlist[0].name || formatPhoneDisplay(waitlist[0].phone)} is #1`
+                  : waitlist.length > 0
+                    ? `${waitlist.slice(0, 2).map((l) => l.name || formatPhoneDisplay(l.phone)).join(', ')}${waitlist.length > 2 ? ` and ${waitlist.length - 2} more` : ''}`
+                    : 'No one on the waitlist'}
+              </div>
+            </div>
+            <ChevronRight className="h-5 w-5 text-[#5E574C] shrink-0" />
+          </Link>
+
           <Link to={`/people/drop-offs?event_id=${event.id}`} className="fr-row fr-row-interactive">
             <div className="flex-1 min-w-0">
               <div className="text-[17px] font-semibold">Drop-offs · {dropOffs.length}</div>
               <div className="text-[14px] text-[#5E574C] truncate">
                 {dropOffs.length > 0
                   ? `${dropOffs.slice(0, 2).map((l) => l.name || formatPhoneDisplay(l.phone)).join(', ')}${dropOffs.length > 2 ? ` and ${dropOffs.length - 2} more` : ''}`
-                  : waitlist.length > 0
-                    ? `${waitlist.length} on waitlist`
-                    : 'No open drop-offs'}
+                  : 'No open drop-offs'}
               </div>
             </div>
             <ChevronRight className="h-5 w-5 text-[#5E574C] shrink-0" />
@@ -377,7 +434,8 @@ export default function EventDetail() {
             [
               { id: 'overview', label: 'Overview' },
               { id: 'guests', label: `Guests · ${bookedSeats}` },
-              { id: 'drop-offs', label: `Drop-offs · ${dropOffs.length + waitlist.length}` },
+              { id: 'waitlist', label: `Waitlist · ${waitlist.length}` },
+              { id: 'drop-offs', label: `Drop-offs · ${dropOffs.length}` },
               { id: 'money', label: 'Money' },
               { id: 'tournament', label: 'Tournament' },
               { id: 'partners', label: 'Partner access' },
@@ -418,6 +476,20 @@ export default function EventDetail() {
                   {isFull && (
                     <div className="text-[14px] text-[#5E574C]">
                       Full · new website visitors join the waitlist automatically.
+                    </div>
+                  )}
+                  {!isFull && openSpots > 0 && waitlist.length > 0 && (
+                    <div className="flex items-center justify-between gap-3 pt-1 text-[14px] text-[#9A3F05]">
+                      <span>
+                        <strong>{openSpots} {openSpots === 1 ? 'spot' : 'spots'} open</strong> · {waitlist.length} waiting on the waitlist.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setTab('waitlist')}
+                        className="font-semibold underline hover:text-[#1A1A1A] shrink-0 cursor-pointer"
+                      >
+                        Open waitlist
+                      </button>
                     </div>
                   )}
                 </div>
@@ -672,10 +744,118 @@ export default function EventDetail() {
           </div>
         )}
 
+        {/* TAB: WAITLIST */}
+        {tab === 'waitlist' && (
+          <div className="space-y-4">
+            {openSpots > 0 && waitlist.length > 0 && (
+              <div className="fr-card-needs p-4 flex items-center justify-between gap-3">
+                <div className="text-[15px] text-[#1A1A1A]">
+                  <strong>{openSpots} {openSpots === 1 ? 'spot' : 'spots'} open.</strong>{' '}
+                  First in line: <strong>{waitlist[0].name || formatPhoneDisplay(waitlist[0].phone)}</strong>{' '}
+                  (wants {waitlist[0].seats || 1} {(waitlist[0].seats || 1) === 1 ? 'seat' : 'seats'}).
+                </div>
+                <Button asChild variant="decision" size="sm">
+                  <Link
+                    to={`/bookings/new?${new URLSearchParams({
+                      event_id: event.id,
+                      phone: waitlist[0].phone,
+                      ...(waitlist[0].name ? { name: waitlist[0].name } : {}),
+                      ...(waitlist[0].email ? { email: waitlist[0].email } : {}),
+                      ...(waitlist[0].seats && waitlist[0].seats > 1 ? { seats: String(waitlist[0].seats) } : {}),
+                    }).toString()}`}
+                  >
+                    Book #1 in
+                  </Link>
+                </Button>
+              </div>
+            )}
+
+            {waitlist.length === 0 ? (
+              <div className="fr-card p-6 text-center text-[#5E574C]">
+                No one is on the waitlist for this event.
+              </div>
+            ) : (
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h2 className="sg text-[20px] font-bold">Waitlist · {waitlist.length}</h2>
+                  <Button asChild variant="outline" size="sm">
+                    <Link to={`/people/waitlist?event_id=${event.id}`}>Manage in Waitlist</Link>
+                  </Button>
+                </div>
+                <div className="fr-card overflow-hidden">
+                  {waitlist.map((l, idx) => {
+                    const seats = Math.max(1, l.seats || 1);
+                    const firstName = l.name?.trim().split(/\s+/)[0];
+                    const wa = whatsappDirectUrl(
+                      l.phone,
+                      openSpots > 0
+                        ? `Hi${firstName ? ` ${firstName}` : ''}! Good news — a spot opened up for ${event.name} at Board Game Company. Would you still like ${seats === 1 ? 'a seat' : `${seats} seats`}?`
+                        : `Hi${firstName ? ` ${firstName}` : ''}! Checking in on your waitlist request for ${event.name} at Board Game Company.`,
+                    );
+                    const bookQs = new URLSearchParams({
+                      event_id: event.id,
+                      phone: l.phone,
+                    });
+                    if (l.name) bookQs.set('name', l.name);
+                    if (l.email) bookQs.set('email', l.email);
+                    if (seats > 1) bookQs.set('seats', String(seats));
+                    const openDetail = () => setLeadDetail({ lead: l, kind: 'waitlist', queuePosition: idx + 1 });
+                    return (
+                      <div
+                        key={l.id}
+                        onClick={openDetail}
+                        className="fr-row gap-3 cursor-pointer hover:bg-[#FBF7F1]"
+                      >
+                        <span className="sg w-7 h-7 rounded-full bg-[#F5EFE5] text-[#5E574C] text-xs font-bold inline-flex items-center justify-center shrink-0">
+                          #{idx + 1}
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); openDetail(); }}
+                            className="font-semibold text-left hover:underline cursor-pointer block truncate max-w-full"
+                          >
+                            {l.name || formatPhoneDisplay(l.phone)}
+                          </button>
+                          <div className="text-[14px] text-[#5E574C]">
+                            Wants {seats} {seats === 1 ? 'seat' : 'seats'}
+                            {l.name ? ` · ${formatPhoneDisplay(l.phone)}` : ''}
+                            {' · '}
+                            <RelativeDate iso={l.waitlist_at || l.created_at} />
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          {wa && (
+                            <Button asChild variant="outline" size="icon" aria-label="WhatsApp">
+                              <a href={wa} target="_blank" rel="noreferrer">
+                                <MessageCircle className="h-4 w-4" />
+                              </a>
+                            </Button>
+                          )}
+                          <Button asChild variant="outline" size="icon" aria-label="Call">
+                            <a href={telHref(l.phone)}>
+                              <Phone className="h-4 w-4" />
+                            </a>
+                          </Button>
+                          <Button asChild variant="outline" size="sm">
+                            <Link to={`/bookings/new?${bookQs.toString()}`}>
+                              Book in
+                            </Link>
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+
         {/* TAB: DROP-OFFS */}
         {tab === 'drop-offs' && (
           <div className="space-y-5">
-            {dropOffs.length > 0 && (
+            {dropOffs.length > 0 ? (
               <section className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <h2 className="sg text-[20px] font-bold">Drop-offs · {dropOffs.length}</h2>
@@ -697,11 +877,22 @@ export default function EventDetail() {
                     const meta = leadStepMeta(l.last_step);
                     const detailParts = leadDetailParts(l);
                     const wa = whatsappDirectUrl(l.phone, dropOffWhatsappMessage(l, event.name));
+                    const openDetail = () => setLeadDetail({ lead: l, kind: 'drop-off' });
                     return (
-                      <div key={l.id} className="fr-row gap-3">
+                      <div
+                        key={l.id}
+                        onClick={openDetail}
+                        className="fr-row gap-3 cursor-pointer hover:bg-[#FBF7F1]"
+                      >
                         <div className="flex-1 min-w-0 space-y-0.5">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-semibold">{l.name || formatPhoneDisplay(l.phone)}</span>
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); openDetail(); }}
+                              className="font-semibold text-left hover:underline cursor-pointer truncate max-w-full"
+                            >
+                              {l.name || formatPhoneDisplay(l.phone)}
+                            </button>
                             <StatusChip tone={meta.tone}>{meta.label}</StatusChip>
                           </div>
                           <div className="text-[14px] text-[#5E574C]">
@@ -709,42 +900,26 @@ export default function EventDetail() {
                             <RelativeDate iso={l.created_at} />
                           </div>
                         </div>
-                        <Button asChild variant="outline" size="sm">
-                          <a href={wa} target="_blank" rel="noreferrer">WhatsApp</a>
-                        </Button>
+                        <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <Button asChild variant="outline" size="icon" aria-label="WhatsApp">
+                            <a href={wa} target="_blank" rel="noreferrer">
+                              <MessageCircle className="h-4 w-4" />
+                            </a>
+                          </Button>
+                          <Button asChild variant="outline" size="icon" aria-label="Call">
+                            <a href={telHref(l.phone)}>
+                              <Phone className="h-4 w-4" />
+                            </a>
+                          </Button>
+                        </div>
                       </div>
                     );
                   })}
                 </div>
               </section>
-            )}
-
-            {waitlist.length > 0 && (
-              <section className="space-y-2.5">
-                <h2 className="sg text-[20px] font-bold">Waitlist · {waitlist.length}</h2>
-                <div className="fr-card overflow-hidden">
-                  {waitlist.map((l) => (
-                    <div key={l.id} className="fr-row">
-                      <div className="flex-1 min-w-0">
-                        <div className="font-semibold">{l.name || formatPhoneDisplay(l.phone)}</div>
-                        <div className="text-[14px] text-[#5E574C]">
-                          Wants {l.seats || 1} {(l.seats || 1) === 1 ? 'seat' : 'seats'} · <RelativeDate iso={l.waitlist_at || l.created_at} />
-                        </div>
-                      </div>
-                      <Button asChild variant="outline" size="sm">
-                        <Link to={`/bookings/new?event_id=${event.id}&phone=${encodeURIComponent(l.phone)}`}>
-                          Book in
-                        </Link>
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {dropOffs.length === 0 && waitlist.length === 0 && (
+            ) : (
               <div className="fr-card p-6 text-center text-[#5E574C]">
-                No open drop-offs or waitlist entries for this event.
+                No open drop-offs for this event.
               </div>
             )}
           </div>
@@ -841,7 +1016,7 @@ export default function EventDetail() {
               <div>
                 <h2 className="sg text-[20px] font-bold">Collaboration partner access</h2>
                 <p className="text-[14px] text-[#5E574C] mt-0.5">
-                  Partners see only this event’s guest list and drop-offs until {partnerExpiryLabel(event.ends_at)}.
+                  Partners see only this event’s guest list, waitlist, and drop-offs until {partnerExpiryLabel(event.ends_at)}.
                 </p>
               </div>
               <Button asChild variant="outline">
@@ -876,6 +1051,18 @@ export default function EventDetail() {
           </div>
         )}
       </div>
+
+      <LeadDetailSheet
+        lead={leadDetail?.lead ?? null}
+        kind={leadDetail?.kind ?? 'drop-off'}
+        eventName={event.name}
+        eventDate={event.date}
+        queuePosition={leadDetail?.queuePosition}
+        spotsOpen={openSpots}
+        onClose={() => setLeadDetail(null)}
+        onBookIn={(item) => bookLeadIn(item as LeadRow)}
+        onRemove={(item) => removeLead(item as LeadRow, item.waitlist_at ? 'waitlist' : 'drop-off')}
+      />
     </div>
   );
 }

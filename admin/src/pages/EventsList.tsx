@@ -32,6 +32,7 @@ export default function EventsList() {
 
   const upcoming = summary?.upcoming ?? [];
   const latePayments = summary?.needs_you?.late_payments ?? [];
+  const waitlistGroups = summary?.needs_you?.waitlist_groups ?? [];
   const dropOffGroups = summary?.needs_you?.drop_off_groups ?? [];
 
   const lateByEvent = useMemo(() => {
@@ -45,6 +46,12 @@ export default function EventsList() {
     }
     return m;
   }, [latePayments]);
+
+  const waitlistByEvent = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const g of waitlistGroups) m.set(g.event_id, g.count);
+    return m;
+  }, [waitlistGroups]);
 
   const dropOffsByEvent = useMemo(() => {
     const m = new Map<string, number>();
@@ -475,6 +482,11 @@ export default function EventsList() {
                 </Link>
                 <Link to={`/bookings/new?event_id=${selectedCard.event.id}`} className="fr-row fr-row-interactive px-5">
                   <span className="flex-1 font-semibold">Add a guest or host seat</span>
+                  <ChevronRight className="h-4 w-4 text-[#5E574C]" />
+                </Link>
+                <Link to={`/events/${selectedCard.event.id}?tab=waitlist`} className="fr-row fr-row-interactive px-5">
+                  <span className="flex-1 font-semibold">Waitlist</span>
+                  <span className="sg text-[#5E574C]">{waitlistByEvent.get(selectedCard.event.id) ?? 0}</span>
                   <ChevronRight className="h-4 w-4 text-[#5E574C]" />
                 </Link>
                 <Link to={`/events/${selectedCard.event.id}?tab=drop-offs`} className="fr-row fr-row-interactive px-5">
