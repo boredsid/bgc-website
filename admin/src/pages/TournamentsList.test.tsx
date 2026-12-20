@@ -175,4 +175,20 @@ describe('TournamentsList', () => {
     expect(screen.getAllByText('New Year Draft').length).toBeGreaterThan(0);
     expect(screen.queryByText('November Open')).toBeNull();
   });
+
+  it('stacks public leaderboard card cleanly on narrow screens to prevent button overflow', async () => {
+    render(
+      <MemoryRouter>
+        <TournamentsList />
+      </MemoryRouter>,
+    );
+
+    const copyBtn = screen.getByRole('button', { name: 'Copy leaderboard link' });
+    const card = copyBtn.closest('.fr-card');
+    expect(card).not.toBeNull();
+    expect(card?.className).toContain('flex-col');
+    expect(card?.className).toContain('sm:flex-row');
+    expect(copyBtn.className).toContain('shrink-0');
+    expect(screen.getByText('Live at boardgamecompany.in/leaderboard').className).toContain('break-words');
+  });
 });

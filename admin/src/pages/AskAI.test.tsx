@@ -287,4 +287,27 @@ describe('AskAI page', () => {
     expect(askBodies).toHaveLength(1);
     expect(askBodies[0].thread_id).toBe(threadId);
   });
+
+  it('mirrors placeholder and multi-line input so the composer resizes to fit its text', async () => {
+    mockFetchAdmin.mockImplementation(async (path: string) => {
+      if (path === '/api/admin/analytics/budget') {
+        return { budget: DEFAULT_BUDGET, ai_configured: true };
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+
+    renderAskAI();
+    await waitFor(() => expect(screen.getByText(/8,000 \/ 9,500 neurons/)).toBeInTheDocument());
+
+    const mirror = screen.getByTestId('ask-ai-composer-mirror');
+    const textarea = screen.getByLabelText('Ask an analytics question');
+
+    // Empty composer mirrors the placeholder so wrapped placeholders are never clipped
+    expect(mirror.textContent).toBe('Ask about events, turnout, Guild, or revenue…\u200b');
+
+    // Typing multi-line text updates the mirror immediately to grow the composer
+    const multiLine = 'Line 1: compare turnout\nLine 2: by Bangalore area\n';
+    fireEvent.change(textarea, { target: { value: multiLine } });
+    expect(mirror.textContent).toBe(`${multiLine}\u200b`);
+  });
 });

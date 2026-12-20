@@ -597,20 +597,7 @@ export default function AskAI() {
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [deletingThreadId, setDeletingThreadId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const loadedThreadRef = useRef<string | null>(null);
-
-  // Auto-grow composer textarea smoothly up to ~4 lines without clipping placeholder text.
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    if (!input) {
-      el.style.height = '48px';
-    } else {
-      el.style.height = `${Math.min(132, Math.max(48, el.scrollHeight))}px`;
-    }
-  }, [input]);
 
   useEffect(() => {
     fetchAdmin<{ budget: AnalyticsBudget; ai_configured: boolean }>('/api/admin/analytics/budget')
@@ -769,6 +756,11 @@ export default function AskAI() {
       ? 'bg-[#FFF4EA] border-[#F4C9A3] text-[#9A3F05]'
       : 'bg-white border-[#E8DECF] text-[#3B362F]';
 
+  const composerDisabled = submitting || Boolean(budget?.budget_exhausted);
+  const composerPlaceholder = budget?.budget_exhausted
+    ? 'Daily limit reached — resets 5:30 AM IST'
+    : 'Ask about events, turnout, Guild, or revenue…';
+
   return (
     <div className="flex flex-col lg:min-h-[calc(100dvh-5rem)]">
       {/* Header */}
@@ -909,29 +901,39 @@ export default function AskAI() {
           }}
           className="flex items-end gap-2 max-w-[1200px] mx-auto"
         >
-          <textarea
-            ref={textareaRef}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void submitQuestion(input);
-              }
-            }}
-            rows={1}
-            disabled={submitting || Boolean(budget?.budget_exhausted)}
-            placeholder={
-              budget?.budget_exhausted
-                ? 'Daily limit reached — resets 5:30 AM IST'
-                : 'Ask about events, turnout, Guild, or revenue…'
-            }
-            aria-label="Ask an analytics question"
-            className="flex-1 h-[48px] min-h-[48px] max-h-[132px] resize-none overflow-y-auto rounded-[12px] border border-[#CDBFA9] bg-white px-3.5 py-3 text-[16px] leading-[1.35] text-[#1A1A1A] placeholder:text-[#7A7165] focus:outline-none focus:ring-2 focus:ring-[#F47B20] disabled:opacity-60"
-          />
+          <div
+            className={cn(
+              'relative flex-1 min-w-0 rounded-[12px] border border-[#CDBFA9] bg-white focus-within:ring-2 focus-within:ring-[#F47B20]',
+              composerDisabled && 'opacity-60',
+            )}
+          >
+            {/* Invisible mirror keeps the composer height synced with placeholder or multi-line input */}
+            <div
+              aria-hidden="true"
+              data-testid="ask-ai-composer-mirror"
+              className="pointer-events-none select-none invisible whitespace-pre-wrap break-words px-3.5 py-3 text-[16px] leading-[1.35] min-h-[46px] max-h-[158px] overflow-hidden"
+            >
+              {(input || composerPlaceholder) + '\u200b'}
+            </div>
+            <textarea
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void submitQuestion(input);
+                }
+              }}
+              rows={1}
+              disabled={composerDisabled}
+              placeholder={composerPlaceholder}
+              aria-label="Ask an analytics question"
+              className="absolute inset-0 w-full h-full resize-none overflow-y-auto break-words rounded-[11px] bg-transparent px-3.5 py-3 text-[16px] leading-[1.35] text-[#1A1A1A] placeholder:text-[#7A7165] focus:outline-none disabled:cursor-not-allowed"
+            />
+          </div>
           <Button
             type="submit"
-            disabled={submitting || !input.trim() || Boolean(budget?.budget_exhausted)}
+            disabled={composerDisabled || !input.trim()}
             aria-label="Send question"
             className="h-[48px] min-w-[48px] px-4 rounded-[12px] bg-[#F47B20] hover:bg-[#DF6A12] text-[#1A1A1A] font-bold shrink-0 disabled:bg-[#E8DECF] disabled:text-[#8E8579] disabled:opacity-100"
           >

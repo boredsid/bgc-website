@@ -255,12 +255,20 @@ export default function TournamentsList() {
       )}
 
       {/* Public leaderboard card (FR-Tournaments-phone) */}
-      <div className="fr-card p-4 flex items-center justify-between gap-3">
-        <div>
+      <div className="fr-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="min-w-0">
           <div className="font-semibold text-[16px]">Public leaderboard</div>
-          <div className="text-[14px] text-[#5E574C]">Live at boardgamecompany.in/leaderboard</div>
+          <div className="text-[14px] text-[#5E574C] break-words">
+            Live at boardgamecompany.in/leaderboard
+          </div>
         </div>
-        <Button type="button" variant="outline" onClick={copyLeaderboardUrl} aria-label="Copy leaderboard link">
+        <Button
+          type="button"
+          variant="outline"
+          onClick={copyLeaderboardUrl}
+          aria-label="Copy leaderboard link"
+          className="shrink-0 self-start sm:self-center"
+        >
           <Copy className="h-4 w-4" />
           Copy link
         </Button>
