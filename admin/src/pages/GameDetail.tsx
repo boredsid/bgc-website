@@ -203,12 +203,10 @@ export default function GameDetail() {
               {game.avg_rating != null ? `${game.avg_rating} · BGG` : '—'}
             </span>
           </div>
-          {game.year_published && (
-            <div className="flex justify-between gap-4">
-              <span className="text-[#5E574C]">Published</span>
-              <span className="font-semibold text-[#1A1A1A]">{game.year_published}</span>
-            </div>
-          )}
+          <div className="flex justify-between gap-4">
+            <span className="text-[#5E574C]">Published</span>
+            <span className="font-semibold text-[#1A1A1A]">{game.year_published ?? '—'}</span>
+          </div>
           <div className="flex justify-between gap-4">
             <span className="text-[#5E574C]">BoardGameGeek</span>
             {bggLink ? (
@@ -218,7 +216,7 @@ export default function GameDetail() {
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 font-semibold text-[#295947] hover:underline"
               >
-                Open on BoardGameGeek
+                Open on BGG (#{game.bgg_id})
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
             ) : (
@@ -228,6 +226,28 @@ export default function GameDetail() {
                 className="text-sm font-semibold text-[#295947] hover:underline"
               >
                 Not linked · link now
+              </button>
+            )}
+          </div>
+          <div className="flex justify-between gap-4">
+            <span className="text-[#5E574C]">Box art</span>
+            {game.image_url ? (
+              <a
+                href={game.image_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#295947] hover:underline"
+              >
+                Open image
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setEditOpen(true)}
+                className="text-sm font-semibold text-[#295947] hover:underline"
+              >
+                None · add image
               </button>
             )}
           </div>

@@ -87,6 +87,33 @@ describe('validateGame', () => {
     expect(validateGame({ title: '' }).title).toBe('Please enter a title.');
     expect(validateGame({ title: 'Catan' }).title).toBeUndefined();
   });
+
+  it('validates optional BGG ID, year published, and image URL', () => {
+    expect(
+      validateGame({
+        title: 'Cascadia',
+        bgg_id: 295947,
+        year_published: 2021,
+        image_url: 'https://cf.geekdo-images.com/cascadia.jpg',
+      }),
+    ).toEqual({});
+
+    expect(
+      validateGame({
+        title: 'Local Indie Game',
+        bgg_id: null,
+        year_published: null,
+        image_url: '  ',
+      }),
+    ).toEqual({});
+
+    expect(validateGame({ title: 'X', bgg_id: 0 }).bgg_id).toMatch(/positive whole number/);
+    expect(validateGame({ title: 'X', bgg_id: 12.5 }).bgg_id).toMatch(/positive whole number/);
+    expect(validateGame({ title: 'X', year_published: 1700 }).year_published).toMatch(/1800 and 2100/);
+    expect(validateGame({ title: 'X', year_published: 2021.5 }).year_published).toMatch(/1800 and 2100/);
+    expect(validateGame({ title: 'X', image_url: 'http://example.com/a.jpg' }).image_url).toMatch(/https:\/\//);
+    expect(validateGame({ title: 'X', image_url: 'not-a-url' }).image_url).toMatch(/valid image link/);
+  });
 });
 
 describe('validateGuildMember', () => {

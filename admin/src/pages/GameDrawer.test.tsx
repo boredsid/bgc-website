@@ -40,14 +40,13 @@ describe('parseBggRefClient', () => {
   });
 });
 
-describe('GameDrawer BGG autofill', () => {
+describe('GameDrawer BGG link autofill', () => {
   beforeEach(() => {
     fetchAdminMock.mockReset();
   });
 
-  it('fetches from BGG by link/ID, autofills all fields, and saves BGG columns', async () => {
+  it('fetches from BGG by pasted link, autofills all fields, and saves BGG columns', async () => {
     fetchAdminMock.mockImplementation(async (path: string, init?: RequestInit) => {
-      if (path === '/api/admin/games' && (!init || !init.method)) return { games: [] };
       if (path === '/api/admin/games/bgg-lookup') {
         return {
           detail: CASCADIA_DETAIL,
@@ -67,17 +66,22 @@ describe('GameDrawer BGG autofill', () => {
       </MemoryRouter>,
     );
 
-    const input = screen.getByLabelText(/autofill from boardgamegeek/i);
+    const input = screen.getByLabelText(/boardgamegeek link \(optional\)/i);
     fireEvent.change(input, { target: { value: 'https://boardgamegeek.com/boardgame/295947/cascadia' } });
-    fireEvent.click(screen.getByRole('button', { name: /fetch & fill/i }));
+    fireEvent.click(screen.getByRole('button', { name: /fetch details/i }));
 
     await waitFor(() => {
       expect((screen.getByPlaceholderText('e.g. Cascadia') as HTMLInputElement).value).toBe('Cascadia');
     });
     expect((screen.getByPlaceholderText('e.g. 2-6') as HTMLInputElement).value).toBe('1-4');
     expect((screen.getByPlaceholderText('e.g. 30-60') as HTMLInputElement).value).toBe('30-45');
+    expect((screen.getByLabelText(/year published/i) as HTMLInputElement).value).toBe('2021');
+    expect((screen.getByLabelText(/bgg id/i) as HTMLInputElement).value).toBe('295947');
+    expect((screen.getByLabelText(/image url/i) as HTMLInputElement).value).toBe(
+      'https://cf.geekdo-images.com/cascadia__small.jpg',
+    );
     expect(screen.getByText(/Already in BGC library/i)).toBeTruthy();
-    expect(screen.getByText(/Linked to BoardGameGeek/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /refresh from bgg/i })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
 
@@ -103,85 +107,92 @@ describe('GameDrawer BGG autofill', () => {
     });
   });
 
-  it('supports live BGG name search when BGG_API_TOKEN is configured', async () => {
-    fetchAdminMock.mockImplementation(async (path: string) => {
-      if (path === '/api/admin/games') return { games: [] };
-      if (path.startsWith('/api/admin/games/bgg-search')) {
-        return {
-          configured: true,
-          results: [{ bgg_id: 295947, title: 'Cascadia', year_published: 2021, type: 'boardgame', image_url: null }],
-        };
-      }
-      if (path === '/api/admin/games/bgg-lookup') {
-        return { detail: CASCADIA_DETAIL, existing_copies: [] };
-      }
-      return {};
-    });
+  it('lets admins edit image URL, year published, and BGG ID directly', async () => {
+    fetchAdminMock.mockResolvedValue({ game: { id: 'g-custom', title: 'Pookalam' } });
+    const onSaved = vi.fn();
 
     render(
       <MemoryRouter initialEntries={['/library/new']}>
-        <GameDrawer mode="create" embedded onCloseEmbedded={vi.fn()} />
+        <GameDrawer mode="create" embedded onCloseEmbedded={vi.fn()} onSaved={onSaved} />
       </MemoryRouter>,
     );
 
-    const input = screen.getByLabelText(/autofill from boardgamegeek/i);
-    fireEvent.change(input, { target: { value: 'Cascadia' } });
+    fireEvent.change(screen.getByPlaceholderText('e.g. Cascadia'), { target: { value: 'Pookalam' } });
+    fireEvent.change(screen.getByLabelText(/year published/i), { target: { value: '2024' } });
+    fireEvent.change(screen.getByLabelText(/bgg id/i), { target: { value: '412345' } });
+    fireEvent.change(screen.getByLabelText(/image url/i), {
+      target: { value: '  https://cdn.example.com/pookalam.webp  ' },
+    });
 
-    const option = await screen.findByRole('option', { name: /Cascadia/i }, { timeout: 2000 });
-    fireEvent.click(option);
+    expect(screen.getByRole('link', { name: /open on bgg/i })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /open image/i })).toBeTruthy();
 
-    await waitFor(() => {
-      expect((screen.getByPlaceholderText('e.g. Cascadia') as HTMLInputElement).value).toBe('Cascadia');
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+
+    const postCall = fetchAdminMock.mock.calls.find(
+      ([p, init]) => p === '/api/admin/games' && (init as RequestInit | undefined)?.method === 'POST',
+    );
+    const savedPayload = JSON.parse(String((postCall![1] as RequestInit).body));
+    expect(savedPayload).toMatchObject({
+      title: 'Pookalam',
+      year_published: 2024,
+      bgg_id: 412345,
+      image_url: 'https://cdn.example.com/pookalam.webp',
     });
   });
 
-  it('offers BGG browse link + local library copy shortcut when BGG search token is not configured', async () => {
-    fetchAdminMock.mockImplementation(async (path: string) => {
-      if (path === '/api/admin/games') {
-        return {
-          games: [
-            {
-              id: 'g1',
-              title: 'Wingspan',
-              player_count: '1-5',
-              max_players: 5,
-              play_time: '40-70',
-              max_play_time: 70,
-              avg_rating: 8.0,
-              weight: 2.48,
-              complexity: 'Medium',
-              length: 'Long',
-              owned_by: 'Siddhant',
-              currently_with: 'Siddhant',
-              bgg_id: 266192,
-              image_url: 'https://cf.geekdo-images.com/wingspan.jpg',
-              year_published: 2019,
-            },
-          ],
-        };
-      }
-      if (path.startsWith('/api/admin/games/bgg-search')) {
-        return { configured: false, results: [] };
-      }
-      return {};
-    });
-
+  it('validates image URL, year published, and BGG ID before saving', async () => {
     render(
       <MemoryRouter initialEntries={['/library/new']}>
         <GameDrawer mode="create" embedded onCloseEmbedded={vi.fn()} />
       </MemoryRouter>,
     );
 
-    const input = screen.getByLabelText(/autofill from boardgamegeek/i);
-    fireEvent.change(input, { target: { value: 'Wing' } });
+    fireEvent.change(screen.getByPlaceholderText('e.g. Cascadia'), { target: { value: 'Bad Fields' } });
+    fireEvent.change(screen.getByLabelText(/year published/i), { target: { value: '1700' } });
+    fireEvent.change(screen.getByLabelText(/bgg id/i), { target: { value: '-3' } });
+    fireEvent.change(screen.getByLabelText(/image url/i), { target: { value: 'http://insecure.example/img.jpg' } });
 
-    await waitFor(() => {
-      expect(screen.getByRole('link', { name: /Search “Wing” on BGG/i })).toBeTruthy();
-    });
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
 
-    // Tap the existing BGC library match to copy details
-    fireEvent.click(screen.getByRole('button', { name: /Wingspan/i }));
-    expect((screen.getByPlaceholderText('e.g. Cascadia') as HTMLInputElement).value).toBe('Wingspan');
-    expect(screen.getByText(/Linked to BoardGameGeek/i)).toBeTruthy();
+    expect(await screen.findByText(/1800 and 2100/i)).toBeTruthy();
+    expect(screen.getByText(/positive whole number/i)).toBeTruthy();
+    expect(screen.getByText(/must start with https:\/\//i)).toBeTruthy();
+    expect(fetchAdminMock).not.toHaveBeenCalled();
+  });
+
+  it('shows a plain-English error if the pasted input is not a BGG link or ID', async () => {
+    render(
+      <MemoryRouter initialEntries={['/library/new']}>
+        <GameDrawer mode="create" embedded onCloseEmbedded={vi.fn()} />
+      </MemoryRouter>,
+    );
+
+    const input = screen.getByLabelText(/boardgamegeek link \(optional\)/i);
+    fireEvent.change(input, { target: { value: 'not a link' } });
+    fireEvent.click(screen.getByRole('button', { name: /fetch details/i }));
+
+    expect(screen.getByRole('alert').textContent).toMatch(/Paste a BoardGameGeek link/i);
+    expect(fetchAdminMock).not.toHaveBeenCalled();
+  });
+
+  it('lets admins skip BGG and add a game manually without calling bgg-lookup', async () => {
+    fetchAdminMock.mockResolvedValue({ game: { id: 'g-manual', title: 'Local Indie Game' } });
+    const onSaved = vi.fn();
+
+    render(
+      <MemoryRouter initialEntries={['/library/new']}>
+        <GameDrawer mode="create" embedded onCloseEmbedded={vi.fn()} onSaved={onSaved} />
+      </MemoryRouter>,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('e.g. Cascadia'), { target: { value: 'Local Indie Game' } });
+    expect(screen.getByRole('link', { name: /Find “Local Indie Game” on BGG/i })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(fetchAdminMock).toHaveBeenCalledTimes(1);
+    expect(fetchAdminMock.mock.calls[0][0]).toBe('/api/admin/games');
   });
 });

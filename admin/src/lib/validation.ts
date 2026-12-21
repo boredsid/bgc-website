@@ -89,10 +89,36 @@ export function validateEvent(e: EventInput): ValidationErrors {
   return errs;
 }
 
-interface GameInput { title?: string | null }
+interface GameInput {
+  title?: string | null;
+  bgg_id?: number | null;
+  year_published?: number | null;
+  image_url?: string | null;
+}
 export function validateGame(g: GameInput): ValidationErrors {
   const errs: ValidationErrors = {};
   if (!g.title || !g.title.trim()) errs.title = 'Please enter a title.';
+  if (g.bgg_id != null && (!Number.isInteger(g.bgg_id) || g.bgg_id <= 0 || g.bgg_id > 2147483647)) {
+    errs.bgg_id = 'BGG ID must be a positive whole number.';
+  }
+  if (g.year_published != null && (!Number.isInteger(g.year_published) || g.year_published < 1800 || g.year_published > 2100)) {
+    errs.year_published = 'Enter a 4-digit year between 1800 and 2100.';
+  }
+  const img = g.image_url?.trim();
+  if (img) {
+    if (img.length > 1000) {
+      errs.image_url = 'Image URL is too long (max 1000 characters).';
+    } else {
+      try {
+        const u = new URL(img);
+        if (u.protocol !== 'https:') {
+          errs.image_url = 'Image URL must start with https://.';
+        }
+      } catch {
+        errs.image_url = 'Enter a valid image link starting with https://.';
+      }
+    }
+  }
   return errs;
 }
 
