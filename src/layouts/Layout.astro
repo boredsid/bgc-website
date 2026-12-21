@@ -59,7 +59,7 @@ const schemaBlocks = schema ? (Array.isArray(schema) ? schema : [schema]) : [];
   </head>
   <body class="min-h-screen flex flex-col" style="background: #FFF8E7;">
     <Nav />
-    <main class="flex-1 pt-[72px]">
+    <main class="flex-1" style="padding-top: calc(72px + var(--promo-bar-h, 0px));">
       <slot />
     </main>
     <Footer />

@@ -1,5 +1,6 @@
 ---
 import MobileMenu from './MobileMenu.tsx';
+import PromoBar from './PromoBar.astro';
 
 const navLinks = [
   { label: 'Home', href: '/' },
@@ -11,8 +12,9 @@ const navLinks = [
 ];
 ---
 
-<nav id="site-nav" class="fixed top-0 left-0 right-0 z-50 bg-cream" style="border-bottom: var(--border); transition: box-shadow 0.3s;">
-  <div class="max-w-[1200px] mx-auto px-6">
+<header id="site-nav" class="fixed top-0 left-0 right-0 z-50 bg-cream" style="border-bottom: var(--border); transition: box-shadow 0.3s;">
+  <PromoBar />
+  <nav aria-label="Main" class="max-w-[1200px] mx-auto px-6">
     <div class="flex items-center justify-between h-[72px]">
       <a href="/" class="flex items-center gap-3 no-underline z-[60]">
         <img src="/bgc-logo.png" alt="BGC" class="h-10 w-10 rounded-full object-cover" />
@@ -39,8 +41,8 @@ const navLinks = [
 
       <MobileMenu client:load navLinks={navLinks} />
     </div>
-  </div>
-</nav>
+  </nav>
+</header>
 
 <style>
   .nav-link::after {

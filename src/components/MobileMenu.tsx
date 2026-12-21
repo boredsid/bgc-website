@@ -29,15 +29,18 @@ export default function MobileMenu({ navLinks }: Props) {
         <span className={`block w-7 h-[3px] bg-[#1A1A1A] rounded-sm transition-transform ${open ? '-rotate-45 -translate-y-[6px]' : ''}`} />
       </button>
 
-      {/* Overlay */}
+      {/* Overlay and drawer start below the site-wide promo strip (PromoBar.astro),
+          so the drawer's header lines up with the nav row it covers. */}
       <div
-        className={`fixed inset-0 bg-black/60 transition-opacity z-[45] ${open ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+        className={`fixed inset-x-0 bottom-0 bg-black/60 transition-opacity z-[45] ${open ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+        style={{ top: 'var(--promo-bar-h, 0px)' }}
         onClick={() => setOpen(false)}
       />
 
       {/* Drawer */}
       <div
-        className={`fixed top-0 right-0 w-full h-screen bg-[#FFF8E7] z-50 transition-transform duration-300 overflow-y-auto ${open ? 'translate-x-0' : 'translate-x-full'}`}
+        className={`fixed right-0 bottom-0 w-full bg-[#FFF8E7] z-50 transition-transform duration-300 overflow-y-auto ${open ? 'translate-x-0' : 'translate-x-full'}`}
+        style={{ top: 'var(--promo-bar-h, 0px)' }}
       >
         <div className="flex items-center justify-between h-[72px] px-6" style={{ borderBottom: '3px solid #1A1A1A' }}>
           <a href="/" className="flex items-center gap-3 no-underline">

@@ -1,0 +1,220 @@
+---
+/**
+ * Thin site-wide announcement strip above the nav, shown while a Guild Path
+ * sale (`guild_promos`) is live. It reads the 60s-cached `GET /api/guild-plans`
+ * so sales appear and vanish with no rebuild.
+ *
+ * The last promo seen is cached in localStorage so repeat page views paint the
+ * strip immediately instead of pushing the page down after the fetch. Visitors
+ * can dismiss it; the dismissal is remembered per promo, so the next sale
+ * shows again. The strip's height is published as `--promo-bar-h` on <html>,
+ * which the layout adds to its fixed-header offset.
+ */
+const workerUrl = import.meta.env.PUBLIC_WORKER_URL ?? '';
+---
+
+<div id="promo-bar" class="promo-bar" role="region" aria-label="Guild Path sale" hidden>
+  <div class="promo-bar-inner max-w-[1200px] mx-auto px-3 sm:px-6">
+    <span aria-hidden="true"></span>
+    <a id="promo-bar-link" href="/guild-path" class="promo-bar-link no-underline">
+      <span id="promo-bar-name" class="promo-bar-name hidden sm:inline-block"></span>
+      <span id="promo-bar-text" class="promo-bar-text"></span>
+      <span id="promo-bar-ends" class="promo-bar-ends hidden md:inline"></span>
+      <span id="promo-bar-cta" class="promo-bar-cta"><span class="hidden sm:inline">See plans </span><span aria-hidden="true">→</span></span>
+    </a>
+    <button id="promo-bar-close" type="button" class="promo-bar-close" aria-label="Dismiss sale banner">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true">
+        <path d="M18 6L6 18M6 6l12 12" />
+      </svg>
+    </button>
+  </div>
+</div>
+
+<script define:vars={{ workerUrl }}>
+  (function () {
+    var bar = document.getElementById('promo-bar');
+    if (!bar) return;
+
+    var path = window.location.pathname.replace(/\/+$/, '') || '/';
+    // Keep checkout free of distractions.
+    if (path === '/pay') return;
+
+    var CACHE_KEY = 'bgc_promo_bar';
+    var DISMISSED_KEY = 'bgc_promo_bar_dismissed';
+    var root = document.documentElement;
+    var resizeObserver = null;
+    var currentId = null;
+
+    function el(id) { return document.getElementById(id); }
+    function read(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+    function write(key, value) {
+      try {
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+      } catch (e) {}
+    }
+
+    function syncOffset() {
+      root.style.setProperty('--promo-bar-h', bar.hidden ? '0px' : bar.offsetHeight + 'px');
+    }
+
+    function hide() {
+      bar.hidden = true;
+      currentId = null;
+      if (resizeObserver) { resizeObserver.disconnect(); resizeObserver = null; }
+      syncOffset();
+    }
+
+    function show(p) {
+      if (!p || !p.id || !p.text) return hide();
+      var endsAt = Date.parse(p.ends_at);
+      if (Number.isFinite(endsAt) && endsAt <= Date.now()) return hide();
+      if (read(DISMISSED_KEY) === p.id) return hide();
+
+      currentId = p.id;
+      el('promo-bar-name').textContent = p.name || '';
+      el('promo-bar-name').style.display = p.name ? '' : 'none';
+      el('promo-bar-text').textContent = p.text;
+      el('promo-bar-link').title = p.text;
+
+      // The auto-generated copy already says "ends 31 Dec"; don't repeat it.
+      var ends = el('promo-bar-ends');
+      var mentionsEnd = p.ends_label && p.text.toLowerCase().indexOf(p.ends_label.toLowerCase()) !== -1;
+      ends.textContent = p.ends_label && !mentionsEnd ? 'Ends ' + p.ends_label : '';
+      ends.style.display = ends.textContent ? '' : 'none';
+
+      // Already on the plans page: the strip informs, it doesn't need to link.
+      if (path === '/guild-path') el('promo-bar-cta').style.display = 'none';
+
+      bar.hidden = false;
+      syncOffset();
+      if (!resizeObserver && 'ResizeObserver' in window) {
+        resizeObserver = new ResizeObserver(syncOffset);
+        resizeObserver.observe(bar);
+      }
+    }
+
+    el('promo-bar-close').addEventListener('click', function () {
+      if (currentId) write(DISMISSED_KEY, currentId);
+      hide();
+    });
+
+    var cached = null;
+    try { cached = JSON.parse(read(CACHE_KEY) || 'null'); } catch (e) {}
+    if (cached) show(cached);
+
+    if (!workerUrl) return;
+    fetch(workerUrl + '/api/guild-plans')
+      .then(function (res) { return res.ok ? res.json() : Promise.reject(res.status); })
+      .then(function (data) {
+        var promo = data && data.promo;
+        if (!promo || !promo.id || !promo.banner_text) {
+          write(CACHE_KEY, null);
+          hide();
+          return;
+        }
+        var p = {
+          id: promo.id,
+          name: promo.name,
+          text: promo.banner_text,
+          ends_at: promo.ends_at,
+          ends_label: promo.ends_label,
+        };
+        write(CACHE_KEY, JSON.stringify(p));
+        show(p);
+      })
+      // On a network failure keep whatever the cache showed; it expires itself at ends_at.
+      .catch(function () {});
+  })();
+</script>
+
+<style>
+  .promo-bar {
+    background: #1A1A1A;
+    color: #FFFFFF;
+    font-size: 13px;
+    line-height: 1.35;
+  }
+  .promo-bar-inner {
+    display: grid;
+    grid-template-columns: 28px 1fr 28px;
+    align-items: center;
+    gap: 8px;
+    min-height: 36px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  /* One line, always: long copy truncates and the full text sits in the link's title. */
+  .promo-bar-link {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-width: 0;
+    color: #FFFFFF;
+  }
+  .promo-bar-name {
+    font-family: 'Space Grotesk', sans-serif;
+    font-weight: 700;
+    font-size: 10.5px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    background: #FFD166;
+    color: #1A1A1A;
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .promo-bar-text {
+    font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .promo-bar-name,
+  .promo-bar-ends,
+  .promo-bar-cta {
+    flex-shrink: 0;
+  }
+  .promo-bar-ends {
+    color: rgba(255, 255, 255, 0.6);
+    white-space: nowrap;
+  }
+  .promo-bar-cta {
+    font-family: 'Space Grotesk', sans-serif;
+    font-weight: 700;
+    color: #FFD166;
+    white-space: nowrap;
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+  }
+  .promo-bar-link:hover .promo-bar-cta,
+  .promo-bar-link:focus-visible .promo-bar-cta {
+    color: #F47B20;
+  }
+  .promo-bar-link:focus-visible,
+  .promo-bar-close:focus-visible {
+    outline: 2px solid #FFD166;
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  .promo-bar-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.7);
+    cursor: pointer;
+  }
+  .promo-bar-close:hover {
+    color: #FFFFFF;
+    background: rgba(255, 255, 255, 0.12);
+  }
+</style>

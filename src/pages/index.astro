@@ -2,7 +2,6 @@
 import Layout from '../layouts/Layout.astro';
 import UpcomingEventBanner from '../components/UpcomingEventBanner.tsx';
 import GameCount from '../components/GameCount.tsx';
-import GuildPromoBadge from '../components/GuildPromoBadge.tsx';
 import HeroPhotoBand from '../components/HeroPhotoBand.astro';
 import EditorialStripe from '../components/EditorialStripe.astro';
 import { Image } from 'astro:assets';
@@ -132,8 +131,6 @@ const localBusinessSchema = {
       <p class="mt-4 text-base md:text-lg text-white/70 max-w-xl">
         Track your progress and level up through the BGC ranks. Free BGC events, free tag-alongs and REPLAY savings.
       </p>
-
-      <GuildPromoBadge client:idle />
 
       <div class="mt-8">
         <a href="/guild-path" class="btn btn-primary no-underline">See all tiers →</a>

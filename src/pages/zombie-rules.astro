@@ -529,6 +529,6 @@ const infra = [
     }
 
     html { scroll-behavior: smooth; }
-    .prose-z h2, .prose-z h3 { scroll-margin-top: 90px; }
+    .prose-z h2, .prose-z h3 { scroll-margin-top: calc(90px + var(--promo-bar-h, 0px)); }
   </style>
 </Layout>
