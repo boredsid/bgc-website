@@ -190,6 +190,48 @@ describe('handleUpdateRegistration credit transitions', () => {
     const amountEdit = await handleUpdateRegistration('r7', patchReg('r7', { total_amount: 400 }), mockEnv());
     expect(amountEdit.status).toBe(409);
   });
+
+  it('blocks decreasing seats on a confirmed booking via PATCH with 409 use_partial_cancel', async () => {
+    const cap: Capture = { creditInsert: null, updatedRow: null };
+    (getSupabase as any).mockReturnValue(buildSupabaseMock(
+      {
+        id: 'r8',
+        user_id: 'u1',
+        seats: 3,
+        payment_status: 'confirmed',
+        total_amount: 1500,
+        credits_applied: 0,
+      } as any,
+      [],
+      cap,
+    ));
+
+    const res = await handleUpdateRegistration('r8', patchReg('r8', { seats: 1 }), mockEnv());
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: 'use_partial_cancel' });
+    expect(cap.updatedRow).toBeNull();
+  });
+
+  it('blocks reversing a cancelled booking that already had a cash refund', async () => {
+    const cap: Capture = { creditInsert: null, updatedRow: null };
+    (getSupabase as any).mockReturnValue(buildSupabaseMock(
+      {
+        id: 'r9',
+        user_id: 'u1',
+        payment_status: 'cancelled',
+        refund_status: 'full_refund',
+        refunded_amount_paise: 50000,
+        total_amount: 500,
+        credits_applied: 0,
+      } as any,
+      [{ amount: 500 }],
+      cap,
+    ));
+
+    const res = await handleUpdateRegistration('r9', patchReg('r9', { payment_status: 'confirmed' }), mockEnv());
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: 'cannot_reverse_refunded_booking' });
+  });
 });
 
 describe('handleListRegistrations abandoned checkout filtering', () => {

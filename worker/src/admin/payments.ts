@@ -313,6 +313,7 @@ export async function issueRazorpayRefund(
     speed?: 'normal' | 'optimum';
     reason?: string | null;
     initiatedBy: string;
+    skipEmail?: boolean;
   },
 ): Promise<{ ok: true; refund: Record<string, unknown> } | { ok: false; status: number; error: string }> {
   if (!isRazorpayEnabled(env)) {
@@ -400,74 +401,76 @@ export async function issueRazorpayRefund(
     p_razorpay_refund_id: rzpRefund.id,
   });
 
-  // Notify customer via email in background.
-  ctx.waitUntil(
-    (async () => {
-      if (payRow.registration_id) {
-        const { data: reg } = await supabase
-          .from('registrations')
-          .select('name, email, events(name)')
-          .eq('id', payRow.registration_id)
-          .maybeSingle();
-        if (reg?.email) {
-          const ev = (reg as { events?: { name?: string } | null }).events;
-          await sendRefundEmail(
-            {
-              to: reg.email,
-              name: reg.name,
-              item_name: ev?.name || 'BGC Event',
-              refund_amount_paise: rzpRefund.amount,
-              refund_id: rzpRefund.id,
-              speed: rzpRefund.speed_processed || speed,
-              reason: params.reason,
-            },
-            env,
-          );
+  // Notify customer via email in background (unless caller sends a unified email).
+  if (!params.skipEmail) {
+    ctx.waitUntil(
+      (async () => {
+        if (payRow.registration_id) {
+          const { data: reg } = await supabase
+            .from('registrations')
+            .select('name, email, events(name)')
+            .eq('id', payRow.registration_id)
+            .maybeSingle();
+          if (reg?.email) {
+            const ev = (reg as { events?: { name?: string } | null }).events;
+            await sendRefundEmail(
+              {
+                to: reg.email,
+                name: reg.name,
+                item_name: ev?.name || 'BGC Event',
+                refund_amount_paise: rzpRefund.amount,
+                refund_id: rzpRefund.id,
+                speed: rzpRefund.speed_processed || speed,
+                reason: params.reason,
+              },
+              env,
+            );
+          }
+        } else if (payRow.guild_member_id) {
+          const { data: gm } = await supabase
+            .from('guild_path_members')
+            .select('tier, users:user_id(name, email)')
+            .eq('id', payRow.guild_member_id)
+            .maybeSingle();
+          const u = (gm as { users?: { name?: string | null; email?: string | null } | null } | null)?.users;
+          if (gm && u?.email) {
+            await sendRefundEmail(
+              {
+                to: u.email,
+                name: u.name || 'Member',
+                item_name: `Guild Path (${gm.tier.charAt(0).toUpperCase() + gm.tier.slice(1)})`,
+                refund_amount_paise: rzpRefund.amount,
+                refund_id: rzpRefund.id,
+                speed: rzpRefund.speed_processed || speed,
+                reason: params.reason,
+              },
+              env,
+            );
+          }
+        } else if (payRow.manual_link_id) {
+          const { data: link } = await supabase
+            .from('manual_payment_links')
+            .select('title, customer_name, customer_email')
+            .eq('id', payRow.manual_link_id)
+            .maybeSingle();
+          if (link?.customer_email) {
+            await sendRefundEmail(
+              {
+                to: link.customer_email,
+                name: link.customer_name || 'Customer',
+                item_name: link.title || 'Board Game Company',
+                refund_amount_paise: rzpRefund.amount,
+                refund_id: rzpRefund.id,
+                speed: rzpRefund.speed_processed || speed,
+                reason: params.reason,
+              },
+              env,
+            );
+          }
         }
-      } else if (payRow.guild_member_id) {
-        const { data: gm } = await supabase
-          .from('guild_path_members')
-          .select('tier, users:user_id(name, email)')
-          .eq('id', payRow.guild_member_id)
-          .maybeSingle();
-        const u = (gm as { users?: { name?: string | null; email?: string | null } | null } | null)?.users;
-        if (gm && u?.email) {
-          await sendRefundEmail(
-            {
-              to: u.email,
-              name: u.name || 'Member',
-              item_name: `Guild Path (${gm.tier.charAt(0).toUpperCase() + gm.tier.slice(1)})`,
-              refund_amount_paise: rzpRefund.amount,
-              refund_id: rzpRefund.id,
-              speed: rzpRefund.speed_processed || speed,
-              reason: params.reason,
-            },
-            env,
-          );
-        }
-      } else if (payRow.manual_link_id) {
-        const { data: link } = await supabase
-          .from('manual_payment_links')
-          .select('title, customer_name, customer_email')
-          .eq('id', payRow.manual_link_id)
-          .maybeSingle();
-        if (link?.customer_email) {
-          await sendRefundEmail(
-            {
-              to: link.customer_email,
-              name: link.customer_name || 'Customer',
-              item_name: link.title || 'Board Game Company',
-              refund_amount_paise: rzpRefund.amount,
-              refund_id: rzpRefund.id,
-              speed: rzpRefund.speed_processed || speed,
-              reason: params.reason,
-            },
-            env,
-          );
-        }
-      }
-    })().catch((err) => console.error('[admin/payments] refund email error:', err)),
-  );
+      })().catch((err) => console.error('[admin/payments] refund email error:', err)),
+    );
+  }
 
   return { ok: true, refund: savedRefund || rzpRefund };
 }

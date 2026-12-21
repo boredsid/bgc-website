@@ -21,6 +21,7 @@ import { clashMessage, findEventClash } from '../event-clash';
 import { isRazorpayEnabled } from '../razorpay';
 import { createPaymentLinkForEntity } from './payments';
 import { releaseExpiredPaymentHolds } from '../payment-holds';
+import { buildPricingSnapshot } from '../partial-cancel';
 
 export async function handleManualRegister(
   request: Request,
@@ -324,6 +325,21 @@ export async function handleManualRegister(
     }
   }
 
+  const pricingSnapshot = asCommunityHost
+    ? null
+    : buildPricingSnapshot({
+        seatPrice,
+        existingSeats,
+        guildPlan: member?.plan
+          ? {
+              event_discount_percent: member.plan.event_discount_percent,
+              seat_discount_cap_inr: member.plan.seat_discount_cap_inr ?? null,
+              tag_along_kind: member.plan.tag_along_kind,
+              tag_along_percent: member.plan.tag_along_percent ?? 0,
+            }
+          : null,
+      });
+
   const { data: reg, error: regErr } = await supabase
     .from('registrations')
     .insert({
@@ -331,6 +347,8 @@ export async function handleManualRegister(
       user_id: userId,
       name, phone, email,
       seats,
+      original_seats: seats,
+      pricing_snapshot: pricingSnapshot,
       total_amount: totalAmount,
       discount_applied: discountApplied,
       custom_answers: body.custom_answers || {},

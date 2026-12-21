@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 export type CreditReason =
   | 'cancellation'
   | 'cancellation_reversal'
+  | 'partial_cancellation'
   | 'registration_use'
   | 'guild_use'
   | 'admin_adjustment'
@@ -16,6 +17,7 @@ export interface CreditEvent {
   reason: CreditReason;
   registration_id?: string | null;
   guild_member_id?: string | null;
+  seat_cancellation_id?: string | null;
   note?: string | null;
   created_by?: string | null;
 }
@@ -34,7 +36,7 @@ export async function recordCreditEvent(
   event: CreditEvent,
   options: { ignoreDuplicate?: boolean } = {},
 ): Promise<void> {
-  const row = {
+  const row: Record<string, unknown> = {
     user_id: event.user_id,
     amount: event.amount,
     reason: event.reason,
@@ -43,6 +45,9 @@ export async function recordCreditEvent(
     note: event.note ?? null,
     created_by: event.created_by ?? null,
   };
+  if (event.seat_cancellation_id) {
+    row.seat_cancellation_id = event.seat_cancellation_id;
+  }
   const { error } = await supabase.from('user_credits').insert(row);
   if (error) {
     if (options.ignoreDuplicate && (error as { code?: string }).code === '23505') return;

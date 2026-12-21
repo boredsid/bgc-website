@@ -5,10 +5,12 @@ import {
   buildWaitlistEmailHtml,
   escapeHtml,
   formatEventWhen,
+  renderBookingSeatsCancelledEmail,
   renderDdSubmissionEmail,
   renderEventRegistrationEmail,
   renderGuildPurchaseEmail,
   renderWaitlistEmail,
+  type BookingSeatsCancelledEmailPayload,
   type EventEmailPayload,
   type GuildPurchaseEmailPayload,
   type WaitlistEmailPayload,
@@ -282,5 +284,69 @@ describe("Demon's Draft submission email", () => {
 
   it('falls back to the default recipient when none are given', () => {
     expect(renderDdSubmissionEmail({ ...dd, to: [] }).to).toEqual(['boardgamecompany2024@gmail.com']);
+  });
+});
+
+describe('renderBookingSeatsCancelledEmail', () => {
+  function base(overrides: Partial<BookingSeatsCancelledEmailPayload> = {}): BookingSeatsCancelledEmailPayload {
+    return {
+      to: 'priya@example.com',
+      name: 'Priya',
+      event: {
+        name: 'Saturday Board Game Night',
+        date: '2026-12-26T10:30:00+00:00',
+        end_date: null,
+        is_all_day: false,
+        venue_name: 'BGC Clubhouse',
+        venue_area: 'Indiranagar',
+      },
+      seats_cancelled: 2,
+      seats_remaining: 1,
+      refund_mode: 'credit',
+      credit_amount_inr: 1000,
+      cash_refund_paise: 0,
+      ...overrides,
+    };
+  }
+
+  it('renders store credit partial cancellation summary', () => {
+    const email = renderBookingSeatsCancelledEmail(base());
+    expect(email.to).toEqual(['priya@example.com']);
+    expect(email.subject).toBe('[BGC] Booking updated — Saturday Board Game Night (1 seat confirmed)');
+    expect(email.html).toContain('2 seats cancelled');
+    expect(email.html).toContain('1 seat confirmed');
+    expect(email.html).toContain('₹1,000 added to your BGC Store Credit');
+  });
+
+  it('renders mixed Razorpay refund + store credit overflow with refund ID and speed timeline', () => {
+    const email = renderBookingSeatsCancelledEmail(base({
+      refund_mode: 'razorpay_refund',
+      cash_refund_paise: 80000,
+      credit_amount_inr: 200,
+      razorpay_refund_id: 'rfnd_partial_1',
+      refund_speed: 'optimum',
+    }));
+    expect(email.html).toContain('₹800 refund initiated via Razorpay');
+    expect(email.html).toContain('rfnd_partial_1');
+    expect(email.html).toContain('within minutes');
+    expect(email.html).toContain('₹200');
+  });
+
+  it('renders manual UPI refund and omits refund box for no-refund mode', () => {
+    const manual = renderBookingSeatsCancelledEmail(base({
+      refund_mode: 'manual_refund',
+      cash_refund_paise: 100000,
+      credit_amount_inr: 0,
+      refund_method: 'upi',
+    }));
+    expect(manual.html).toContain('₹1,000 refund processed via UPI');
+
+    const none = renderBookingSeatsCancelledEmail(base({
+      refund_mode: 'none',
+      credit_amount_inr: 0,
+      cash_refund_paise: 0,
+    }));
+    expect(none.html).not.toContain('refund');
+    expect(none.html).not.toContain('Store Credit');
   });
 });

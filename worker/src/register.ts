@@ -25,6 +25,7 @@ import {
 } from './razorpay';
 import { releaseExpiredPaymentHolds, releaseUnpaidHold } from './payment-holds';
 import { advanceCheckoutLead } from './lead-steps';
+import { buildPricingSnapshot } from './partial-cancel';
 
 const WEB_HOLD_TTL_MS = 15 * 60_000; // 15 minutes for live website checkout
 const MCP_LINK_TTL_MS = 2 * 60 * 60_000; // 2 hours for MCP payment links
@@ -331,6 +332,18 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
   const expiresAtIso = needsRazorpay ? new Date(Date.now() + holdTtlMs).toISOString() : null;
 
   const paymentStatus = totalAmount > 0 ? 'pending' : 'confirmed';
+  const pricingSnapshot = buildPricingSnapshot({
+    seatPrice,
+    existingSeats,
+    guildPlan: member?.plan
+      ? {
+          event_discount_percent: member.plan.event_discount_percent,
+          seat_discount_cap_inr: member.plan.seat_discount_cap_inr ?? null,
+          tag_along_kind: member.plan.tag_along_kind,
+          tag_along_percent: member.plan.tag_along_percent ?? 0,
+        }
+      : null,
+  });
   const { data: registration, error: regError } = await supabase
     .from('registrations')
     .insert({
@@ -340,6 +353,8 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
       phone,
       email,
       seats,
+      original_seats: seats,
+      pricing_snapshot: pricingSnapshot,
       total_amount: totalAmount,
       discount_applied: discountApplied,
       custom_answers: customAnswers,

@@ -20,6 +20,8 @@ import type {
   RazorpayPaymentSummary,
   RazorpayRefundSummary,
   Registration,
+  RegistrationRefundSummary,
+  SeatCancellationRecord,
 } from '@/lib/types';
 
 interface RegistrationDetailResponse {
@@ -27,6 +29,8 @@ interface RegistrationDetailResponse {
   payment_orders?: PaymentOrderSummary[];
   razorpay_payments?: RazorpayPaymentSummary[];
   razorpay_refunds?: RazorpayRefundSummary[];
+  seat_cancellations?: SeatCancellationRecord[];
+  refund_summary?: RegistrationRefundSummary | null;
 }
 
 function formatDateTimeIST(iso: string | null | undefined): string {
@@ -54,9 +58,12 @@ export default function BookingDetail() {
   const [paymentOrders, setPaymentOrders] = useState<PaymentOrderSummary[]>([]);
   const [razorpayPayments, setRazorpayPayments] = useState<RazorpayPaymentSummary[]>([]);
   const [razorpayRefunds, setRazorpayRefunds] = useState<RazorpayRefundSummary[]>([]);
+  const [seatCancellations, setSeatCancellations] = useState<SeatCancellationRecord[]>([]);
+  const [refundSummary, setRefundSummary] = useState<RegistrationRefundSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [editOpen, setEditOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelScope, setCancelScope] = useState<'all' | 'partial'>('all');
 
   const load = useCallback(() => {
     if (!id) return;
@@ -66,6 +73,8 @@ export default function BookingDetail() {
         setPaymentOrders(r.payment_orders || []);
         setRazorpayPayments(r.razorpay_payments || []);
         setRazorpayRefunds(r.razorpay_refunds || []);
+        setSeatCancellations(r.seat_cancellations || []);
+        setRefundSummary(r.refund_summary ?? null);
         if (isGuest) {
           const guestEvent = (who?.events ?? []).find((e) => e.id === r.registration.event_id);
           if (guestEvent) setEvent(guestEvent as unknown as Event);
@@ -153,6 +162,10 @@ export default function BookingDetail() {
           : 'Paying';
 
   const convenienceFeePaise = latestPayment?.convenience_fee_paise ?? reg.convenience_fee_paise ?? 0;
+  const originalSeats = reg.original_seats && reg.original_seats > reg.seats ? reg.original_seats : null;
+  const partiallyCancelledSeats = originalSeats ? originalSeats - reg.seats : 0;
+  const canPartialCancel = !isGuest && reg.payment_status === 'confirmed' && reg.seats > 1;
+  const remainingCreditInr = refundSummary ? refundSummary.max_credit_inr : (reg.total_amount + reg.credits_applied);
 
   return (
     <div className="max-w-[720px] space-y-5">
@@ -176,6 +189,11 @@ export default function BookingDetail() {
         <StatusChip tone="neutral">
           {reg.seats} {reg.seats === 1 ? 'seat' : 'seats'}
         </StatusChip>
+        {partiallyCancelledSeats > 0 && (
+          <StatusChip tone="neutral">
+            {partiallyCancelledSeats} cancelled
+          </StatusChip>
+        )}
         {reg.is_community_host && <StatusChip tone="teal">Host seat</StatusChip>}
         {reg.discount_applied && !reg.is_community_host && (
           <StatusChip tone="neutral">{reg.discount_applied.replace(/_/g, ' ')}</StatusChip>
@@ -209,8 +227,10 @@ export default function BookingDetail() {
         <div className="fr-card p-4 space-y-2.5 text-[15px]">
           <div className="flex items-baseline justify-between gap-3">
             <span className="text-[#5E574C]">
-              {reg.seats} {reg.seats === 1 ? 'seat' : 'seats'}
-              {event && event.price > 0 && !reg.is_community_host ? ` × ${formatInr(event.price)}` : ''}
+              {originalSeats
+                ? `${originalSeats} seats originally (${reg.seats} active)`
+                : `${reg.seats} ${reg.seats === 1 ? 'seat' : 'seats'}`}
+              {!originalSeats && event && event.price > 0 && !reg.is_community_host ? ` × ${formatInr(event.price)}` : ''}
             </span>
             <span className="sg font-semibold">{formatInr(reg.total_amount)}</span>
           </div>
@@ -219,6 +239,29 @@ export default function BookingDetail() {
             <div className="flex items-baseline justify-between gap-3">
               <span className="text-[#5E574C]">Store credit used</span>
               <span className="sg font-semibold">−{formatInr(reg.credits_applied)}</span>
+            </div>
+          )}
+
+          {refundSummary && refundSummary.credited_amount_inr > 0 && (
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-[#5E574C]">Store credit returned</span>
+              <span className="sg font-semibold text-[#166534]">−{formatInr(refundSummary.credited_amount_inr)}</span>
+            </div>
+          )}
+
+          {refundSummary && (refundSummary.razorpay_active_refunds_paise > 0 || refundSummary.manual_refunded_paise > 0) && (
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-[#5E574C]">Cash refunded</span>
+              <span className="sg font-semibold text-[#166534]">
+                −{formatPaise(refundSummary.razorpay_active_refunds_paise + refundSummary.manual_refunded_paise)}
+              </span>
+            </div>
+          )}
+
+          {refundSummary && partiallyCancelledSeats > 0 && reg.payment_status === 'confirmed' && (
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-[#5E574C]">Remaining value ({reg.seats} {reg.seats === 1 ? 'seat' : 'seats'})</span>
+              <span className="sg font-semibold">{formatPaise(refundSummary.remaining_ticket_value_paise)}</span>
             </div>
           )}
 
@@ -335,6 +378,44 @@ export default function BookingDetail() {
               </span>
             </div>
           )}
+          {seatCancellations.length > 0 && (
+            <div className="border-t border-[#F0E8DC] pt-2.5 space-y-2">
+              <div className="fr-lbl">Seat cancellations</div>
+              {seatCancellations.map((c) => {
+                const outcomeParts: string[] = [];
+                if (c.cash_refund_paise > 0) {
+                  outcomeParts.push(
+                    c.refund_mode === 'razorpay_refund'
+                      ? `${formatPaise(c.cash_refund_paise)} Razorpay refund`
+                      : `${formatPaise(c.cash_refund_paise)} ${c.refund_method ? c.refund_method.toUpperCase() : 'manual'} refund`,
+                  );
+                }
+                if (c.credit_amount_inr > 0) {
+                  outcomeParts.push(`${formatInr(c.credit_amount_inr)} store credit`);
+                }
+                if (outcomeParts.length === 0) outcomeParts.push('No refund');
+                if (c.plus_ones_restored > 0) {
+                  outcomeParts.push(`${c.plus_ones_restored} tag-along${c.plus_ones_restored === 1 ? '' : 's'} returned`);
+                }
+                if (c.promo_uses_restored > 0) {
+                  outcomeParts.push(`${c.promo_uses_restored} promo${c.promo_uses_restored === 1 ? '' : 's'} returned`);
+                }
+                if (Array.isArray(c.replay_passes_released) && c.replay_passes_released.length > 0) {
+                  outcomeParts.push(`${c.replay_passes_released.length} REPLAY pass${c.replay_passes_released.length === 1 ? '' : 'es'} released`);
+                }
+                return (
+                  <div key={c.id} className="rounded-xl border border-[#E8DECF] bg-[#FBF7F1] px-3 py-2 text-[14px] space-y-0.5">
+                    <div className="font-semibold text-[#1A1A1A]">
+                      {c.seats_cancelled} of {c.seats_before} seats cancelled ({c.seats_after} left) ·{' '}
+                      <span className="font-normal text-[#5E574C]">{formatDateTimeIST(c.created_at)}</span>
+                    </div>
+                    <div className="text-[13px] text-[#3B362F]">{outcomeParts.join(' · ')}</div>
+                    {c.reason && <div className="text-[13px] text-[#5E574C]">Reason: {c.reason}</div>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </section>
 
@@ -345,21 +426,38 @@ export default function BookingDetail() {
           Change seats, payment or answers
         </Button>
 
+        {canPartialCancel && (
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full"
+            onClick={() => {
+              setCancelScope('partial');
+              setCancelOpen(true);
+            }}
+          >
+            Cancel some seats
+          </Button>
+        )}
+
         {reg.payment_status !== 'cancelled' && (
           <Button
             type="button"
             variant="destructive"
             className="w-full"
-            onClick={() => setCancelOpen(true)}
+            onClick={() => {
+              setCancelScope('all');
+              setCancelOpen(true);
+            }}
           >
-            Cancel booking
+            {canPartialCancel ? `Cancel entire booking (all ${reg.seats} seats)` : 'Cancel booking'}
           </Button>
         )}
 
-        {reg.payment_status === 'confirmed' && reg.total_amount > 0 && (
+        {reg.payment_status === 'confirmed' && remainingCreditInr > 0 && (
           <p className="text-[14px] text-[#5E574C]">
-            Cancelling gives {reg.name.split(/\s+/)[0]} {formatInr(reg.total_amount + reg.credits_applied)} store credit by default.
-            {!isGuest ? ' You can choose a Razorpay refund instead.' : ' Refunds go through BGC.'}
+            Cancelling all {reg.seats} {reg.seats === 1 ? 'seat' : 'seats'} gives {reg.name.split(/\s+/)[0]} {formatInr(remainingCreditInr)} store credit by default.
+            {!isGuest ? ' You can choose a cash/Razorpay refund instead.' : ' Refunds go through BGC.'}
           </p>
         )}
       </div>
@@ -379,14 +477,21 @@ export default function BookingDetail() {
         entityType="registration"
         entityId={reg.id}
         customerName={reg.name}
+        customerEmail={reg.email}
         itemLabel={`${event?.name || 'Event'} · ${reg.seats} ${reg.seats === 1 ? 'seat' : 'seats'}`}
         isPaid={reg.payment_status === 'confirmed'}
+        seats={reg.seats}
+        initialScope={cancelScope}
         baseAmountInr={reg.total_amount}
         creditsAppliedInr={reg.credits_applied}
         convenienceFeePaise={convenienceFeePaise}
+        paymentProvider={reg.payment_provider}
         razorpayPaymentId={latestPayment?.razorpay_payment_id ?? reg.razorpay_payment_id}
         capturedAmountPaise={latestPayment?.amount_paise ?? null}
         alreadyRefundedPaise={latestPayment?.amount_refunded_paise ?? reg.refunded_amount_paise ?? 0}
+        refundSummary={refundSummary}
+        defaultRefundAccountId={reg.payment_account_id}
+        defaultRefundMethod={reg.payment_method}
         allowRazorpayRefund={!isGuest}
         onClose={() => setCancelOpen(false)}
         onCancelled={load}

@@ -15,6 +15,7 @@ import type { User, GuildMember, UserCreditEntry } from '@/lib/types';
 const REASON_LABEL: Record<UserCreditEntry['reason'], string> = {
   cancellation: 'Cancellation credit',
   cancellation_reversal: 'Cancellation reversed',
+  partial_cancellation: 'Partial seat cancellation credit',
   registration_use: 'Used on a booking',
   guild_use: 'Used on a Guild plan',
   admin_adjustment: 'Admin adjustment',

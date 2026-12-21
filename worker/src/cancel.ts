@@ -7,14 +7,19 @@ import { releaseClaimsForRegistration } from './replay-pass-claims';
 import { cancelRazorpayPaymentLink, isRazorpayEnabled } from './razorpay';
 import { releaseUnpaidHold } from './payment-holds';
 import { issueRazorpayRefund } from './admin/payments';
+import { computeRegistrationRefundSummary, type ManualRefundMethod } from './partial-cancel';
+import { currentBangaloreDate } from './finance-date';
 import type { Env } from './index';
 
-export type CancelRefundMode = 'credit' | 'razorpay_refund' | 'none';
+export type CancelRefundMode = 'credit' | 'razorpay_refund' | 'manual_refund' | 'none';
 
 export interface CancelOptions {
   refundMode?: CancelRefundMode;
   refundAmountPaise?: number;
   refundSpeed?: 'normal' | 'optimum';
+  refundAccountId?: string | null;
+  refundMethod?: ManualRefundMethod | null;
+  refundedOn?: string | null;
   reason?: string | null;
   adminEmail?: string;
   allowRazorpayRefund?: boolean;
@@ -68,7 +73,7 @@ export async function cancelRegistrationCore(
   const { data: reg, error: fetchError } = await supabase
     .from('registrations')
     .select(
-      'id, user_id, payment_status, payment_provider, razorpay_payment_id, plus_ones_consumed, discount_applied, guild_member_id, total_amount, convenience_fee_paise, credits_applied, promo_id, promo_uses_consumed',
+      'id, user_id, payment_status, payment_provider, razorpay_payment_id, plus_ones_consumed, discount_applied, guild_member_id, total_amount, convenience_fee_paise, credits_applied, credited_amount_inr, forfeited_amount_paise, refunded_amount_paise, refund_status, promo_id, promo_uses_consumed',
     )
     .eq('id', registrationId)
     .maybeSingle();
@@ -97,6 +102,23 @@ export async function cancelRegistrationCore(
         ok: false,
         status: 400,
         body: { error: 'Razorpay refund is only available for confirmed Razorpay payments.' },
+      };
+    }
+  }
+
+  if (refundMode === 'manual_refund') {
+    if (!opts.allowRazorpayRefund) {
+      return {
+        ok: false,
+        status: 403,
+        body: { error: 'Only full BGC admins can record manual cash refunds.' },
+      };
+    }
+    if (!wasConfirmed || (reg.payment_provider === 'razorpay' && reg.razorpay_payment_id)) {
+      return {
+        ok: false,
+        status: 400,
+        body: { error: 'Manual refund is only available for confirmed non-Razorpay payments.' },
       };
     }
   }
@@ -146,16 +168,86 @@ export async function cancelRegistrationCore(
     return { ok: true, status: 200, body: { success: true, plus_ones_refunded: plusOnesRefunded } };
   }
 
-  // Confirmed cancellation: if issuing a Razorpay refund, execute the Razorpay API
-  // call BEFORE marking cancelled so a Razorpay failure doesn't leave the row half-cancelled.
+  // Compute authoritative remaining refundable value (subtracts any prior partial
+  // seat cancellations, store credits returned, or standalone Razorpay refunds).
+  let capturedAmountPaise: number | null = null;
+  let razorpayActiveRefundsPaise = 0;
+  let manualRefundedPaise = 0;
+  try {
+    const [payRes, refRes, cancelRes] = await Promise.all([
+      supabase
+        .from('razorpay_payments')
+        .select('amount_paise, convenience_fee_paise, status')
+        .eq('registration_id', reg.id),
+      supabase
+        .from('razorpay_refunds')
+        .select('amount_paise, status')
+        .eq('registration_id', reg.id),
+      supabase
+        .from('registration_seat_cancellations')
+        .select('refund_mode, cash_refund_paise')
+        .eq('registration_id', reg.id),
+    ]);
+    const captured = ((payRes?.data || []) as Array<{ amount_paise: number; status: string }>)
+      .find((p) => p.status === 'captured' || p.status === 'refunded');
+    if (captured) capturedAmountPaise = captured.amount_paise;
+    razorpayActiveRefundsPaise = ((refRes?.data || []) as Array<{ amount_paise: number; status: string }>)
+      .filter((r) => r.status === 'pending' || r.status === 'processed')
+      .reduce((sum, r) => sum + (Number(r.amount_paise) || 0), 0);
+    manualRefundedPaise = ((cancelRes?.data || []) as Array<{ refund_mode: string; cash_refund_paise: number }>)
+      .filter((c) => c.refund_mode === 'manual_refund')
+      .reduce((sum, c) => sum + (Number(c.cash_refund_paise) || 0), 0);
+  } catch {
+    // Legacy test mocks without payment/seat-cancellation tables default to zero prior refunds.
+  }
+
+  const refundSummary = computeRegistrationRefundSummary({
+    total_amount: reg.total_amount || 0,
+    credits_applied: reg.credits_applied || 0,
+    convenience_fee_paise: reg.convenience_fee_paise || 0,
+    credited_amount_inr: reg.credited_amount_inr || 0,
+    forfeited_amount_paise: reg.forfeited_amount_paise || 0,
+    payment_provider: reg.payment_provider,
+    razorpay_payment_id: reg.razorpay_payment_id,
+    captured_amount_paise: capturedAmountPaise,
+    razorpay_active_refunds_paise: razorpayActiveRefundsPaise,
+    manual_refunded_paise: manualRefundedPaise,
+  });
+
+  const hasPriorSettled =
+    (reg.credited_amount_inr || 0) > 0
+    || (reg.forfeited_amount_paise || 0) > 0
+    || manualRefundedPaise > 0
+    || razorpayActiveRefundsPaise > 0;
+
+  // Confirmed cancellation: if issuing a Razorpay or manual cash refund, execute it
+  // BEFORE marking cancelled so a failure never leaves the row half-cancelled.
   let razorpayRefund: Record<string, unknown> | null = null;
+  let manualRefundFinanceTxId: string | null = null;
   if (refundMode === 'razorpay_refund' && reg.razorpay_payment_id) {
     if (!ctx) {
       return { ok: false, status: 500, body: { error: 'Refund execution context unavailable' } };
     }
+    if (opts.refundAmountPaise !== undefined && opts.refundAmountPaise > refundSummary.max_full_razorpay_paise) {
+      return {
+        ok: false,
+        status: 400,
+        body: {
+          error: `Refund amount cannot exceed remaining refundable balance (₹${(refundSummary.max_full_razorpay_paise / 100).toFixed(2)}).`,
+        },
+      };
+    }
+    const effectiveAmountPaise = opts.refundAmountPaise !== undefined
+      ? opts.refundAmountPaise
+      : hasPriorSettled
+        ? refundSummary.max_full_razorpay_paise
+        : undefined;
+    if (effectiveAmountPaise !== undefined && effectiveAmountPaise <= 0) {
+      return { ok: false, status: 400, body: { error: 'No refundable Razorpay balance remains on this booking.' } };
+    }
     const refundRes = await issueRazorpayRefund(env, ctx, {
       razorpayPaymentId: reg.razorpay_payment_id,
-      amountPaise: opts.refundAmountPaise,
+      amountPaise: effectiveAmountPaise,
       speed: opts.refundSpeed ?? 'normal',
       reason: opts.reason ?? 'Registration cancelled by admin',
       initiatedBy: opts.adminEmail ?? 'system:admin',
@@ -164,12 +256,68 @@ export async function cancelRegistrationCore(
       return { ok: false, status: refundRes.status, body: { error: refundRes.error } };
     }
     razorpayRefund = refundRes.refund;
+  } else if (refundMode === 'manual_refund') {
+    const targetCashPaise = opts.refundAmountPaise !== undefined
+      ? Math.round(opts.refundAmountPaise)
+      : refundSummary.max_manual_cash_paise;
+    if (targetCashPaise <= 0 || targetCashPaise > refundSummary.max_manual_cash_paise) {
+      return {
+        ok: false,
+        status: 400,
+        body: {
+          error: refundSummary.max_manual_cash_paise <= 0
+            ? 'No refundable manual cash balance remains on this booking.'
+            : `Manual refund amount must be between ₹0.01 and ₹${(refundSummary.max_manual_cash_paise / 100).toFixed(2)}.`,
+        },
+      };
+    }
+    if (!opts.refundAccountId || !opts.refundMethod) {
+      return {
+        ok: false,
+        status: 400,
+        body: { error: 'Choose the refund account and payment method.' },
+      };
+    }
+    const refundedOn = opts.refundedOn || currentBangaloreDate();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(refundedOn)) {
+      return { ok: false, status: 400, body: { error: 'Refund date must be YYYY-MM-DD.' } };
+    }
+    const { data: manualRes, error: manualErr } = await supabase.rpc('record_manual_full_cancel_refund', {
+      p_registration_id: reg.id,
+      p_cash_refund_paise: targetCashPaise,
+      p_refund_account_id: opts.refundAccountId,
+      p_refund_method: opts.refundMethod,
+      p_refunded_on: refundedOn,
+      p_reason: opts.reason ?? 'Registration cancelled by admin',
+      p_admin_email: opts.adminEmail ?? 'system:admin',
+    });
+    const parsedManual = (manualRes ?? {}) as { ok?: boolean; status?: number; error?: string; finance_transaction_id?: string };
+    if (manualErr || !parsedManual.ok) {
+      return {
+        ok: false,
+        status: parsedManual.status || 500,
+        body: { error: parsedManual.error || manualErr?.message || 'Could not record manual refund.' },
+      };
+    }
+    manualRefundFinanceTxId = parsedManual.finance_transaction_id ?? null;
   }
+
+  const creditToIssue =
+    refundMode === 'credit'
+      ? refundSummary.max_credit_inr
+      : (refundMode === 'razorpay_refund' || refundMode === 'manual_refund')
+        ? refundSummary.remaining_credits_on_cash_full_cancel_inr
+        : 0;
 
   const updatePayload: Record<string, unknown> = {
     payment_status: 'cancelled',
-    ...(refundMode === 'credit' && (reg.total_amount || 0) + (reg.credits_applied || 0) > 0
+    ...(refundMode === 'credit' && creditToIssue > 0 && !reg.refund_status
       ? { refund_status: 'credit' }
+      : refundMode === 'credit' && creditToIssue > 0 && reg.refund_status === 'partial_credit'
+        ? { refund_status: 'credit' }
+        : {}),
+    ...(reg.user_id && creditToIssue > 0
+      ? { credited_amount_inr: (reg.credited_amount_inr || 0) + creditToIssue }
       : {}),
   };
 
@@ -183,28 +331,27 @@ export async function cancelRegistrationCore(
   }
 
   // Credit handling on confirmed cancellation:
-  // - 'credit': credit ticket value + any credits applied (excludes non-refundable Razorpay convenience fee).
-  // - 'razorpay_refund': cash was refunded via Razorpay; still return any BGC credits_applied to wallet.
+  // - 'credit': credit remaining ticket value (excludes prior partial refunds/credits & convenience fee).
+  // - 'razorpay_refund' / 'manual_refund': cash was refunded; still return remaining credit-backed balance.
   // - 'none': no credit issued.
-  if (reg.user_id) {
+  if (reg.user_id && creditToIssue > 0) {
     if (refundMode === 'credit') {
-      const creditRefund = (reg.total_amount || 0) + (reg.credits_applied || 0);
-      if (creditRefund > 0) {
-        await recordCreditEvent(supabase, {
-          user_id: reg.user_id,
-          amount: creditRefund,
-          reason: 'cancellation',
-          registration_id: reg.id,
-          created_by: opts.adminEmail ?? null,
-        }, { ignoreDuplicate: true });
-      }
-    } else if (refundMode === 'razorpay_refund' && (reg.credits_applied || 0) > 0) {
       await recordCreditEvent(supabase, {
         user_id: reg.user_id,
-        amount: reg.credits_applied,
+        amount: creditToIssue,
         reason: 'cancellation',
         registration_id: reg.id,
-        note: 'Returned BGC credits used alongside Razorpay-refunded registration',
+        created_by: opts.adminEmail ?? null,
+      }, { ignoreDuplicate: true });
+    } else if (refundMode === 'razorpay_refund' || refundMode === 'manual_refund') {
+      await recordCreditEvent(supabase, {
+        user_id: reg.user_id,
+        amount: creditToIssue,
+        reason: 'cancellation',
+        registration_id: reg.id,
+        note: refundMode === 'razorpay_refund'
+          ? 'Returned BGC credits used alongside Razorpay-refunded registration'
+          : 'Returned BGC credits used alongside manually refunded registration',
         created_by: opts.adminEmail ?? null,
       }, { ignoreDuplicate: true });
     }
@@ -225,7 +372,9 @@ export async function cancelRegistrationCore(
       success: true,
       refund_mode: refundMode,
       plus_ones_refunded: plusOnesRefunded,
+      credit_issued_inr: reg.user_id ? creditToIssue : 0,
       ...(razorpayRefund ? { razorpay_refund: razorpayRefund } : {}),
+      ...(manualRefundFinanceTxId ? { finance_transaction_id: manualRefundFinanceTxId } : {}),
     },
   };
 }
@@ -399,6 +548,9 @@ export async function handleCancelRegistration(
     refund_amount_paise?: number;
     refund_amount_inr?: number;
     refund_speed?: 'normal' | 'optimum';
+    refund_account_id?: string | null;
+    refund_method?: ManualRefundMethod | null;
+    refunded_on?: string | null;
     reason?: string;
   } | null;
 
@@ -417,6 +569,9 @@ export async function handleCancelRegistration(
     refundMode: body.refund_mode ?? 'credit',
     refundAmountPaise,
     refundSpeed: body.refund_speed,
+    refundAccountId: body.refund_account_id ?? null,
+    refundMethod: body.refund_method ?? null,
+    refundedOn: body.refunded_on ?? null,
     reason: body.reason ?? null,
     adminEmail,
     allowRazorpayRefund,

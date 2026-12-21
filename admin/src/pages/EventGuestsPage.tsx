@@ -17,7 +17,10 @@ type GuestFilter = 'all' | 'confirmed' | 'pending' | 'cancelled';
 
 function guestSubline(r: Registration): string {
   if (r.is_community_host) return 'Host seat';
-  const seatWord = `${r.seats} ${r.seats === 1 ? 'seat' : 'seats'}`;
+  const cancelledPart = r.original_seats && r.original_seats > r.seats && r.payment_status === 'confirmed'
+    ? ` (${r.original_seats - r.seats} cancelled)`
+    : '';
+  const seatWord = `${r.seats} ${r.seats === 1 ? 'seat' : 'seats'}${cancelledPart}`;
   if (r.payment_status === 'pending') return `${seatWord} · paying now`;
   if (r.payment_status === 'cancelled') return `${seatWord} · cancelled`;
   if (r.total_amount === 0) {

@@ -353,9 +353,13 @@ export default function RegistrationsList() {
               RZP
             </span>
           )}
-          {(r.refund_status === 'full_refund' || r.refund_status === 'partial_refund') && (
+          {(r.refund_status === 'full_refund' || r.refund_status === 'partial_refund' || r.refund_status === 'partial_credit') && (
             <span className="rounded-full bg-purple-100 text-purple-800 px-1.5 py-0.5 text-[10px] font-medium">
-              {r.refund_status === 'full_refund' ? 'Refunded' : 'Part refund'}
+              {r.refund_status === 'full_refund'
+                ? 'Refunded'
+                : r.refund_status === 'partial_credit'
+                  ? 'Part credit'
+                  : 'Part refund'}
             </span>
           )}
         </span>
@@ -659,13 +663,20 @@ export default function RegistrationsList() {
           entityType="registration"
           entityId={cancelTarget.id}
           customerName={cancelTarget.name}
+          customerEmail={cancelTarget.email}
           itemLabel={eventNameById[cancelTarget.event_id] || 'BGC Event'}
           isPaid={cancelTarget.payment_status === 'confirmed'}
+          seats={cancelTarget.seats}
           baseAmountInr={cancelTarget.total_amount}
           creditsAppliedInr={cancelTarget.credits_applied || 0}
           convenienceFeePaise={cancelTarget.convenience_fee_paise}
+          paymentProvider={cancelTarget.payment_provider}
           razorpayPaymentId={cancelTarget.razorpay_payment_id}
           alreadyRefundedPaise={cancelTarget.refunded_amount_paise ?? 0}
+          creditedAmountInr={cancelTarget.credited_amount_inr ?? 0}
+          forfeitedAmountPaise={cancelTarget.forfeited_amount_paise ?? 0}
+          defaultRefundAccountId={cancelTarget.payment_account_id}
+          defaultRefundMethod={cancelTarget.payment_method}
           allowRazorpayRefund={!isGuest}
           onClose={() => setCancelTarget(null)}
           onCancelled={refresh}

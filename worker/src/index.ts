@@ -19,6 +19,7 @@ import {
 } from './event-photos';
 import { handleGetLeaderboard, handleGetTournamentLeaderboard } from './leaderboard';
 import { handleCancelRegistration, handleCancelGuildMembership } from './cancel';
+import { handlePartialCancelPreview, handlePartialCancelSeats } from './partial-cancel';
 import {
   handleCancelPaymentHold,
   handleGetPaymentConfig,
@@ -494,6 +495,20 @@ export default {
             const regLinkMatch = url.pathname.match(/^\/api\/admin\/registrations\/([^/]+)\/payment-link$/);
             if (regLinkMatch && request.method === 'POST') {
               adminResponse = await handleAdminCreatePaymentLink('registration', regLinkMatch[1], request, env, ctx, gate.admin.email);
+            }
+          }
+
+          if (!adminResponse) {
+            const partialPreviewMatch = url.pathname.match(/^\/api\/admin\/registrations\/([^/]+)\/partial-cancel-preview$/);
+            if (partialPreviewMatch && request.method === 'POST') {
+              adminResponse = await handlePartialCancelPreview(partialPreviewMatch[1], request, env);
+            }
+          }
+
+          if (!adminResponse) {
+            const cancelSeatsMatch = url.pathname.match(/^\/api\/admin\/registrations\/([^/]+)\/cancel-seats$/);
+            if (cancelSeatsMatch && request.method === 'POST') {
+              adminResponse = await handlePartialCancelSeats(cancelSeatsMatch[1], request, env, ctx, gate.admin.email);
             }
           }
 

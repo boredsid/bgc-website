@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Env } from './index';
 import {
   renderAdminPaymentAlertEmail,
+  renderBookingSeatsCancelledEmail,
   renderDdSubmissionEmail,
   renderEventRegistrationEmail,
   renderGuildPurchaseEmail,
@@ -9,6 +10,7 @@ import {
   renderRefundEmail,
   renderWaitlistEmail,
   type AdminPaymentAlertPayload,
+  type BookingSeatsCancelledEmailPayload,
   type DdSubmissionEmailPayload,
   type EventEmailPayload,
   type GuildPurchaseEmailPayload,
@@ -27,6 +29,7 @@ export interface EmailDeliveryResult {
 
 export type {
   AdminPaymentAlertPayload,
+  BookingSeatsCancelledEmailPayload,
   DdSubmissionEmailPayload,
   EventEmailPayload,
   GuildPurchaseEmailPayload,
@@ -49,6 +52,7 @@ type EmailType =
   | 'event_waitlist'
   | 'dd_submission'
   | 'payment_refund'
+  | 'booking_seats_cancelled'
   | 'manual_payment_receipt'
   | 'admin_payment_alert';
 
@@ -279,6 +283,13 @@ export async function sendRefundEmail(
   env: Env,
 ): Promise<void> {
   await deliver('payment_refund', payload, () => renderRefundEmail(payload), env);
+}
+
+export async function sendBookingSeatsCancelledEmail(
+  payload: BookingSeatsCancelledEmailPayload,
+  env: Env,
+): Promise<void> {
+  await deliver('booking_seats_cancelled', payload, () => renderBookingSeatsCancelledEmail(payload), env);
 }
 
 export async function sendManualPaymentReceiptEmail(

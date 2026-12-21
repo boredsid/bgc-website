@@ -17,6 +17,7 @@ import { useWhoAmI } from '@/lib/whoami';
 import { toast } from 'sonner';
 import type {
   Registration,
+  RegistrationRefundSummary,
   Event,
   CustomQuestion,
   FinanceAccount,
@@ -31,6 +32,7 @@ interface RegistrationDetailResponse {
   payment_orders?: PaymentOrderSummary[];
   razorpay_payments?: RazorpayPaymentSummary[];
   razorpay_refunds?: RazorpayRefundSummary[];
+  refund_summary?: RegistrationRefundSummary | null;
 }
 
 export default function RegistrationDrawer({
@@ -51,7 +53,9 @@ export default function RegistrationDrawer({
   const [paymentOrders, setPaymentOrders] = useState<PaymentOrderSummary[]>([]);
   const [razorpayPayments, setRazorpayPayments] = useState<RazorpayPaymentSummary[]>([]);
   const [razorpayRefunds, setRazorpayRefunds] = useState<RazorpayRefundSummary[]>([]);
+  const [refundSummary, setRefundSummary] = useState<RegistrationRefundSummary | null>(null);
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const [cancelDialogScope, setCancelDialogScope] = useState<'all' | 'partial'>('all');
   const [userBalance, setUserBalance] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
@@ -67,6 +71,7 @@ export default function RegistrationDrawer({
         setPaymentOrders(r.payment_orders || []);
         setRazorpayPayments(r.razorpay_payments || []);
         setRazorpayRefunds(r.razorpay_refunds || []);
+        setRefundSummary(r.refund_summary ?? null);
         if (!isGuest && r.registration.user_id) {
           fetchAdmin<{ credit_balance: number }>(`/api/admin/users/${r.registration.user_id}`)
             .then((u) => setUserBalance(u.credit_balance))
@@ -125,7 +130,7 @@ export default function RegistrationDrawer({
 
   const errors: ValidationErrors = useMemo(() => {
     if (!reg) return {};
-    return validateRegistration({
+    const base = validateRegistration({
       name: reg.name,
       phone: reg.phone,
       email: reg.email,
@@ -133,7 +138,17 @@ export default function RegistrationDrawer({
       total_amount: reg.total_amount,
       payment_status: reg.payment_status,
     });
-  }, [reg]);
+    if (
+      initial?.payment_status === 'confirmed'
+      && reg.payment_status !== 'cancelled'
+      && reg.seats < initial.seats
+    ) {
+      base.seats = !isGuest
+        ? 'Use "Cancel some seats" below to lower seats on a confirmed booking so refunds and perks stay accurate.'
+        : 'Ask a full BGC admin to cancel partial seats on a confirmed booking.';
+    }
+    return base;
+  }, [reg, initial, isGuest]);
   const errorCount = Object.keys(errors).length;
   const dirty = useMemo(() => JSON.stringify(reg) !== JSON.stringify(initial), [reg, initial]);
 
@@ -298,6 +313,23 @@ export default function RegistrationDrawer({
               ))}
             </div>
 
+            {initial?.payment_status === 'confirmed' && initial.seats > 1 && !isGuest && (
+              <p className="text-[13px] text-[#5E574C] leading-snug">
+                Need to drop some seats?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCancelDialogScope('partial');
+                    setCancelDialogOpen(true);
+                  }}
+                  className="font-semibold text-[#1A1A1A] underline cursor-pointer"
+                >
+                  Cancel some seats
+                </button>{' '}
+                so refunds, store credits, and perks stay accurate.
+              </p>
+            )}
+
             {isLockedRazorpay && (
               <p className="text-[13px] text-[#5E574C] leading-snug">
                 Amount is locked to the verified Razorpay payment. Use <strong>Cancel booking</strong> or <strong>Issue Razorpay refund</strong> to return funds.
@@ -445,17 +477,34 @@ export default function RegistrationDrawer({
               <h2 className="fr-lbl">Cancel booking</h2>
               <div className="fr-card border-[#E9B4B4] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <p className="text-[14px] text-[#3B362F] leading-snug">
-                  Return seats to the event and choose BGC store credit{!isGuest && reg.razorpay_payment_id ? ', a Razorpay refund,' : ''} or no refund.
+                  Return seats to the event and choose BGC store credit{!isGuest ? ', a cash/Razorpay refund,' : ''} or no refund.
                 </p>
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="sm"
-                  className="shrink-0 self-start sm:self-center"
-                  onClick={() => setCancelDialogOpen(true)}
-                >
-                  Cancel booking…
-                </Button>
+                <div className="flex flex-wrap gap-2 shrink-0 self-start sm:self-center">
+                  {!isGuest && initial.payment_status === 'confirmed' && initial.seats > 1 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setCancelDialogScope('partial');
+                        setCancelDialogOpen(true);
+                      }}
+                    >
+                      Cancel some seats…
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => {
+                      setCancelDialogScope('all');
+                      setCancelDialogOpen(true);
+                    }}
+                  >
+                    Cancel booking…
+                  </Button>
+                </div>
               </div>
             </section>
           )}
@@ -465,14 +514,21 @@ export default function RegistrationDrawer({
             entityType="registration"
             entityId={reg.id}
             customerName={reg.name}
+            customerEmail={reg.email}
             itemLabel={event?.name || 'BGC Event'}
             isPaid={initial?.payment_status === 'confirmed'}
+            seats={initial?.seats ?? reg.seats}
+            initialScope={cancelDialogScope}
             baseAmountInr={reg.total_amount}
             creditsAppliedInr={reg.credits_applied || 0}
             convenienceFeePaise={reg.convenience_fee_paise}
+            paymentProvider={reg.payment_provider}
             razorpayPaymentId={reg.razorpay_payment_id}
             capturedAmountPaise={capturedPayment?.amount_paise}
             alreadyRefundedPaise={capturedPayment?.amount_refunded_paise ?? reg.refunded_amount_paise ?? 0}
+            refundSummary={refundSummary}
+            defaultRefundAccountId={reg.payment_account_id}
+            defaultRefundMethod={reg.payment_method}
             allowRazorpayRefund={!isGuest}
             onClose={() => setCancelDialogOpen(false)}
             onCancelled={loadDetail}

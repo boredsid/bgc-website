@@ -5,6 +5,7 @@ import { getUserBalance, recordCreditEvent } from '../credits';
 import { consumePromoUses, type ActivePromo } from '../promos';
 import { currentBangaloreDate } from '../finance-date';
 import { cancelRegistrationCore } from '../cancel';
+import { computeRegistrationRefundSummary } from '../partial-cancel';
 import { isAbandonedCheckoutRegistration } from '../lead-steps';
 import { releaseExpiredPaymentHolds } from '../payment-holds';
 
@@ -71,10 +72,12 @@ export async function handleGetRegistration(id: string, env: Env): Promise<Respo
   if (!data) return jsonResponse({ error: 'Registration not found' }, 404);
 
   let paymentOrders: unknown[] = [];
-  let razorpayPayments: unknown[] = [];
-  let razorpayRefunds: unknown[] = [];
+  let razorpayPayments: Array<Record<string, any>> = [];
+  let razorpayRefunds: Array<Record<string, any>> = [];
+  let seatCancellations: Array<Record<string, any>> = [];
+  let replayPassClaims: unknown[] = [];
   try {
-    const [ordersRes, paymentsRes, refundsRes] = await Promise.all([
+    const [ordersRes, paymentsRes, refundsRes, cancelsRes, claimsRes] = await Promise.all([
       supabase
         .from('payment_orders')
         .select('id, channel, razorpay_order_id, razorpay_payment_link_id, razorpay_payment_link_url, amount_paise, status, expires_at, created_at')
@@ -90,19 +93,54 @@ export async function handleGetRegistration(id: string, env: Env): Promise<Respo
         .select('id, razorpay_refund_id, razorpay_payment_id, amount_paise, speed_requested, speed_processed, status, reason, initiated_by, finance_transaction_id, processed_at, created_at')
         .eq('registration_id', id)
         .order('created_at', { ascending: false }),
+      supabase
+        .from('registration_seat_cancellations')
+        .select('*')
+        .eq('registration_id', id)
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('replay_pass_claims')
+        .select('id, phone, is_purchaser')
+        .eq('registration_id', id),
     ]);
-    paymentOrders = ordersRes.data || [];
-    razorpayPayments = paymentsRes.data || [];
-    razorpayRefunds = refundsRes.data || [];
+    paymentOrders = ordersRes?.data || [];
+    razorpayPayments = (paymentsRes?.data || []) as Array<Record<string, any>>;
+    razorpayRefunds = (refundsRes?.data || []) as Array<Record<string, any>>;
+    seatCancellations = (cancelsRes?.data || []) as Array<Record<string, any>>;
+    replayPassClaims = claimsRes?.data || [];
   } catch {
-    // Legacy tests without new payment table mocks simply receive empty arrays.
+    // Legacy tests without new payment/partial-cancel table mocks simply receive empty arrays.
   }
+
+  const capturedPayment = razorpayPayments.find((p) => p.status === 'captured' || p.status === 'refunded') ?? null;
+  const razorpayActiveRefundsPaise = razorpayRefunds
+    .filter((r) => r.status === 'pending' || r.status === 'processed')
+    .reduce((sum, r) => sum + (Number(r.amount_paise) || 0), 0);
+  const manualRefundedPaise = seatCancellations
+    .filter((c) => c.refund_mode === 'manual_refund')
+    .reduce((sum, c) => sum + (Number(c.cash_refund_paise) || 0), 0);
+
+  const refundSummary = computeRegistrationRefundSummary({
+    total_amount: data.total_amount || 0,
+    credits_applied: data.credits_applied || 0,
+    convenience_fee_paise: capturedPayment?.convenience_fee_paise ?? data.convenience_fee_paise ?? 0,
+    credited_amount_inr: data.credited_amount_inr || 0,
+    forfeited_amount_paise: data.forfeited_amount_paise || 0,
+    payment_provider: data.payment_provider,
+    razorpay_payment_id: data.razorpay_payment_id,
+    captured_amount_paise: capturedPayment?.amount_paise ?? null,
+    razorpay_active_refunds_paise: razorpayActiveRefundsPaise,
+    manual_refunded_paise: manualRefundedPaise,
+  });
 
   return jsonResponse({
     registration: data,
     payment_orders: paymentOrders,
     razorpay_payments: razorpayPayments,
     razorpay_refunds: razorpayRefunds,
+    seat_cancellations: seatCancellations,
+    replay_pass_claims: replayPassClaims,
+    refund_summary: refundSummary,
   });
 }
 
@@ -125,13 +163,28 @@ export async function handleUpdateRegistration(
 
   const { data: prior, error: priorError } = await supabase
     .from('registrations')
-    .select('id, user_id, payment_status, payment_provider, razorpay_payment_id, total_amount, credits_applied, promo_id, promo_uses_consumed, payment_account_id, paid_at, payment_method')
+    .select('id, user_id, seats, payment_status, payment_provider, razorpay_payment_id, total_amount, credits_applied, credited_amount_inr, forfeited_amount_paise, refunded_amount_paise, refund_status, promo_id, promo_uses_consumed, payment_account_id, paid_at, payment_method')
     .eq('id', id)
     .maybeSingle();
   if (priorError) return jsonResponse({ error: 'Failed to load registration' }, 500);
   if (!prior) return jsonResponse({ error: 'Registration not found' }, 404);
 
   const newStatus = payload.payment_status as 'pending' | 'confirmed' | 'cancelled' | undefined;
+
+  // Guardrail: never allow silently lowering seats on a confirmed booking via PATCH.
+  // Admins must go through Cancel partial seats so refunds, store credits, and perks stay in sync.
+  if (
+    prior.payment_status === 'confirmed'
+    && newStatus !== 'cancelled'
+    && typeof payload.seats === 'number'
+    && typeof prior.seats === 'number'
+    && payload.seats < prior.seats
+  ) {
+    return jsonResponse({
+      error: 'To reduce seats on a confirmed booking, use Cancel some seats so refunds, store credits, and perks stay accurate.',
+      code: 'use_partial_cancel',
+    }, 409);
+  }
 
   // Protect verified Razorpay payments from accidental manual downgrade or amount/account edits.
   if (prior.payment_provider === 'razorpay' && prior.payment_status === 'confirmed' && prior.razorpay_payment_id) {
@@ -172,6 +225,34 @@ export async function handleUpdateRegistration(
   }
 
   const transitioningToConfirmed = newStatus === 'confirmed' && prior.payment_status === 'cancelled';
+
+  if (transitioningToConfirmed) {
+    let hasSeatCancellations = false;
+    try {
+      const { data: priorCancels } = await supabase
+        .from('registration_seat_cancellations')
+        .select('id')
+        .eq('registration_id', id)
+        .limit(1);
+      hasSeatCancellations = Array.isArray(priorCancels) && priorCancels.length > 0;
+    } catch {
+      // Legacy test mocks without registration_seat_cancellations table
+    }
+    const hasCashRefundOrPartial =
+      hasSeatCancellations
+      || prior.refund_status === 'full_refund'
+      || prior.refund_status === 'partial_refund'
+      || prior.refund_status === 'refund_pending'
+      || (prior.refunded_amount_paise || 0) > 0
+      || (prior.forfeited_amount_paise || 0) > 0;
+    if (hasCashRefundOrPartial) {
+      return jsonResponse({
+        error: 'Cannot reverse a booking that was partially cancelled or refunded to cash/Razorpay. Create a new booking instead.',
+        code: 'cannot_reverse_refunded_booking',
+      }, 409);
+    }
+  }
+
   const refundAmount = (prior.total_amount || 0) + (prior.credits_applied || 0);
   const nextStatus = newStatus ?? prior.payment_status;
   const nextAmount = typeof payload.total_amount === 'number' ? payload.total_amount : prior.total_amount;

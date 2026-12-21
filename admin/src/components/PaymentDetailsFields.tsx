@@ -14,14 +14,25 @@ interface Props {
   value: PaymentDetailsValue;
   onChange: (value: PaymentDetailsValue) => void;
   disabled?: boolean;
+  accountLabel?: string;
+  dateLabel?: string;
+  methodLabel?: string;
 }
 
-export function PaymentDetailsFields({ accounts, value, onChange, disabled }: Props) {
+export function PaymentDetailsFields({
+  accounts,
+  value,
+  onChange,
+  disabled,
+  accountLabel = 'Received in',
+  dateLabel = 'Payment date',
+  methodLabel = 'Payment method',
+}: Props) {
   const activeAccounts = accounts.filter((account) => account.is_active);
   return (
     <div className="grid gap-3 sm:grid-cols-3">
       <div className="min-w-0 space-y-1">
-        <Label>Received in</Label>
+        <Label>{accountLabel}</Label>
         <Select
           value={value.payment_account_id}
           onValueChange={(payment_account_id) => onChange({ ...value, payment_account_id })}
@@ -38,7 +49,7 @@ export function PaymentDetailsFields({ accounts, value, onChange, disabled }: Pr
         </Select>
       </div>
       <div className="min-w-0 space-y-1">
-        <Label>Payment date</Label>
+        <Label>{dateLabel}</Label>
         <Input
           type="date"
           value={value.paid_at}
@@ -47,7 +58,7 @@ export function PaymentDetailsFields({ accounts, value, onChange, disabled }: Pr
         />
       </div>
       <div className="min-w-0 space-y-1">
-        <Label>Payment method</Label>
+        <Label>{methodLabel}</Label>
         <Select
           value={value.payment_method}
           onValueChange={(payment_method) => onChange({

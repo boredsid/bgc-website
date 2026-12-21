@@ -221,6 +221,49 @@ describe('handleCancelRegistration', () => {
       registration_id: 'r8',
     });
   });
+  it('credits only the remaining ticket value when full-cancelling after a prior partial cancellation', async () => {
+    const capture = { creditInsert: null as any };
+    (getSupabase as any).mockReturnValue(buildSupabaseMock({
+      id: 'r9', user_id: 'u1', payment_status: 'confirmed',
+      plus_ones_consumed: 0, discount_applied: null,
+      total_amount: 1500, credits_applied: 0,
+      credited_amount_inr: 1000,
+    } as any, capture));
+
+    const req = new Request('http://localhost/api/admin/cancel-registration', {
+      method: 'POST', body: JSON.stringify({ registration_id: 'r9', refund_mode: 'credit' }),
+    });
+    const res = await handleCancelRegistration(req, mockEnv());
+    expect(res.status).toBe(200);
+    expect(capture.creditInsert).toMatchObject({
+      user_id: 'u1',
+      amount: 500,
+      reason: 'cancellation',
+      registration_id: 'r9',
+    });
+  });
+
+  it('blocks guest admins from manual cash refunds on full cancel with 403', async () => {
+    const capture = { creditInsert: null as any };
+    (getSupabase as any).mockReturnValue(buildSupabaseMock({
+      id: 'r10', user_id: 'u1', payment_status: 'confirmed',
+      payment_provider: 'manual',
+      plus_ones_consumed: 0, discount_applied: null,
+      total_amount: 500, credits_applied: 0,
+    }, capture));
+
+    const req = new Request('http://localhost/api/admin/cancel-registration', {
+      method: 'POST',
+      body: JSON.stringify({
+        registration_id: 'r10',
+        refund_mode: 'manual_refund',
+        refund_account_id: 'acc_1',
+        refund_method: 'upi',
+      }),
+    });
+    const res = await handleCancelRegistration(req, mockEnv(), undefined, 'guest@example.com', false);
+    expect(res.status).toBe(403);
+  });
 });
 
 describe('handleCancelRegistration tag-along refunds (Guild Path v2)', () => {

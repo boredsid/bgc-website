@@ -95,24 +95,27 @@ export interface Registration {
   phone: string;
   email: string | null;
   seats: number;
+  original_seats?: number | null;
   total_amount: number;
   discount_applied: string | null;
   custom_answers: Record<string, string | boolean> | null;
   payment_status: 'pending' | 'confirmed' | 'cancelled';
   plus_ones_consumed: number;
   credits_applied: number;
+  credited_amount_inr?: number;
+  forfeited_amount_paise?: number;
   is_community_host: boolean;
   source: string | null;
   payment_account_id: string | null;
   paid_at: string | null;
   payment_method: FinancePaymentMethod | null;
   payment_recorded_by: string | null;
-  payment_provider?: 'manual_upi' | 'razorpay' | 'free' | null;
+  payment_provider?: 'manual' | 'manual_upi' | 'razorpay' | 'free' | null;
   payment_expires_at?: string | null;
   cancellation_reason?: string | null;
   razorpay_payment_id?: string | null;
   convenience_fee_paise?: number | null;
-  refund_status?: 'credit' | 'refund_pending' | 'partial_refund' | 'full_refund' | null;
+  refund_status?: 'credit' | 'partial_credit' | 'refund_pending' | 'partial_refund' | 'full_refund' | null;
   refunded_amount_paise?: number | null;
   email_status?: EmailStatus | null;
   email_sent_at?: string | null;
@@ -336,12 +339,79 @@ export interface SummaryCard {
 export type UserCreditReason =
   | 'cancellation'
   | 'cancellation_reversal'
+  | 'partial_cancellation'
   | 'registration_use'
   | 'guild_use'
   | 'admin_adjustment'
   | 'payment_expired_release'
   | 'guild_cancellation'
   | 'guild_cancellation_reversal';
+
+export interface RegistrationRefundSummary {
+  original_value_paise: number;
+  credited_amount_inr: number;
+  forfeited_amount_paise: number;
+  manual_refunded_paise: number;
+  razorpay_active_refunds_paise: number;
+  razorpay_unrefunded_paise: number;
+  remaining_ticket_value_paise: number;
+  max_partial_razorpay_paise: number;
+  max_full_razorpay_paise: number;
+  max_manual_cash_paise: number;
+  max_credit_inr: number;
+  remaining_credits_on_cash_full_cancel_inr: number;
+}
+
+export interface ReplayClaimSummary {
+  id: string;
+  phone: string;
+  is_purchaser: boolean;
+}
+
+export interface SeatCancellationRecord {
+  id: string;
+  registration_id: string;
+  event_id: string;
+  user_id: string | null;
+  seats_before: number;
+  seats_cancelled: number;
+  seats_after: number;
+  refund_mode: 'credit' | 'razorpay_refund' | 'manual_refund' | 'none';
+  suggested_value_paise: number;
+  credit_amount_inr: number;
+  cash_refund_paise: number;
+  forfeited_amount_paise: number;
+  plus_ones_restored: number;
+  promo_uses_restored: number;
+  replay_passes_released: Array<{ id?: string; phone: string; is_purchaser: boolean }>;
+  razorpay_refund_id: string | null;
+  finance_transaction_id: string | null;
+  refund_account_id: string | null;
+  refund_method: FinancePaymentMethod | null;
+  refunded_on: string | null;
+  reason: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface PartialCancelPreview {
+  seats_before: number;
+  seats_to_cancel: number;
+  seats_after: number;
+  pricing_source: 'snapshot' | 'reconstructed' | 'pro_rata';
+  suggested_refund_paise: number;
+  remaining_seats_cost_paise: number;
+  refund_summary: RegistrationRefundSummary;
+  plus_ones_to_restore: number;
+  promo_uses_to_restore: number;
+  replay_claims: Array<ReplayClaimSummary & { selected: boolean }>;
+  min_replay_claims_to_release: number;
+  replay_selection_valid: boolean;
+  default_splits: {
+    razorpay_refund: { cash_refund_paise: number; credit_overflow_inr: number };
+    manual_refund: { cash_refund_paise: number; credit_overflow_inr: number };
+  };
+}
 
 export interface UserCreditEntry {
   id: string;

@@ -74,6 +74,28 @@ export interface RefundEmailPayload {
   reason?: string | null;
 }
 
+export interface BookingSeatsCancelledEmailPayload {
+  to: string;
+  name: string;
+  event: {
+    name: string;
+    date: string;
+    end_date: string | null;
+    is_all_day: boolean;
+    venue_name: string;
+    venue_area: string | null;
+  };
+  seats_cancelled: number;
+  seats_remaining: number;
+  refund_mode: 'credit' | 'razorpay_refund' | 'manual_refund' | 'none';
+  credit_amount_inr: number;
+  cash_refund_paise: number;
+  razorpay_refund_id?: string | null;
+  refund_speed?: string | null;
+  refund_method?: string | null;
+  reason?: string | null;
+}
+
 export interface AdminPaymentAlertPayload {
   to: string[];
   subject: string;
@@ -669,5 +691,109 @@ export function renderAdminPaymentAlertEmail(payload: AdminPaymentAlertPayload):
     to: payload.to,
     subject: `[BGC Payments Alert] ${payload.subject}`,
     text: `${payload.summary}\n\n${lines}\n\nReview in Admin: https://admin.boardgamecompany.in/finance`,
+  };
+}
+
+// --- Partial seat cancellation ("Booking updated") -------------------------
+
+function formatManualMethodLabel(method: string | null | undefined): string {
+  if (!method) return 'your payment method';
+  if (method === 'upi') return 'UPI';
+  if (method === 'cash') return 'cash';
+  if (method === 'bank_transfer') return 'bank transfer';
+  if (method === 'card') return 'card';
+  return method;
+}
+
+export function renderBookingSeatsCancelledEmail(payload: BookingSeatsCancelledEmailPayload): RenderedEmail {
+  const when = formatEventWhen(payload.event);
+  const venue = venueHtml(payload.event);
+  const cancelledLabel = payload.seats_cancelled === 1 ? '1 seat' : payload.seats_cancelled + ' seats';
+  const remainingLabel = payload.seats_remaining === 1 ? '1 seat' : payload.seats_remaining + ' seats';
+
+  let refundBlock = '';
+  const hasCash = payload.cash_refund_paise > 0;
+  const hasCredit = payload.credit_amount_inr > 0;
+
+  if (payload.refund_mode === 'razorpay_refund' && hasCash) {
+    const cashStr = formatPaiseInr(payload.cash_refund_paise);
+    const timeline = payload.refund_speed === 'optimum' || payload.refund_speed === 'instant'
+      ? 'Instant refunds typically credit within minutes (or 5–7 business days if your bank falls back to standard settlement).'
+      : 'Refunds typically reflect in your original payment account within 5–7 business days.';
+    const refundIdLine = payload.razorpay_refund_id
+      ? '<div style="font-family:monospace;font-size:13px;color:#4B5563;margin-top:6px;">Refund ID: ' + escapeHtml(payload.razorpay_refund_id) + '</div>'
+      : '';
+    const overflowLine = hasCredit
+      ? '<div style="color:#1A1A1A;font-size:14px;margin-top:10px;">Plus <strong>₹' + payload.credit_amount_inr.toLocaleString('en-IN') + '</strong> returned to your BGC Store Credit (auto-applies to your next booking).</div>'
+      : '';
+    refundBlock =
+      '<div style="background:#FFF8F0;border:1px solid #E8DECF;border-radius:8px;padding:16px;margin-top:20px;">' +
+        '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:18px;color:#F47B20;">' + cashStr + ' refund initiated via Razorpay</div>' +
+        refundIdLine +
+        '<div style="color:#444;font-size:14px;line-height:1.5;margin-top:8px;">' + timeline + '</div>' +
+        overflowLine +
+      '</div>';
+  } else if (payload.refund_mode === 'manual_refund' && hasCash) {
+    const cashStr = formatPaiseInr(payload.cash_refund_paise);
+    const methodLabel = formatManualMethodLabel(payload.refund_method);
+    const overflowLine = hasCredit
+      ? '<div style="color:#1A1A1A;font-size:14px;margin-top:10px;">Plus <strong>₹' + payload.credit_amount_inr.toLocaleString('en-IN') + '</strong> returned to your BGC Store Credit (auto-applies to your next booking).</div>'
+      : '';
+    refundBlock =
+      '<div style="background:#FFF8F0;border:1px solid #E8DECF;border-radius:8px;padding:16px;margin-top:20px;">' +
+        '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:18px;color:#F47B20;">' + cashStr + ' refund processed via ' + escapeHtml(methodLabel) + '</div>' +
+        overflowLine +
+      '</div>';
+  } else if (payload.refund_mode === 'credit' && hasCredit) {
+    const creditStr = '₹' + payload.credit_amount_inr.toLocaleString('en-IN');
+    refundBlock =
+      '<div style="background:#FFF8F0;border:1px solid #E8DECF;border-radius:8px;padding:16px;margin-top:20px;">' +
+        '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:18px;color:#F47B20;">' + creditStr + ' added to your BGC Store Credit</div>' +
+        '<div style="color:#444;font-size:14px;line-height:1.5;margin-top:6px;">Your store credit automatically applies to your next BGC booking.</div>' +
+      '</div>';
+  }
+
+  const reasonLine = payload.reason
+    ? '<div style="color:#666;font-size:14px;margin-top:16px;">Note: ' + escapeHtml(payload.reason) + '</div>'
+    : '';
+
+  const html = '<!DOCTYPE html>' +
+    '<html><head><meta charset="utf-8"><title>Booking updated</title></head>' +
+    '<body style="margin:0;padding:0;background:#f5f5f5;font-family:Verdana,Geneva,sans-serif;color:#1A1A1A;">' +
+      '<table style="width:100%;border-collapse:collapse;background:#f5f5f5;padding:24px 0;">' +
+        '<tr><td align="center">' +
+          '<table style="width:100%;max-width:600px;border-collapse:collapse;background:#fff;border-radius:8px;overflow:hidden;">' +
+            '<tr><td style="background:#F47B20;padding:20px 24px;">' +
+              '<div style="color:#fff;font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:20px;letter-spacing:1px;">Board Game Company</div>' +
+            '</td></tr>' +
+            '<tr><td style="padding:32px 24px;">' +
+              '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:26px;line-height:1.2;color:#1A1A1A;margin-bottom:16px;">Booking updated, ' + escapeHtml(payload.name) + '</div>' +
+              '<div style="color:#1A1A1A;font-size:15px;line-height:1.5;margin-bottom:20px;">' +
+                cancelledLabel + ' cancelled for ' + escapeHtml(payload.event.name) + '. You still have <strong>' + remainingLabel + ' confirmed</strong>.' +
+              '</div>' +
+              '<table style="width:100%;border-collapse:collapse;background:#FFF8F0;border:2px solid #1A1A1A;border-radius:8px;">' +
+                '<tr><td style="padding:20px;">' +
+                  '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:20px;color:#1A1A1A;margin-bottom:8px;">' + escapeHtml(payload.event.name) + '</div>' +
+                  '<div style="color:#1A1A1A;font-size:15px;margin-bottom:4px;">' + when.dateStr + ' · ' + when.timeStr + '</div>' +
+                  '<div style="color:#1A1A1A;font-size:15px;margin-bottom:8px;">' + venue + '</div>' +
+                  '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:15px;color:#166534;">Confirmed seats: ' + remainingLabel + '</div>' +
+                '</td></tr>' +
+              '</table>' +
+              refundBlock +
+              reasonLine +
+              '<div style="color:#666;font-size:14px;margin-top:28px;border-top:1px solid #eee;padding-top:16px;">' +
+                whatsappLine() +
+              '</div>' +
+              '<div style="color:#999;font-size:13px;margin-top:8px;">Board Game Company · Bangalore\'s tabletop gaming community</div>' +
+            '</td></tr>' +
+          '</table>' +
+        '</td></tr>' +
+      '</table>' +
+    '</body></html>';
+
+  return {
+    to: [payload.to],
+    subject: '[BGC] Booking updated — ' + payload.event.name + ' (' + remainingLabel + ' confirmed)',
+    html,
   };
 }
