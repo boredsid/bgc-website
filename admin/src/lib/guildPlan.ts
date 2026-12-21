@@ -82,7 +82,10 @@ export function periodLabel(months: number | null): string {
 }
 
 /** The bullets on a plan's card. Copy of the Worker's planBenefitLines. */
-export function planBenefitLines(plan: GuildPlan, opts: { capLine?: boolean } = {}): string[] {
+export function planBenefitLines(
+  plan: GuildPlan,
+  opts: { capLine?: boolean; deferredStartLabel?: string | null } = {},
+): string[] {
   const lines: string[] = [];
   if (plan.event_discount_percent > 0) {
     lines.push(`Flat ${plan.event_discount_percent}% off every event (excluding REPLAY)`);
@@ -101,7 +104,13 @@ export function planBenefitLines(plan: GuildPlan, opts: { capLine?: boolean } = 
   if (opts.capLine && plan.seat_discount_cap_inr !== null) {
     lines.push(`Covers tickets up to ${formatInr(plan.seat_discount_cap_inr)} per event, cover charges included`);
   }
-  lines.push(plan.term_months === null ? 'Never expires' : `Valid for ${periodLabel(plan.term_months)}`);
+  if (plan.term_months === null) {
+    lines.push('Never expires');
+  } else if (opts.deferredStartLabel) {
+    lines.push(`Valid for ${periodLabel(plan.term_months)} (starts ${opts.deferredStartLabel})`);
+  } else {
+    lines.push(`Valid for ${periodLabel(plan.term_months)}`);
+  }
   return lines;
 }
 
@@ -130,4 +139,127 @@ export function memberPlanShort(m: { tier: string; plan?: GuildPlan | null }): s
   if (!plan) return TIER_NAMES[m.tier as GuildTier] ?? m.tier;
   if (plan.kind === 'community_host') return plan.name;
   return plan.on_sale ? plan.name : `${plan.name} · ${formatInr(plan.price_inr)} plan`;
+}
+
+// ---------------------------------------------------------------------------
+// Site-wide Guild Path promotions
+// ---------------------------------------------------------------------------
+
+export type PromoDiscountMode = 'percent' | 'custom_prices';
+export type PromoStatus = 'live' | 'scheduled' | 'ended' | 'paused';
+
+export interface AdminGuildPromo {
+  id: string;
+  name: string;
+  banner_text: string | null;
+  discount_mode: PromoDiscountMode;
+  discount_percent: number | null;
+  tier_prices_inr: Partial<Record<GuildTier, number>>;
+  membership_starts_at: string | null;
+  starts_at: string;
+  ends_at: string;
+  is_active: boolean;
+  status: PromoStatus;
+  banner_preview: string;
+  paid_members_count?: number;
+  total_members_count?: number;
+  total_discount_inr?: number;
+  created_at: string;
+  created_by: string;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface PromoCardOverlay {
+  price_inr: number;
+  original_price_inr: number | null;
+  discount_inr: number;
+  discount_label: string | null;
+  deferredStartLabel: string | null;
+}
+
+/** `"2027-01-01"` → `"1 Jan 2027"`. */
+export function formatShortIstDate(ymd: string): string {
+  const match = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return ymd;
+  const year = Number(match[1]);
+  const monthIdx = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  if (monthIdx < 0 || monthIdx > 11) return ymd;
+  return `${day} ${MONTHS[monthIdx]} ${year}`;
+}
+
+export function todayIstYmd(now = new Date()): string {
+  const shifted = new Date(now.getTime() + 330 * 60 * 1000);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** Mirror of Worker's `pricePlanWithPromo` for admin live previews and SellGuildPage. */
+export function promoOverlayForPlan(
+  plan: Pick<GuildPlan, 'tier' | 'kind' | 'price_inr'>,
+  promo: Pick<AdminGuildPromo, 'discount_mode' | 'discount_percent' | 'tier_prices_inr' | 'membership_starts_at'> | null | undefined,
+  todayIst = todayIstYmd(),
+): PromoCardOverlay | null {
+  if (!promo || plan.kind !== 'member') return null;
+
+  const listPrice = plan.price_inr;
+  let effectivePrice = listPrice;
+  if (promo.discount_mode === 'percent') {
+    const pct = Math.max(0, Math.min(99, promo.discount_percent ?? 0));
+    if (pct > 0) effectivePrice = Math.max(0, Math.round((listPrice * (100 - pct)) / 100));
+  } else if (promo.discount_mode === 'custom_prices') {
+    const raw = promo.tier_prices_inr?.[plan.tier];
+    if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw < listPrice) {
+      effectivePrice = raw;
+    }
+  }
+
+  const discountInr = Math.max(0, listPrice - effectivePrice);
+  const discountLabel = discountInr > 0
+    ? (promo.discount_mode === 'percent' && promo.discount_percent && promo.discount_percent > 0
+      ? `${promo.discount_percent}% OFF`
+      : `Save ${formatInr(discountInr)}`)
+    : null;
+
+  const deferredStartLabel =
+    promo.membership_starts_at && promo.membership_starts_at > todayIst
+      ? formatShortIstDate(promo.membership_starts_at)
+      : null;
+
+  if (discountInr === 0 && !deferredStartLabel) return null;
+
+  return {
+    price_inr: effectivePrice,
+    original_price_inr: discountInr > 0 ? listPrice : null,
+    discount_inr: discountInr,
+    discount_label: discountLabel,
+    deferredStartLabel,
+  };
+}
+
+/** Auto-generated banner sentence matching Worker's `promoBannerCopy`. */
+export function promoBannerPreview(
+  promo: Pick<AdminGuildPromo, 'banner_text' | 'discount_mode' | 'discount_percent' | 'tier_prices_inr' | 'ends_at' | 'membership_starts_at'>,
+  todayIst = todayIstYmd(),
+): string {
+  if (promo.banner_text && promo.banner_text.trim()) return promo.banner_text.trim();
+  const parts: string[] = [];
+  if (promo.discount_mode === 'percent' && promo.discount_percent && promo.discount_percent > 0) {
+    parts.push(`${promo.discount_percent}% off all plans`);
+  } else if (promo.discount_mode === 'custom_prices' && Object.keys(promo.tier_prices_inr || {}).length > 0) {
+    parts.push('Special sale prices');
+  }
+  if (promo.ends_at) {
+    const d = new Date(promo.ends_at);
+    if (!Number.isNaN(d.getTime())) {
+      parts.push(`ends ${formatShortIstDate(todayIstYmd(d))}`);
+    }
+  }
+  if (promo.membership_starts_at && promo.membership_starts_at > todayIst) {
+    parts.push(`validity starts ${formatShortIstDate(promo.membership_starts_at)}`);
+  }
+  return parts.join(' · ');
 }

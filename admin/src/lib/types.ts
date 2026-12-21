@@ -159,6 +159,10 @@ export interface GuildMember {
   /** The plan version this membership was sold under (Guild Path v2). */
   plan_id: string | null;
   plan: import('./guildPlan').GuildPlan | null;
+  /** Site-wide sale applied at purchase time, if any. */
+  promo_id?: string | null;
+  promo_name?: string | null;
+  promo_discount_inr?: number;
   /** Free tag-along seats left; null for plans without a counter. */
   tag_alongs_remaining: number | null;
   amount: number;

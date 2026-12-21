@@ -2,6 +2,7 @@ import { handleRegister } from '../register';
 import { handleWaitlist } from '../waitlist';
 import { handleGuildPurchase } from '../guild-purchase';
 import { getSupabase } from '../supabase';
+import { currentBangaloreDate } from '../finance-date';
 import { sanitizePhone } from '../validation';
 import { CANCELLATION_NOTE } from './links';
 import { ToolError, type McpTool } from './types';
@@ -313,6 +314,10 @@ const joinGuildPath: McpTool = {
         : upiPayment(env, amount, `${tierName} (Guild Path)`))
       : null;
 
+    const deferredNote = purchase.starts_at && purchase.starts_at > currentBangaloreDate()
+      ? ` Validity runs from ${purchase.starts_at} to ${purchase.expires_at}.`
+      : '';
+
     return {
       purchased: true,
       tier: purchase.tier ?? args.tier,
@@ -320,10 +325,12 @@ const joinGuildPath: McpTool = {
       expires_at: purchase.expires_at,
       amount_due_inr: amount,
       payment,
-      ...(amount === 0 ? { message: 'Nothing to pay — covered by credits. Membership is active immediately.' } : {}),
+      ...(amount === 0
+        ? { message: `Nothing to pay — covered by credits. Membership is confirmed immediately.${deferredNote}` }
+        : {}),
       confirmation: body.payment_mode === 'razorpay' && amount > 0
-        ? 'Complete payment using the Razorpay link above — your membership activates automatically the moment payment completes.'
-        : 'A confirmation email with these details should arrive shortly. Membership activates once a BGC admin confirms the payment.',
+        ? `Complete payment using the Razorpay link above — your membership confirms automatically the moment payment completes.${deferredNote}`
+        : `A confirmation email with these details should arrive shortly. Membership confirms once a BGC admin verifies the payment.${deferredNote}`,
     };
   },
 };

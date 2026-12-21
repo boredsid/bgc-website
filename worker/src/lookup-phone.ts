@@ -5,7 +5,7 @@ import { getUserBalance } from './credits';
 import { getActivePromo } from './promos';
 import { fetchReplayPassStatus } from './replay-client';
 import { fetchClaimedPhones } from './replay-pass-claims';
-import { getActiveMembership } from './guild';
+import { eventDateIst, getActiveMembership } from './guild';
 import { tagAlongsRemaining } from './guild-plans';
 import { findEventClash, type ClashingEvent } from './event-clash';
 import { releaseExpiredPaymentHolds } from './payment-holds';
@@ -29,7 +29,24 @@ export async function handleLookupPhone(request: Request, env: Env): Promise<Res
 
   const user = userResult.data;
 
-  const member = user ? await getActiveMembership(supabase, user.id) : null;
+  // When looking up for a specific event, load the event first so membership
+  // eligibility is checked against the event date (`expires_at >= eventDate`)
+  // instead of today — matching handleRegister and handleManualRegister.
+  let event: { date: string | null; replay_pass_free: boolean | null } | null = null;
+  if (body.event_id) {
+    const { data: ev } = await supabase
+      .from('events')
+      .select('date, replay_pass_free')
+      .eq('id', body.event_id)
+      .maybeSingle();
+    event = ev ?? null;
+  }
+
+  const member = user
+    ? await getActiveMembership(supabase, user.id, {
+        onDate: event?.date ? eventDateIst(event.date) : undefined,
+      })
+    : null;
 
   // Everything comes from the plan this membership was sold under. `discount`
   // and `plus_ones_remaining` keep their pre-v2 meaning for any cached copy of
@@ -72,12 +89,6 @@ export async function handleLookupPhone(request: Request, env: Env): Promise<Res
   // register endpoint enforces the same rule for real.
   let clashingEvent: ClashingEvent | null = null;
   if (body.event_id) {
-    const { data: event } = await supabase
-      .from('events')
-      .select('date, replay_pass_free')
-      .eq('id', body.event_id)
-      .maybeSingle();
-
     if (event?.date) {
       const clash = await findEventClash(supabase, body.event_id, event.date, phone);
       clashingEvent = clash?.event ?? null;

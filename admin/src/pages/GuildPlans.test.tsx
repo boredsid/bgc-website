@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import GuildPlans from './GuildPlans';
 import GuildPlanDrawer, { planFormErrors, planFormWarnings } from './GuildPlanDrawer';
+import GuildPromoDrawer from './GuildPromoDrawer';
 
 const base = {
   kind: 'member', tag_along_kind: 'allowance', tag_along_percent: 100, replay_discount_max_inr: null,
@@ -39,10 +40,17 @@ vi.mock('@/lib/api', () => ({
 vi.mock('@/lib/revalidate', () => ({ useRevalidate: () => {} }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
+let mockPromos: any[] = [];
+
 beforeEach(() => {
+  mockPromos = [];
   fetchAdmin.mockReset();
-  fetchAdmin.mockImplementation(async (_path: string, init?: RequestInit) => {
+  fetchAdmin.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/api/admin/guild-promos' && (!init || !init.method || init.method === 'GET')) {
+      return { promos: mockPromos, active_promo: mockPromos.find((p) => p.status === 'live') ?? null };
+    }
     if (!init || !init.method || init.method === 'GET') return { plans: PLANS };
+    if (path.startsWith('/api/admin/guild-promos')) return { promo: mockPromos[0] ?? null };
     return { plan: PLANS[0], created_new_version: false };
   });
 });
@@ -52,6 +60,8 @@ function renderAt(path: string) {
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/guild/plans" element={<GuildPlans />} />
+        <Route path="/guild/plans/sales/new" element={<><GuildPlans /><GuildPromoDrawer mode="create" /></>} />
+        <Route path="/guild/plans/sales/:promoId" element={<><GuildPlans /><GuildPromoDrawer mode="edit" /></>} />
         <Route path="/guild/plans/:planId" element={<><GuildPlans /><GuildPlanDrawer /></>} />
       </Routes>
     </MemoryRouter>,
@@ -161,5 +171,73 @@ describe('plan form checks', () => {
   it('flags an extra zero and an uncapped free plan without blocking them', () => {
     expect(planFormWarnings({ ...ok, price_inr: 49990 })[0]).toMatch(/extra zero/);
     expect(planFormWarnings({ ...ok, seat_discount_cap_inr: null })[0]).toMatch(/completely free/);
+  });
+});
+
+describe('site-wide sales on Plans & prices', () => {
+  it('shows a live Holiday Sale banner, overlays discounted prices on plan cards, and can pause it', async () => {
+    mockPromos = [
+      {
+        id: 'promo-1',
+        name: 'Holiday Sale',
+        banner_text: null,
+        discount_mode: 'percent',
+        discount_percent: 20,
+        tier_prices_inr: {},
+        membership_starts_at: '2027-01-01',
+        starts_at: '2026-12-21T00:00:00+05:30',
+        ends_at: '2026-12-31T23:59:59+05:30',
+        is_active: true,
+        status: 'live',
+        banner_preview: '20% off all plans · ends 31 Dec 2026 · validity starts 1 Jan 2027',
+        paid_members_count: 3,
+        total_members_count: 3,
+        total_discount_inr: 1500,
+        created_at: '', created_by: 'admin@bgc.in', updated_at: '', updated_by: 'admin@bgc.in',
+      },
+    ];
+
+    renderAt('/guild/plans');
+    const salesRegion = await screen.findByRole('region', { name: 'Site-wide sales' });
+    expect(within(salesRegion).getByText('Live now')).toBeInTheDocument();
+    expect(within(salesRegion).getByText('Holiday Sale')).toBeInTheDocument();
+    expect(within(salesRegion).getByText(/3 paid \(₹1,500 off\)/)).toBeInTheDocument();
+
+    const adventurer = screen.getByRole('region', { name: 'Adventurer' });
+    expect(within(adventurer).getByText('₹1,999')).toBeInTheDocument();
+    expect(within(adventurer).getByText('₹2,499')).toBeInTheDocument();
+    expect(within(adventurer).getByText('20% OFF')).toBeInTheDocument();
+
+    fireEvent.click(within(salesRegion).getByRole('button', { name: 'Pause sale' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Pause sale' }));
+    await waitFor(() => expect(fetchAdmin).toHaveBeenCalledWith('/api/admin/guild-promos/promo-1', {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: false }),
+    }));
+  });
+
+  it('creates a new custom-price sale with a delayed start date', async () => {
+    renderAt('/guild/plans/sales/new');
+    fireEvent.change(await screen.findByLabelText('Sale name'), { target: { value: 'Holiday Sale' } });
+    fireEvent.click(screen.getByRole('radio', { name: /Custom sale price per plan/ }));
+    const advInput = await screen.findByLabelText('Adventurer sale price');
+    fireEvent.change(advInput, { target: { value: '1999' } });
+    fireEvent.click(screen.getByLabelText('Delay when memberships start'));
+    fireEvent.change(await screen.findByLabelText('Memberships start on'), { target: { value: '2027-01-01' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save sale' }));
+
+    await waitFor(() => expect(fetchAdmin).toHaveBeenCalledWith('/api/admin/guild-promos', expect.objectContaining({
+      method: 'POST',
+    })));
+    const postCall = fetchAdmin.mock.calls.find(([url, init]) => url === '/api/admin/guild-promos' && init?.method === 'POST');
+    const payload = JSON.parse(postCall![1].body);
+    expect(payload).toMatchObject({
+      name: 'Holiday Sale',
+      discount_mode: 'custom_prices',
+      tier_prices_inr: { adventurer: 1999 },
+      membership_starts_at: '2027-01-01',
+      is_active: true,
+    });
   });
 });

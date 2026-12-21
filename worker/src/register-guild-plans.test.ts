@@ -26,7 +26,7 @@ const captured: { row: any; membershipUpdate: any; membershipUpdatedId: string |
   row: null, membershipUpdate: null, membershipUpdatedId: null,
 };
 
-function setup(opts: { price?: number; priorSeats?: number; memberships: Membership[] }) {
+function setup(opts: { price?: number; priorSeats?: number; eventDate?: string; memberships: Membership[] }) {
   captured.row = null;
   captured.membershipUpdate = null;
   captured.membershipUpdatedId = null;
@@ -37,7 +37,7 @@ function setup(opts: { price?: number; priorSeats?: number; memberships: Members
       if (table === 'events') {
         return {
           select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: {
-            id: 'E1', name: 'Test', date: '2026-12-20T13:00:00Z', venue_name: 'V', venue_area: null,
+            id: 'E1', name: 'Test', date: opts.eventDate ?? '2026-12-20T13:00:00Z', venue_name: 'V', venue_area: null,
             price: opts.price ?? 500, capacity: 20, custom_questions: [], price_includes: null,
             is_published: true, guild_path_exclusive: false, replay_pass_free: false,
           }, error: null }) }) }) }),
@@ -60,8 +60,8 @@ function setup(opts: { price?: number; priorSeats?: number; memberships: Members
       }
       if (table === 'guild_path_members') {
         return {
-          select: () => ({ eq: () => ({ eq: () => ({ gte: () => ({
-            order: async () => ({ data: opts.memberships, error: null }),
+          select: () => ({ eq: () => ({ eq: () => ({ gte: (_col: string, cutoff: string) => ({
+            order: async () => ({ data: opts.memberships.filter((m) => m.expires_at >= cutoff), error: null }),
           }) }) }) }),
           update: (patch: any) => {
             captured.membershipUpdate = patch;
@@ -166,5 +166,26 @@ describe('registration on Guild Path v2 plans', () => {
     expect(row.total_amount).toBe(500);
     expect(row.guild_member_id).toBeNull();
     expect(row.discount_applied).toBeNull();
+  });
+
+  it('does not apply a membership that expires before the event date', async () => {
+    setup({
+      eventDate: '2027-01-04T13:00:00Z',
+      memberships: [member(V2.adventurer, { expires_at: '2026-12-31' })],
+    });
+    const row = await register(1);
+    expect(row.total_amount).toBe(500);
+    expect(row.guild_member_id).toBeNull();
+    expect(row.discount_applied).toBeNull();
+  });
+
+  it('allows early booking for a January event when membership expires after the event date', async () => {
+    setup({
+      eventDate: '2027-01-04T13:00:00Z',
+      memberships: [member(V2.adventurer, { expires_at: '2027-04-01' })],
+    });
+    const row = await register(1);
+    expect(row.total_amount).toBe(0);
+    expect(row.discount_applied).toBe('adventurer');
   });
 });

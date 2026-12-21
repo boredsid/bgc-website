@@ -14,7 +14,7 @@ import {
   type ClaimedPass,
 } from '../replay-pass-claims';
 import { currentBangaloreDate } from '../finance-date';
-import { getActiveMembership } from '../guild';
+import { eventDateIst, getActiveMembership } from '../guild';
 import { benefitsFromPlan } from '../guild-plans';
 import { assertCommunityHost } from './community-hosts';
 import { clashMessage, findEventClash } from '../event-clash';
@@ -181,7 +181,9 @@ export async function handleManualRegister(
   // paid seats. If guild brings the total to ₹0, the promo stays preserved.
   // A host seat skips all of it — their perks stay banked for when they attend
   // as a guest rather than run the table.
-  const member = asCommunityHost ? null : await getActiveMembership(supabase, userId);
+  const member = asCommunityHost
+    ? null
+    : await getActiveMembership(supabase, userId, { onDate: eventDateIst(event.date) });
 
   let totalAmount = seatPrice * seats;
   let discountApplied: string | null = asCommunityHost ? 'community_host' : null;

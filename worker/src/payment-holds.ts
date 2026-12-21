@@ -194,26 +194,35 @@ export async function sendConfirmationAfterPayment(
 
   const { data: gm } = await supabase
     .from('guild_path_members')
-    .select('id, tier, amount, starts_at, expires_at, users:user_id(name, email)')
+    .select('id, tier, amount, starts_at, expires_at, users:user_id(name, email), plan:guild_plans(name, term_months)')
     .eq('id', entityId)
     .maybeSingle();
 
-  const user = (gm as { users?: { name?: string | null; email?: string | null } | null } | null)?.users;
-  if (!gm || !user?.email) return;
+  const gmRow = gm as {
+    id: string;
+    tier: string;
+    amount: number;
+    starts_at: string;
+    expires_at: string;
+    users?: { name?: string | null; email?: string | null } | null;
+    plan?: { name?: string | null; term_months?: number | null } | null;
+  } | null;
+  const user = gmRow?.users;
+  if (!gmRow || !user?.email) return;
 
-  const tierKey = gm.tier as 'initiate' | 'adventurer' | 'pathfinder' | 'guildmaster';
+  const tierKey = gmRow.tier as 'initiate' | 'adventurer' | 'pathfinder' | 'guildmaster';
   await sendGuildPurchaseEmailTracked(
     supabase,
-    gm.id,
+    gmRow.id,
     {
       to: user.email,
       name: user.name || 'Member',
       tier_key: tierKey,
-      tier_name: tierDisplayName(gm.tier),
-      period_months: approxMonths(gm.starts_at, gm.expires_at),
-      starts_at: gm.starts_at,
-      expires_at: gm.expires_at,
-      total_amount: gm.amount,
+      tier_name: gmRow.plan?.name || tierDisplayName(gmRow.tier),
+      period_months: gmRow.plan?.term_months ?? approxMonths(gmRow.starts_at, gmRow.expires_at),
+      starts_at: gmRow.starts_at,
+      expires_at: gmRow.expires_at,
+      total_amount: gmRow.amount,
       upi: { id: env.UPI_ID || '', payee_name: 'Board Game Company' },
       payment_url: '',
       payment_receipt: {

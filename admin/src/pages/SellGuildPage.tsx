@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { MessageCircle } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { FormDrawer } from '@/components/FormDrawer';
@@ -13,7 +14,14 @@ import { parsePhone } from '@/lib/validation';
 import { membershipExpiry } from '@/lib/guildTerm';
 import { whatsappDirectUrl } from '@/lib/whatsapp';
 import { toast } from 'sonner';
-import { GUILD_TIERS, type AdminGuildPlan } from '@/lib/guildPlan';
+import {
+  GUILD_TIERS,
+  formatShortIstDate,
+  promoOverlayForPlan,
+  todayIstYmd,
+  type AdminGuildPlan,
+  type AdminGuildPromo,
+} from '@/lib/guildPlan';
 import type { FinanceAccount, FinanceCategory } from '@/lib/types';
 
 interface PhoneLookup {
@@ -52,12 +60,15 @@ export default function SellGuildPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [plans, setPlans] = useState<AdminGuildPlan[]>([]);
+  const [activePromo, setActivePromo] = useState<AdminGuildPromo | null>(null);
+  const [applyPromo, setApplyPromo] = useState(true);
   const [planId, setPlanId] = useState('');
   const [phone, setPhone] = useState(() => searchParams.get('phone') || '');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [lookup, setLookup] = useState<PhoneLookup | null>(null);
-  const [startsAt, setStartsAt] = useState(() => new Date().toISOString().slice(0, 10));
+  const [startsAt, setStartsAt] = useState(() => todayIstYmd());
+  const startEditedRef = useRef(false);
   const [payMode, setPayMode] = useState<'razorpay_link' | 'paid_upi'>('razorpay_link');
   const [financeAccounts, setFinanceAccounts] = useState<FinanceAccount[]>([]);
   const [paymentDetails, setPaymentDetails] = useState<PaymentDetailsValue>({
@@ -81,6 +92,17 @@ export default function SellGuildPage() {
         if (preferred) setPlanId(preferred.id);
       })
       .catch(showApiError);
+
+    fetchAdmin<{ active_promo: AdminGuildPromo | null }>('/api/admin/guild-promos')
+      .then((r) => {
+        const promo = r.active_promo ?? null;
+        setActivePromo(promo);
+        const today = todayIstYmd();
+        if (promo?.membership_starts_at && promo.membership_starts_at > today && !startEditedRef.current) {
+          setStartsAt(promo.membership_starts_at);
+        }
+      })
+      .catch(() => {});
 
     fetchAdmin<{ accounts: FinanceAccount[]; categories: FinanceCategory[] }>('/api/admin/finance/bootstrap')
       .then((data) => {
@@ -123,13 +145,19 @@ export default function SellGuildPage() {
   }, [phone]);
 
   const selectedPlan = useMemo(() => plans.find((p) => p.id === planId) ?? null, [plans, planId]);
+  const effectivePromo = applyPromo ? activePromo : null;
+  const selectedOverlay = useMemo(
+    () => (selectedPlan ? promoOverlayForPlan(selectedPlan, effectivePromo) : null),
+    [selectedPlan, effectivePromo],
+  );
+  const effectivePlanPrice = selectedOverlay ? selectedOverlay.price_inr : (selectedPlan?.price_inr ?? 0);
   const computedEnd = useMemo(() => {
     if (!selectedPlan || !selectedPlan.term_months) return '';
     return membershipExpiry(startsAt, selectedPlan.term_months) || '';
   }, [startsAt, selectedPlan]);
 
   const creditAvailable = lookup?.credit_balance ?? 0;
-  const amountAfterCredit = selectedPlan ? Math.max(0, selectedPlan.price_inr - creditAvailable) : 0;
+  const amountAfterCredit = selectedPlan ? Math.max(0, effectivePlanPrice - creditAvailable) : 0;
   const firstName = (name.trim().split(/\s+/)[0]) || 'them';
 
   async function submit() {
@@ -164,6 +192,7 @@ export default function SellGuildPage() {
           email: email.trim() || null,
           plan_id: selectedPlan.id,
           starts_at: startsAt,
+          apply_promo: applyPromo,
           status: payMode === 'paid_upi' ? 'paid' : 'pending',
           create_payment_link: payMode === 'razorpay_link',
           ...(payMode === 'paid_upi' ? paymentDetails : {}),
@@ -250,6 +279,31 @@ export default function SellGuildPage() {
           </div>
         </div>
 
+        {activePromo && (
+          <div className="rounded-2xl border border-[#1A1A1A] bg-[#FFF4E0] p-3.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="font-semibold text-sm text-[#1A1A1A]">{activePromo.name} is live</div>
+              <div className="text-xs text-[#5E574C] mt-0.5">{activePromo.banner_preview}</div>
+            </div>
+            <Switch
+              id="sell-apply-promo"
+              aria-label={`Apply ${activePromo.name}`}
+              checked={applyPromo}
+              onCheckedChange={(on) => {
+                setApplyPromo(on);
+                if (!startEditedRef.current) {
+                  const today = todayIstYmd();
+                  setStartsAt(
+                    on && activePromo.membership_starts_at && activePromo.membership_starts_at > today
+                      ? activePromo.membership_starts_at
+                      : today,
+                  );
+                }
+              }}
+            />
+          </div>
+        )}
+
         {/* Plan radio cards */}
         <div className="space-y-2">
           <Label>Plan</Label>
@@ -259,6 +313,8 @@ export default function SellGuildPage() {
             <div className="space-y-2">
               {plans.map((p) => {
                 const selected = p.id === planId;
+                const overlay = promoOverlayForPlan(p, effectivePromo);
+                const priceToShow = overlay ? overlay.price_inr : p.price_inr;
                 return (
                   <button
                     key={p.id}
@@ -282,13 +338,23 @@ export default function SellGuildPage() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-bold text-[16px] text-[#1A1A1A]">{p.name}</span>
+                        {overlay?.discount_label && (
+                          <StatusChip tone="confirmed" className="text-[11px]">{overlay.discount_label}</StatusChip>
+                        )}
                         {p.badge && <StatusChip tone="neutral" className="text-[11px]">{p.badge}</StatusChip>}
                       </div>
                       <div className="text-xs text-[#5E574C] mt-0.5">{planBenefitsLine(p)}</div>
                     </div>
                     <div className="text-right shrink-0">
-                      <div className="sg text-[18px] font-bold text-[#1A1A1A] tabular-nums">
-                        ₹{p.price_inr.toLocaleString('en-IN')}
+                      <div className="flex items-baseline justify-end gap-1.5">
+                        {overlay?.original_price_inr !== null && overlay?.original_price_inr !== undefined && (
+                          <span className="text-xs line-through text-[#5E574C] tabular-nums">
+                            ₹{overlay.original_price_inr.toLocaleString('en-IN')}
+                          </span>
+                        )}
+                        <span className="sg text-[18px] font-bold text-[#1A1A1A] tabular-nums">
+                          ₹{priceToShow.toLocaleString('en-IN')}
+                        </span>
                       </div>
                       <div className="text-xs text-[#5E574C]">
                         {p.term_months} month{p.term_months === 1 ? '' : 's'}
@@ -313,11 +379,19 @@ export default function SellGuildPage() {
             id="sell-guild-start"
             type="date"
             value={startsAt}
-            onChange={(e) => setStartsAt(e.target.value)}
+            onChange={(e) => {
+              startEditedRef.current = true;
+              setStartsAt(e.target.value);
+            }}
             className="h-11 bg-white border-[#CDBFA9]"
           />
           {computedEnd && (
-            <p className="text-xs text-[#5E574C]">Ends {niceDate(computedEnd)}</p>
+            <p className="text-xs text-[#5E574C]">
+              Ends {niceDate(computedEnd)}
+              {effectivePromo?.membership_starts_at && startsAt === effectivePromo.membership_starts_at
+                ? ` · pre-filled from ${effectivePromo.name} (${formatShortIstDate(startsAt)})`
+                : ''}
+            </p>
           )}
         </div>
 

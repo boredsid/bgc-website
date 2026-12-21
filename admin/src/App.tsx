@@ -37,6 +37,7 @@ import MoneyLedger from './pages/MoneyLedger';
 import FinanceTransactionDrawer from './pages/FinanceTransactionDrawer';
 import GuildPlans from './pages/GuildPlans';
 import GuildPlanDrawer from './pages/GuildPlanDrawer';
+import GuildPromoDrawer from './pages/GuildPromoDrawer';
 import MoneySettings from './pages/MoneySettings';
 // Library room
 import GamesList from './pages/GamesList';
@@ -115,6 +116,8 @@ function AdminRoutes() {
         <Route path="/money/ledger/new" element={<><MoneyLedger /><FinanceTransactionDrawer /></>} />
         <Route path="/money/ledger/:id" element={<><MoneyLedger /><FinanceTransactionDrawer /></>} />
         <Route path="/money/plans" element={<GuildPlans />} />
+        <Route path="/money/plans/sales/new" element={<><GuildPlans /><GuildPromoDrawer mode="create" /></>} />
+        <Route path="/money/plans/sales/:promoId" element={<><GuildPlans /><GuildPromoDrawer mode="edit" /></>} />
         <Route path="/money/plans/:planId" element={<><GuildPlans /><GuildPlanDrawer /></>} />
         <Route path="/money/settings" element={<MoneySettings />} />
 

@@ -1,19 +1,41 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { GuildPlanCard } from '@/components/GuildPlanCard';
 import { PageHeader, StatusChip } from '@/components/fr';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { useRevalidate } from '@/lib/revalidate';
-import { GUILD_TIERS, TIER_NAMES, formatInr, planBenefitLines, type AdminGuildPlan, type GuildTier } from '@/lib/guildPlan';
+import {
+  GUILD_TIERS,
+  TIER_NAMES,
+  formatInr,
+  formatShortIstDate,
+  planBenefitLines,
+  promoOverlayForPlan,
+  type AdminGuildPlan,
+  type AdminGuildPromo,
+  type GuildTier,
+} from '@/lib/guildPlan';
+import { istWallClock } from '@/lib/ist';
 import { toast } from 'sonner';
 
 type Pending =
   | { kind: 'on-sale'; plan: AdminGuildPlan }
   | { kind: 'off-sale'; plan: AdminGuildPlan }
-  | { kind: 'delete'; plan: AdminGuildPlan };
+  | { kind: 'delete'; plan: AdminGuildPlan }
+  | { kind: 'pause-promo'; promo: AdminGuildPromo }
+  | { kind: 'resume-promo'; promo: AdminGuildPromo }
+  | { kind: 'delete-promo'; promo: AdminGuildPromo };
+
+function promoWindowText(p: AdminGuildPromo): string {
+  const s = istWallClock(p.starts_at);
+  const e = istWallClock(p.ends_at);
+  const startStr = s ? `${formatShortIstDate(s.date)} ${s.time}` : p.starts_at;
+  const endStr = e ? `${formatShortIstDate(e.date)} ${e.time}` : p.ends_at;
+  return `${startStr} – ${endStr} IST`;
+}
 
 function members(n: number): string {
   return `${n} member${n === 1 ? '' : 's'}`;
@@ -23,9 +45,11 @@ export default function GuildPlans() {
   const navigate = useNavigate();
   const location = useLocation();
   const [plans, setPlans] = useState<AdminGuildPlan[] | null>(null);
+  const [promos, setPromos] = useState<AdminGuildPromo[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [working, setWorking] = useState(false);
   const [openHistory, setOpenHistory] = useState<Record<string, boolean>>({});
+  const [openPastSales, setOpenPastSales] = useState(false);
 
   const basePath = location.pathname.startsWith('/guild/plans') ? '/guild/plans' : '/money/plans';
 
@@ -33,6 +57,9 @@ export default function GuildPlans() {
     fetchAdmin<{ plans: AdminGuildPlan[] }>('/api/admin/guild-plans')
       .then((r) => setPlans(r.plans))
       .catch(showApiError);
+    fetchAdmin<{ promos: AdminGuildPromo[] }>('/api/admin/guild-promos')
+      .then((r) => setPromos(r.promos ?? []))
+      .catch(() => setPromos([]));
   }, []);
   useEffect(() => { refresh(); }, [refresh]);
   useRevalidate(refresh);
@@ -52,6 +79,13 @@ export default function GuildPlans() {
   const hostPerk = plans?.find((p) => p.kind === 'community_host') ?? null;
   const onSaleCount = families.filter((f) => f.onSale).length;
 
+  const livePromo = useMemo(() => promos.find((p) => p.status === 'live') ?? null, [promos]);
+  const scheduledPromos = useMemo(() => promos.filter((p) => p.status === 'scheduled'), [promos]);
+  const pastOrPausedPromos = useMemo(
+    () => promos.filter((p) => p.status === 'ended' || p.status === 'paused'),
+    [promos],
+  );
+
   async function confirmPending() {
     if (!pending) return;
     setWorking(true);
@@ -59,6 +93,16 @@ export default function GuildPlans() {
       if (pending.kind === 'delete') {
         await fetchAdmin(`/api/admin/guild-plans/${pending.plan.id}`, { method: 'DELETE' });
         toast.success('Draft deleted');
+      } else if (pending.kind === 'pause-promo' || pending.kind === 'resume-promo') {
+        const isActive = pending.kind === 'resume-promo';
+        await fetchAdmin(`/api/admin/guild-promos/${pending.promo.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_active: isActive }),
+        });
+        toast.success(isActive ? `${pending.promo.name} resumed` : `${pending.promo.name} paused — regular prices restored`);
+      } else if (pending.kind === 'delete-promo') {
+        await fetchAdmin(`/api/admin/guild-promos/${pending.promo.id}`, { method: 'DELETE' });
+        toast.success('Sale deleted');
       } else {
         await fetchAdmin(`/api/admin/guild-plans/${pending.plan.id}/on-sale`, {
           method: 'POST',
@@ -87,7 +131,130 @@ export default function GuildPlans() {
         backLabel="Money"
         title="Plans & prices"
         subtitle="What each Guild plan costs and includes. Changes never touch memberships already sold."
+        actions={
+          <Button size="sm" onClick={() => navigate(`${basePath}/sales/new`)}>
+            <Sparkles className="h-4 w-4 mr-1.5" />
+            Create a sale
+          </Button>
+        }
       />
+
+      {/* SITE-WIDE SALES & PROMOTIONS */}
+      <section className="fr-card p-5 space-y-4" aria-label="Site-wide sales">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <h2 className="sg text-[20px] font-bold text-[#1A1A1A]">Site-wide sales</h2>
+            <p className="text-sm text-[#5E574C] mt-0.5">
+              Run temporary discounts or delayed membership start dates without creating throwaway plan versions.
+            </p>
+          </div>
+          {!livePromo && scheduledPromos.length === 0 && (
+            <Button size="sm" variant="outline" onClick={() => navigate(`${basePath}/sales/new`)}>
+              New sale
+            </Button>
+          )}
+        </div>
+
+        {livePromo ? (
+          <div className="rounded-xl border-2 border-[#1A1A1A] bg-[#FFF4E0] p-4 space-y-3">
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <StatusChip tone="confirmed">Live now</StatusChip>
+                  <span className="sg text-[18px] font-bold text-[#1A1A1A]">{livePromo.name}</span>
+                </div>
+                <p className="text-sm font-medium text-[#1A1A1A]">{livePromo.banner_preview}</p>
+                <p className="text-xs text-[#5E574C]">
+                  {promoWindowText(livePromo)}
+                  {livePromo.membership_starts_at ? ` · Memberships start ${formatShortIstDate(livePromo.membership_starts_at)}` : ''}
+                  {typeof livePromo.paid_members_count === 'number' && livePromo.paid_members_count > 0
+                    ? ` · ${livePromo.paid_members_count} paid (${formatInr(livePromo.total_discount_inr ?? 0)} off)`
+                    : ''}
+                </p>
+              </div>
+              <div className="flex gap-2 flex-wrap">
+                <Button size="sm" onClick={() => navigate(`${basePath}/sales/${livePromo.id}`)}>Edit sale</Button>
+                <Button size="sm" variant="outline" onClick={() => setPending({ kind: 'pause-promo', promo: livePromo })}>
+                  Pause sale
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : scheduledPromos.length === 0 ? (
+          <p className="text-sm text-[#5E574C]">
+            No site-wide sale is running right now — buyers see the regular plan prices below.
+          </p>
+        ) : null}
+
+        {scheduledPromos.map((p) => (
+          <div key={p.id} className="rounded-xl border border-dashed border-[#CDBFA9] bg-[#FBF7F1] p-3.5 flex items-start justify-between gap-3 flex-wrap">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <StatusChip tone="pending">Scheduled</StatusChip>
+                <span className="font-semibold text-[#1A1A1A]">{p.name}</span>
+              </div>
+              <p className="text-sm text-[#3B362F]">{p.banner_preview}</p>
+              <p className="text-xs text-[#5E574C]">{promoWindowText(p)}</p>
+            </div>
+            <div className="flex gap-2 flex-wrap">
+              <Button size="sm" variant="outline" onClick={() => navigate(`${basePath}/sales/${p.id}`)}>Edit</Button>
+              <Button size="sm" variant="ghost" onClick={() => setPending({ kind: 'pause-promo', promo: p })}>Pause</Button>
+              {(p.total_members_count ?? 0) === 0 && (
+                <Button size="sm" variant="ghost" onClick={() => setPending({ kind: 'delete-promo', promo: p })}>Delete</Button>
+              )}
+            </div>
+          </div>
+        ))}
+
+        {pastOrPausedPromos.length > 0 && (
+          <div className="pt-2 border-t border-[#EDE4D8]">
+            <button
+              type="button"
+              className="text-sm font-semibold text-[#5E574C] hover:text-[#1A1A1A] inline-flex items-center gap-1 cursor-pointer"
+              onClick={() => setOpenPastSales((v) => !v)}
+              aria-expanded={openPastSales}
+            >
+              {openPastSales ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+              Past &amp; paused sales ({pastOrPausedPromos.length})
+            </button>
+            {openPastSales && (
+              <ul className="mt-2.5 space-y-2 list-none p-0">
+                {pastOrPausedPromos.map((p) => (
+                  <li key={p.id} className="rounded-xl bg-[#F5EFE5] p-3 text-sm flex items-start justify-between gap-3 flex-wrap">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-[#1A1A1A]">{p.name}</span>
+                        <StatusChip tone="draft" className="text-[11px] capitalize">{p.status}</StatusChip>
+                      </div>
+                      <div className="text-xs text-[#5E574C]">
+                        {p.banner_preview} · {promoWindowText(p)}
+                        {(p.paid_members_count ?? 0) > 0
+                          ? ` · ${p.paid_members_count} paid (${formatInr(p.total_discount_inr ?? 0)} off)`
+                          : ''}
+                      </div>
+                    </div>
+                    <div className="flex gap-2 flex-wrap">
+                      {p.status === 'paused' && Date.parse(p.ends_at) > Date.now() && (
+                        <Button size="sm" variant="outline" onClick={() => setPending({ kind: 'resume-promo', promo: p })}>
+                          Resume
+                        </Button>
+                      )}
+                      <Button size="sm" variant="outline" onClick={() => navigate(`${basePath}/sales/${p.id}`)}>
+                        Edit
+                      </Button>
+                      {(p.total_members_count ?? 0) === 0 && (
+                        <Button size="sm" variant="ghost" onClick={() => setPending({ kind: 'delete-promo', promo: p })}>
+                          Delete
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
         {families.map(({ tier, onSale, drafts, older }) => (
@@ -106,7 +273,7 @@ export default function GuildPlans() {
 
               {onSale ? (
                 <div className="space-y-3">
-                  <GuildPlanCard plan={onSale} />
+                  <GuildPlanCard plan={onSale} promo={promoOverlayForPlan(onSale, livePromo)} />
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                     <div className="text-sm text-[#5E574C]">
                       {members(onSale.active_members)} on this version
@@ -199,11 +366,23 @@ export default function GuildPlans() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setPending(null)} disabled={working}>Keep as is</Button>
             <Button
-              variant={pending?.kind === 'on-sale' ? 'default' : 'destructive'}
+              variant={pending?.kind === 'on-sale' || pending?.kind === 'resume-promo' ? 'default' : 'destructive'}
               onClick={confirmPending}
               disabled={working}
             >
-              {working ? 'Working…' : pending?.kind === 'on-sale' ? 'Put on sale' : pending?.kind === 'delete' ? 'Delete draft' : 'Take off sale'}
+              {working
+                ? 'Working…'
+                : pending?.kind === 'on-sale'
+                  ? 'Put on sale'
+                  : pending?.kind === 'delete'
+                    ? 'Delete draft'
+                    : pending?.kind === 'pause-promo'
+                      ? 'Pause sale'
+                      : pending?.kind === 'resume-promo'
+                        ? 'Resume sale'
+                        : pending?.kind === 'delete-promo'
+                          ? 'Delete sale'
+                          : 'Take off sale'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -221,6 +400,39 @@ function PendingDialog({
   families: { tier: GuildTier; onSale: AdminGuildPlan | null }[];
   onSaleCount: number;
 }) {
+  if (pending.kind === 'pause-promo') {
+    return (
+      <>
+        <DialogHeader><DialogTitle className="sg">Pause {pending.promo.name}?</DialogTitle></DialogHeader>
+        <p className="text-sm text-[#5E574C]">
+          Regular plan prices will return on the website, MCP, and Admin within a minute. Anyone who already bought during this sale keeps their price and start date.
+        </p>
+      </>
+    );
+  }
+
+  if (pending.kind === 'resume-promo') {
+    return (
+      <>
+        <DialogHeader><DialogTitle className="sg">Resume {pending.promo.name}?</DialogTitle></DialogHeader>
+        <p className="text-sm text-[#5E574C]">
+          This sale will go back live immediately for its scheduled dates ({promoWindowText(pending.promo)}).
+        </p>
+      </>
+    );
+  }
+
+  if (pending.kind === 'delete-promo') {
+    return (
+      <>
+        <DialogHeader><DialogTitle className="sg">Delete {pending.promo.name}?</DialogTitle></DialogHeader>
+        <p className="text-sm text-[#5E574C]">
+          Nobody has bought under this sale yet, so deleting it is safe.
+        </p>
+      </>
+    );
+  }
+
   const { plan } = pending;
   const current = families.find((f) => f.tier === plan.tier)?.onSale ?? null;
 

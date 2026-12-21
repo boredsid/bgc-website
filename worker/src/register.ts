@@ -13,7 +13,7 @@ import {
   releaseClaims,
   type ClaimedPass,
 } from './replay-pass-claims';
-import { getActiveMembership } from './guild';
+import { eventDateIst, getActiveMembership } from './guild';
 import { benefitsFromPlan } from './guild-plans';
 import { clashMessage, findEventClash } from './event-clash';
 import {
@@ -171,7 +171,9 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
     .eq('phone', phone)
     .maybeSingle();
 
-  const member = existingUser ? await getActiveMembership(supabase, existingUser.id) : null;
+  const member = existingUser
+    ? await getActiveMembership(supabase, existingUser.id, { onDate: eventDateIst(event.date) })
+    : null;
 
   if (event.guild_path_exclusive && !member) {
     return jsonResponse({ success: false, error: 'guild_path_required' }, 403);

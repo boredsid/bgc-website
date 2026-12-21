@@ -56,4 +56,54 @@ describe('lookup-phone membership', () => {
     const out = await lookup([]);
     expect(out.membership).toMatchObject({ isMember: false, tier: null, discount: null, label: null, benefits: null });
   });
+
+  it('checks membership expiry against the event date when event_id is provided', async () => {
+    let checkedDate: string | null = null;
+    (getSupabase as any).mockReturnValue({
+      from: (table: string) => {
+        if (table === 'users') {
+          return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { id: 'U1', name: 'Ana', email: 'a@b.c', is_community_host: false }, error: null }) }) }) };
+        }
+        if (table === 'events') {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({ data: { date: '2027-01-04T13:00:00Z', replay_pass_free: false }, error: null }),
+                neq: async () => ({ data: [], error: null }),
+              }),
+            }),
+          };
+        }
+        if (table === 'registrations') {
+          const chain: any = { eq: () => chain, neq: async () => ({ data: [], error: null }) };
+          return { select: () => chain };
+        }
+        if (table === 'guild_path_members') {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  gte: (_col: string, val: string) => {
+                    checkedDate = val;
+                    // Membership expiring Dec 31 is filtered out by expires_at >= '2027-01-04'
+                    const all = [row(V2.adventurer, { expires_at: '2026-12-31' })];
+                    return { order: async () => ({ data: all.filter((m) => m.expires_at >= val), error: null }) };
+                  },
+                }),
+              }),
+            }),
+          };
+        }
+        return { select: () => ({ eq: () => ({ neq: async () => ({ data: [], error: null }) }) }) };
+      },
+    });
+
+    const out: any = await handleLookupPhone(
+      new Request('http://x/api/lookup-phone', { method: 'POST', body: JSON.stringify({ phone: '9876543210', event_id: 'E-jan' }) }),
+      {} as any,
+    ).then((r) => r.json());
+
+    expect(checkedDate).toBe('2027-01-04');
+    expect(out.membership.isMember).toBe(false);
+  });
 });

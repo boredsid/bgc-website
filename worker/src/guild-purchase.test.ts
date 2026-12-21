@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('./supabase', () => ({ getSupabase: vi.fn() }));
 vi.mock('./email', () => ({ sendGuildPurchaseEmail: vi.fn(async () => undefined) }));
@@ -12,6 +12,7 @@ import { sendGuildPurchaseEmail } from './email';
 import { applyCreditsToTotal } from './credits';
 import { handleGuildPurchase } from './guild-purchase';
 import { ORIGINAL, V2 } from './guild-plans.test-fixtures';
+import type { GuildPromo } from './guild-promos';
 
 const env = { SUPABASE_URL: 'x', SUPABASE_SERVICE_KEY: 'x', UPI_ID: 'bgc@upi', BGC_SITE_URL: 'https://boardgamecompany.in' } as any;
 const ctx = { waitUntil: (p: Promise<unknown>) => p } as any;
@@ -19,10 +20,27 @@ const ctx = { waitUntil: (p: Promise<unknown>) => p } as any;
 const ALL = [ORIGINAL.initiate, ORIGINAL.adventurer, ORIGINAL.guildmaster, V2.initiate, V2.adventurer, V2.pathfinder, V2.guildmaster];
 let inserted: any = null;
 
-function setup(plans = ALL) {
+function setup(plans = ALL, activePromo: GuildPromo | null = null) {
   inserted = null;
   (getSupabase as any).mockReturnValue({
     from: (table: string) => {
+      if (table === 'guild_promos') {
+        return {
+          select: () => ({
+            eq: () => ({
+              lte: () => ({
+                gte: () => ({
+                  order: () => ({
+                    limit: () => ({
+                      maybeSingle: async () => ({ data: activePromo, error: null }),
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        };
+      }
       if (table === 'guild_plans') {
         return {
           select: () => {
@@ -72,6 +90,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2027-01-31T06:00:00Z'));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('handleGuildPurchase', () => {
@@ -140,5 +162,57 @@ describe('handleGuildPurchase', () => {
     const body: any = await (await buy({ plan_id: V2.initiate.id, expected_price_inr: 999 })).json();
     expect(body.amount).toBe(499);
     expect(inserted.amount).toBe(499);
+  });
+
+  it('applies an active Holiday Sale discount and defers starts_at to Jan 1', async () => {
+    vi.setSystemTime(new Date('2026-12-22T10:00:00Z'));
+    const holiday: GuildPromo = {
+      id: 'promo-holiday',
+      name: 'Holiday Sale',
+      banner_text: null,
+      discount_mode: 'percent',
+      discount_percent: 20,
+      tier_prices_inr: {},
+      membership_starts_at: '2027-01-01',
+      starts_at: '2026-12-21T00:00:00+05:30',
+      ends_at: '2026-12-31T23:59:59+05:30',
+      is_active: true,
+    };
+    setup(ALL, holiday);
+    (applyCreditsToTotal as any).mockResolvedValueOnce({ creditsApplied: 200, finalAmount: 1799 });
+
+    const res = await buy({
+      plan_id: V2.adventurer.id,
+      expected_price_inr: 1999,
+      expected_starts_at: '2027-01-01',
+    });
+    expect(res.status).toBe(200);
+    expect(applyCreditsToTotal).toHaveBeenCalledWith(expect.anything(), 'U1', 1999);
+    expect(inserted).toMatchObject({
+      tier: 'adventurer',
+      plan_id: V2.adventurer.id,
+      promo_id: 'promo-holiday',
+      promo_discount_inr: 500,
+      amount: 1799,
+      credits_applied: 200,
+      starts_at: '2027-01-01',
+      expires_at: '2027-04-01',
+    });
+  });
+
+  it('returns 409 plan_changed if the Holiday Sale ended between page load and submit', async () => {
+    vi.setSystemTime(new Date('2027-01-01T00:05:00+05:30'));
+    setup(ALL, null);
+    const res = await buy({
+      plan_id: V2.adventurer.id,
+      expected_price_inr: 1999,
+      expected_starts_at: '2027-01-01',
+    });
+    expect(res.status).toBe(409);
+    const body: any = await res.json();
+    expect(body.code).toBe('plan_changed');
+    expect(body.plan.price_inr).toBe(2499);
+    expect(body.promo).toBeNull();
+    expect(inserted).toBeNull();
   });
 });

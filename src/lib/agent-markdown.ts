@@ -115,8 +115,15 @@ export async function libraryMarkdown(db: Supabase): Promise<string> {
 interface GuildPlanCard {
   name: string;
   price_label: string;
+  original_price_label?: string | null;
+  discount_label?: string | null;
   period_label: string;
   benefits: string[];
+}
+
+interface GuildPromoInfo {
+  name: string;
+  banner_text: string;
 }
 
 /**
@@ -127,16 +134,24 @@ interface GuildPlanCard {
 export async function guildPathMarkdown(workerUrl: string): Promise<string> {
   const res = await fetch(`${workerUrl}/api/guild-plans`);
   if (!res.ok) throw new Error(`Worker ${res.status}`);
-  const { plans, footnote } = (await res.json()) as { plans: GuildPlanCard[]; footnote: string | null };
+  const { plans, footnote, promo } = (await res.json()) as {
+    plans: GuildPlanCard[];
+    footnote: string | null;
+    promo?: GuildPromoInfo | null;
+  };
 
-  const sections = plans.map((p) =>
-    [`## ${p.name} — ${p.price_label} / ${p.period_label}`, ...p.benefits.map((b) => `- ${b}`)].join('\n'),
-  );
+  const sections = plans.map((p) => {
+    const pricePart = p.original_price_label
+      ? `${p.price_label} (regularly ${p.original_price_label}${p.discount_label ? `, ${p.discount_label}` : ''})`
+      : p.price_label;
+    return [`## ${p.name} — ${pricePart} / ${p.period_label}`, ...p.benefits.map((b) => `- ${b}`)].join('\n');
+  });
 
   return [
     frontmatter('Guild Path — Board Game Company', 'BGC Guild Path membership plans and prices', '/guild-path'),
     '# Guild Path',
     'Play every BGC event free, bring a friend along, and save on REPLAY passes.',
+    ...(promo ? [`> **${promo.name}:** ${promo.banner_text}`] : []),
     ...sections,
     ...(footnote ? [footnote] : []),
     `Join at ${SITE}/guild-path, or ask WhatsApp https://wa.me/919606598024.`,

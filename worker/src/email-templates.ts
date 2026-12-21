@@ -9,6 +9,7 @@ import {
   type BudgetBand,
   type Venue,
 } from './corporate-enquiry-options';
+import { currentBangaloreDate } from './finance-date';
 
 export interface PaymentReceiptInfo {
   payment_id: string;
@@ -57,6 +58,8 @@ export interface GuildPurchaseEmailPayload {
   period_months: number;
   starts_at: string;
   expires_at: string;
+  /** Optional override for whether to highlight `starts_at` in the email. */
+  starts_in_future?: boolean;
   total_amount: number;
   upi: {
     id: string;
@@ -494,7 +497,11 @@ export function buildGuildEmailHtml(payload: GuildPurchaseEmailPayload): string 
   const totalAmount = payload.total_amount;
   const upi = payload.upi;
   const expiresStr = formatLongIstDate(payload.expires_at);
-  const periodLabel = periodMonths + ' month' + (periodMonths === 1 ? '' : 's') + ' · valid until ' + expiresStr;
+  const showStart = payload.starts_in_future ?? Boolean(payload.starts_at && payload.starts_at > currentBangaloreDate());
+  const startsStr = showStart && payload.starts_at ? formatLongIstDate(payload.starts_at) : null;
+  const periodLabel = startsStr
+    ? periodMonths + ' month' + (periodMonths === 1 ? '' : 's') + ' · starts ' + startsStr + ' · valid until ' + expiresStr
+    : periodMonths + ' month' + (periodMonths === 1 ? '' : 's') + ' · valid until ' + expiresStr;
   const totalLine = '₹' + totalAmount;
   const paymentBlock = paymentBlockHtml(
     totalAmount,

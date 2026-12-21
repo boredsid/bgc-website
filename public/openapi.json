@@ -297,6 +297,14 @@
                 "name": { "type": "string" },
                 "price_inr": { "type": "integer" },
                 "price_label": { "type": "string", "examples": ["₹4,999"] },
+                "original_price_inr": { "type": ["integer", "null"], "description": "Regular list price when a site-wide sale discounts this plan." },
+                "original_price_label": { "type": ["string", "null"] },
+                "discount_inr": { "type": "integer", "description": "Rupees saved under the active site-wide sale (0 when none)." },
+                "discount_label": { "type": ["string", "null"], "examples": ["20% OFF", "Save ₹500"] },
+                "starts_at": { "type": ["string", "null"], "format": "date", "description": "Deferred IST start date when validity starts in the future; null when it starts immediately." },
+                "starts_label": { "type": ["string", "null"], "examples": ["1 Jan 2027"] },
+                "expires_at_preview": { "type": ["string", "null"], "format": "date" },
+                "expires_label_preview": { "type": ["string", "null"], "examples": ["1 Apr 2027"] },
                 "term_months": { "type": "integer" },
                 "period_label": { "type": "string", "examples": ["6 months"] },
                 "color": { "type": "string" },
@@ -308,7 +316,27 @@
               "required": ["id", "tier", "name", "price_inr", "term_months", "benefits"]
             }
           },
-          "footnote": { "type": ["string", "null"] }
+          "footnote": { "type": ["string", "null"] },
+          "promo": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string", "format": "uuid" },
+                  "name": { "type": "string" },
+                  "banner_text": { "type": "string" },
+                  "discount_mode": { "enum": ["percent", "custom_prices"] },
+                  "discount_percent": { "type": ["integer", "null"] },
+                  "ends_at": { "type": "string", "format": "date-time" },
+                  "ends_label": { "type": "string" },
+                  "membership_starts_at": { "type": ["string", "null"], "format": "date" },
+                  "membership_starts_label": { "type": ["string", "null"] }
+                },
+                "required": ["id", "name", "banner_text", "discount_mode", "ends_at", "ends_label"]
+              },
+              { "type": "null" }
+            ]
+          }
         },
         "required": ["plans", "footnote"]
       },

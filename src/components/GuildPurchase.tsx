@@ -22,6 +22,14 @@ export interface Plan {
   name: string;
   price_inr: number;
   price_label: string;
+  original_price_inr?: number | null;
+  original_price_label?: string | null;
+  discount_inr?: number;
+  discount_label?: string | null;
+  starts_at?: string | null;
+  starts_label?: string | null;
+  expires_at_preview?: string | null;
+  expires_label_preview?: string | null;
   term_months: number;
   period_label: string;
   color: string;
@@ -29,9 +37,22 @@ export interface Plan {
   benefits: string[];
 }
 
+export interface Promo {
+  id: string;
+  name: string;
+  banner_text: string;
+  discount_mode: 'percent' | 'custom_prices';
+  discount_percent: number | null;
+  ends_at: string;
+  ends_label: string;
+  membership_starts_at: string | null;
+  membership_starts_label: string | null;
+}
+
 interface PlansResponse {
   plans: Plan[];
   footnote: string | null;
+  promo?: Promo | null;
 }
 
 type Step = 'idle' | 'form' | 'payment' | 'checkout_pending' | 'verifying' | 'success';
@@ -76,6 +97,7 @@ const LG_COLUMNS: Record<number, string> = {
 export default function GuildPurchase() {
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [footnote, setFootnote] = useState<string | null>(null);
+  const [promo, setPromo] = useState<Promo | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [step, setStep] = useState<Step>('idle');
   const [paymentMode, setPaymentMode] = useState<'razorpay' | 'manual_upi'>('manual_upi');
@@ -112,6 +134,7 @@ export default function GuildPurchase() {
         if (cancelled) return;
         setPlans(data.plans);
         setFootnote(data.footnote);
+        setPromo(data.promo ?? null);
       })
       .catch(() => { if (!cancelled) setLoadFailed(true); });
     return () => { cancelled = true; };
@@ -230,6 +253,7 @@ export default function GuildPurchase() {
           email,
           plan_id: selectedTier.id,
           expected_price_inr: selectedTier.price_inr,
+          expected_starts_at: selectedTier.starts_at ?? null,
           source: getSource(),
           channel: 'web',
         }),
@@ -238,6 +262,7 @@ export default function GuildPurchase() {
       const data = await res.json();
       if (res.status === 409 && data.code === 'plan_changed') {
         if (data.plan) setSelectedTier(data.plan);
+        if ('promo' in data) setPromo(data.promo ?? null);
         setError(
           directSubmit
             ? (data.error || 'This plan changed since the page loaded. Please check the updated price and try again.')
@@ -294,14 +319,21 @@ export default function GuildPurchase() {
       const fresh = await fetchPlans();
       setPlans(fresh.plans);
       setFootnote(fresh.footnote);
+      setPromo(fresh.promo ?? null);
       const current = fresh.plans.find((p) => p.tier === selectedTier.tier) ?? null;
       if (!current) {
         setError(`${selectedTier.name} isn't on sale any more. Close this and pick another plan.`);
         return;
       }
-      if (current.id !== selectedTier.id || current.price_inr !== selectedTier.price_inr) {
+      if (
+        current.id !== selectedTier.id
+        || current.price_inr !== selectedTier.price_inr
+        || (current.starts_at ?? null) !== (selectedTier.starts_at ?? null)
+      ) {
         setSelectedTier(current);
-        setNotice(`${current.name} has just changed — it's now ${current.price_label} for ${current.period_label}. Check the details, then continue.`);
+        setNotice(
+          `${current.name} has just changed — it's now ${current.price_label} for ${current.period_label}${current.starts_label ? ` (starts ${current.starts_label})` : ''}. Check the details, then continue.`,
+        );
         return;
       }
       activePlan = current;
@@ -388,6 +420,43 @@ export default function GuildPurchase() {
 
   return (
     <>
+      {promo && (
+        <div
+          className="card-brutal max-w-4xl mx-auto mb-8 p-5 md:p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4"
+          style={{ background: '#1A1A1A', color: '#FFFFFF', boxShadow: '6px 6px 0 #F47B20' }}
+          role="region"
+          aria-label={promo.name}
+        >
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className="inline-block font-heading font-bold text-xs uppercase tracking-[0.14em] px-3 py-1 rounded-full"
+                style={{ background: '#FFD166', color: '#1A1A1A' }}
+              >
+                {promo.name}
+              </span>
+              <span className="text-xs font-heading font-semibold uppercase tracking-wider text-white/70">
+                Ends {promo.ends_label}
+              </span>
+            </div>
+            <p className="font-heading font-bold text-lg md:text-xl text-white m-0 leading-snug">
+              {promo.banner_text}
+            </p>
+            {promo.membership_starts_label && (
+              <p className="text-xs md:text-sm text-white/75 m-0">
+                Your validity clock starts on <strong className="text-[#FFD166]">{promo.membership_starts_label}</strong>, and you can already book upcoming events right after joining.
+              </p>
+            )}
+          </div>
+          <div
+            className="shrink-0 self-start md:self-center text-xs font-heading font-bold uppercase tracking-wider px-3.5 py-2 rounded-xl"
+            style={{ background: '#F47B20', color: '#FFFFFF', border: '2px solid #FFF8E7' }}
+          >
+            No code needed
+          </div>
+        </div>
+      )}
+
       {/* Plan cards */}
       <div className={`grid grid-cols-1 md:grid-cols-2 ${LG_COLUMNS[count]} gap-6 mx-auto`} aria-busy={plans === null}>
         {plans === null &&
@@ -419,8 +488,23 @@ export default function GuildPurchase() {
               </div>
             )}
             <div className="p-7 flex flex-col flex-1">
-              <span className="pill pill-black mb-4 self-start">{plan.name}</span>
-              <div className="flex flex-wrap items-baseline gap-x-1 mb-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                <span className="pill pill-black">{plan.name}</span>
+                {plan.discount_label && (
+                  <span
+                    className="inline-block font-heading font-bold text-xs uppercase tracking-wider px-2.5 py-1 rounded-full"
+                    style={{ background: '#1A1A1A', color: '#FFD166' }}
+                  >
+                    {plan.discount_label}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-baseline gap-x-2 mb-4">
+                {plan.original_price_label && (
+                  <span className="font-heading font-semibold text-lg line-through text-[#1A1A1A]/50">
+                    {plan.original_price_label}
+                  </span>
+                )}
                 <span className="font-heading font-bold text-4xl">{plan.price_label}</span>
                 <span className="text-sm text-[#1A1A1A]/70">/ {plan.period_label}</span>
               </div>
@@ -551,6 +635,8 @@ export default function GuildPurchase() {
       {step === 'success' && (
         <SuccessModal
           tierName={selectedTier?.name || 'Guild Path'}
+          startsLabel={selectedTier?.starts_label ?? null}
+          expiresLabel={selectedTier?.expires_label_preview ?? null}
           instantActivated={instantActivated}
           receipt={receipt}
           onClose={closeModal}
@@ -621,13 +707,37 @@ function FormModal({
 
         <div className="p-8">
           <div className="mb-6">
-            <span className="pill pill-black inline-block mb-2">{tier.name}</span>
+            <div className="flex flex-wrap items-center gap-2 mb-2">
+              <span className="pill pill-black">{tier.name}</span>
+              {tier.discount_label && (
+                <span
+                  className="inline-block font-heading font-bold text-xs uppercase tracking-wider px-2.5 py-0.5 rounded-full"
+                  style={{ background: '#FFD166', color: '#1A1A1A', border: '2px solid #1A1A1A' }}
+                >
+                  {tier.discount_label}
+                </span>
+              )}
+            </div>
             <h2 className="font-heading font-bold text-2xl" style={{ letterSpacing: '-0.5px' }}>
               Join the Guild
             </h2>
-            <p className="text-sm text-[#1A1A1A]/60 mt-1">
-              {tier.price_label} / {tier.period_label}
+            <p className="text-sm text-[#1A1A1A]/70 mt-1 flex flex-wrap items-baseline gap-1.5">
+              {tier.original_price_label && (
+                <span className="line-through text-[#1A1A1A]/45">{tier.original_price_label}</span>
+              )}
+              <span className="font-semibold text-[#1A1A1A]">{tier.price_label}</span>
+              <span>/ {tier.period_label}</span>
             </p>
+            {tier.starts_label && (
+              <div
+                className="mt-3 rounded-xl px-3.5 py-2.5 text-xs leading-snug"
+                style={{ background: '#FFF8E7', border: '2px solid #1A1A1A' }}
+              >
+                <strong>Validity starts {tier.starts_label}</strong>
+                {tier.expires_label_preview ? ` (valid until ${tier.expires_label_preview})` : ''}.
+                {' '}You can already use your membership to book upcoming events.
+              </div>
+            )}
           </div>
 
           <form onSubmit={onSubmit} className="flex flex-col gap-4">
@@ -701,7 +811,9 @@ function FormModal({
             {finalAmount > 0 && (
               <p className="text-center text-xs text-[#1A1A1A]/60 leading-relaxed m-0">
                 {paymentMode === 'razorpay'
-                  ? 'Secured by Razorpay · UPI, Cards & Netbanking. Instant activation on payment.'
+                  ? (tier.starts_label
+                      ? `Secured by Razorpay · UPI, Cards & Netbanking. Confirmed on payment; validity starts ${tier.starts_label}.`
+                      : 'Secured by Razorpay · UPI, Cards & Netbanking. Instant activation on payment.')
                   : 'Pay via UPI in the next step.'}{' '}
                 See <a href="/terms" className="underline text-[#1A1A1A]/80">Terms</a> &amp;{' '}
                 <a href="/refund-policy" className="underline text-[#1A1A1A]/80">Refund Policy</a>.
@@ -716,11 +828,15 @@ function FormModal({
 
 function SuccessModal({
   tierName,
+  startsLabel,
+  expiresLabel,
   instantActivated,
   receipt,
   onClose,
 }: {
   tierName: string;
+  startsLabel: string | null;
+  expiresLabel: string | null;
   instantActivated: boolean;
   receipt: VerifiedReceipt | null;
   onClose: () => void;
@@ -754,8 +870,12 @@ function SuccessModal({
         </h2>
         <p className="text-[#1A1A1A]/80 mb-5 text-sm leading-relaxed">
           {instantActivated
-            ? 'Your Guild Path membership is now active! Your benefits apply automatically next time you register for an event.'
-            : "We'll confirm your membership shortly. You'll receive the benefits once your payment is verified."}
+            ? startsLabel
+              ? `Your Guild Path membership is confirmed! Validity runs from ${startsLabel}${expiresLabel ? ` to ${expiresLabel}` : ''}, and your benefits already apply when booking upcoming events.`
+              : 'Your Guild Path membership is now active! Your benefits apply automatically next time you register for an event.'
+            : startsLabel
+              ? `We'll confirm your membership shortly. Validity runs from ${startsLabel}${expiresLabel ? ` to ${expiresLabel}` : ''}.`
+              : "We'll confirm your membership shortly. You'll receive the benefits once your payment is verified."}
         </p>
         {receipt && (
           <div

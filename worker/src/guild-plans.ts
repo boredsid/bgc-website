@@ -1,4 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { currentBangaloreDate } from './finance-date';
+import {
+  formatShortIstDate,
+  pricePlanWithPromo,
+  toPublicPromo,
+  type GuildPromo,
+  type PublicPromo,
+} from './guild-promos';
 
 /**
  * Guild Path plans (migration 030, Guild Path v2).
@@ -262,7 +270,10 @@ export function periodLabel(months: number | null): string {
  * never disagree with what the plan charges. Mirrored by hand in
  * admin/src/lib/guildPlan.ts for the editor's live preview.
  */
-export function planBenefitLines(plan: GuildPlan, opts: { capLine?: boolean } = {}): string[] {
+export function planBenefitLines(
+  plan: GuildPlan,
+  opts: { capLine?: boolean; deferredStartLabel?: string | null } = {},
+): string[] {
   const lines: string[] = [];
   if (plan.event_discount_percent > 0) {
     lines.push(`Flat ${plan.event_discount_percent}% off every event (excluding REPLAY)`);
@@ -281,7 +292,13 @@ export function planBenefitLines(plan: GuildPlan, opts: { capLine?: boolean } = 
   if (opts.capLine && plan.seat_discount_cap_inr !== null) {
     lines.push(`Covers tickets up to ${formatInr(plan.seat_discount_cap_inr)} per event, cover charges included`);
   }
-  lines.push(plan.term_months === null ? 'Never expires' : `Valid for ${periodLabel(plan.term_months)}`);
+  if (plan.term_months === null) {
+    lines.push('Never expires');
+  } else if (opts.deferredStartLabel) {
+    lines.push(`Valid for ${periodLabel(plan.term_months)} (starts ${opts.deferredStartLabel})`);
+  } else {
+    lines.push(`Valid for ${periodLabel(plan.term_months)}`);
+  }
   return lines;
 }
 
@@ -305,8 +322,24 @@ export interface PublicPlan {
   id: string;
   tier: GuildTier;
   name: string;
+  /** Effective price the buyer pays now (after any active site-wide promo). */
   price_inr: number;
   price_label: string;
+  /** Regular list price when a promo discounts this plan; null otherwise. */
+  original_price_inr: number | null;
+  original_price_label: string | null;
+  /** Rupees saved under the active promo (0 when no discount). */
+  discount_inr: number;
+  /** Short badge like "20% OFF" or "Save ₹500", or null when not discounted. */
+  discount_label: string | null;
+  /** Deferred start date (`YYYY-MM-DD`, IST) when validity starts in the future; null otherwise. */
+  starts_at: string | null;
+  /** Formatted deferred start date (e.g. "1 Jan 2027"), or null. */
+  starts_label: string | null;
+  /** Expected expiry date (`YYYY-MM-DD`, IST) when purchased now. */
+  expires_at_preview: string | null;
+  /** Formatted expected expiry date (e.g. "1 Apr 2027"), or null. */
+  expires_label_preview: string | null;
   term_months: number;
   period_label: string;
   color: string;
@@ -316,24 +349,42 @@ export interface PublicPlan {
   seat_discount_cap_inr: number | null;
 }
 
-export function publicPlans(plans: GuildPlan[]): { plans: PublicPlan[]; footnote: string | null } {
+export function publicPlans(
+  plans: GuildPlan[],
+  promo: GuildPromo | null = null,
+  todayIst = currentBangaloreDate(),
+): { plans: PublicPlan[]; footnote: string | null; promo: PublicPromo | null } {
   const footnote = planFootnote(plans);
+  const publicPromo = toPublicPromo(promo, todayIst);
   return {
-    plans: plans.map((p) => ({
-      id: p.id,
-      tier: p.tier,
-      name: p.name,
-      price_inr: p.price_inr,
-      price_label: formatInr(p.price_inr),
-      term_months: p.term_months ?? 0,
-      period_label: periodLabel(p.term_months),
-      color: p.color,
-      badge: p.badge,
-      benefits: planBenefitLines(p, { capLine: footnote === null }),
-      replay_discount_percent: p.replay_discount_percent,
-      seat_discount_cap_inr: p.seat_discount_cap_inr,
-    })),
+    plans: plans.map((p) => {
+      const pricing = pricePlanWithPromo(p, promo, todayIst);
+      const deferredStartLabel = pricing.deferred_start ? formatShortIstDate(pricing.starts_at) : null;
+      return {
+        id: p.id,
+        tier: p.tier,
+        name: p.name,
+        price_inr: pricing.price_inr,
+        price_label: formatInr(pricing.price_inr),
+        original_price_inr: pricing.discount_inr > 0 ? pricing.list_price_inr : null,
+        original_price_label: pricing.discount_inr > 0 ? formatInr(pricing.list_price_inr) : null,
+        discount_inr: pricing.discount_inr,
+        discount_label: pricing.discount_label,
+        starts_at: pricing.deferred_start ? pricing.starts_at : null,
+        starts_label: deferredStartLabel,
+        expires_at_preview: pricing.expires_at,
+        expires_label_preview: pricing.expires_at ? formatShortIstDate(pricing.expires_at) : null,
+        term_months: p.term_months ?? 0,
+        period_label: periodLabel(p.term_months),
+        color: p.color,
+        badge: p.badge,
+        benefits: planBenefitLines(p, { capLine: footnote === null, deferredStartLabel }),
+        replay_discount_percent: p.replay_discount_percent,
+        seat_discount_cap_inr: p.seat_discount_cap_inr,
+      };
+    }),
     footnote,
+    promo: publicPromo,
   };
 }
 

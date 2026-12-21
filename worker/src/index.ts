@@ -72,6 +72,7 @@ import { handleAdminLookupPhone } from './admin/lookup-phone';
 import { handleManualRegister } from './admin/register-manual';
 import { handleListGuildMembers, handleGetGuildMember, handleCreateGuildMember, handleUpdateGuildMember } from './admin/guild-members';
 import { handleListGuildPlans, handleUpdateGuildPlan, handleSetGuildPlanOnSale, handleDeleteGuildPlan } from './admin/guild-plans';
+import { handleListGuildPromos, handleCreateGuildPromo, handleUpdateGuildPromo, handleDeleteGuildPromo } from './admin/guild-promos';
 import { handleListLeads, handleUpdateLead, handleExportLeads } from './admin/leads';
 import {
   handleListPromos,
@@ -567,6 +568,18 @@ export default {
               if (!planId && request.method === 'GET') adminResponse = await handleListGuildPlans(env);
               else if (planId && request.method === 'PATCH') adminResponse = await handleUpdateGuildPlan(planId, request, env, gate.admin.email);
               else if (planId && request.method === 'DELETE') adminResponse = await handleDeleteGuildPlan(planId, env);
+              else adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
+            }
+          }
+
+          if (!adminResponse) {
+            const guildPromoMatch = url.pathname.match(/^\/api\/admin\/guild-promos(?:\/([^/]+))?$/);
+            if (guildPromoMatch) {
+              const promoId = guildPromoMatch[1];
+              if (!promoId && request.method === 'GET') adminResponse = await handleListGuildPromos(env);
+              else if (!promoId && request.method === 'POST') adminResponse = await handleCreateGuildPromo(request, env, gate.admin.email);
+              else if (promoId && request.method === 'PATCH') adminResponse = await handleUpdateGuildPromo(promoId, request, env, gate.admin.email);
+              else if (promoId && request.method === 'DELETE') adminResponse = await handleDeleteGuildPromo(promoId, env);
               else adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
             }
           }

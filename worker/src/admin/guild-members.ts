@@ -3,6 +3,7 @@ import { getSupabase } from '../supabase';
 import { jsonResponse, sanitizeEmail, sanitizeName, sanitizePhone } from '../validation';
 import { cancelGuildMembershipCore } from '../cancel';
 import { addMonthsClamped, adminPlanLabel, PLAN_COLUMNS, tagAlongsRemaining, type GuildPlan } from '../guild-plans';
+import { fetchActiveGuildPromo, pricePlanWithPromo } from '../guild-promos';
 import { COMMUNITY_HOST_SOURCE } from '../guild';
 import { applyCreditsToTotal, recordCreditEvent } from '../credits';
 import { isRazorpayEnabled } from '../razorpay';
@@ -12,7 +13,7 @@ import { currentBangaloreDate } from '../finance-date';
 import { isAbandonedCheckoutGuildMember } from '../lead-steps';
 import { releaseExpiredPaymentHolds } from '../payment-holds';
 
-const MEMBER_SELECT = `*, users:user_id(name, phone, email), plan:guild_plans(${PLAN_COLUMNS})`;
+const MEMBER_SELECT = `*, users:user_id(name, phone, email), plan:guild_plans(${PLAN_COLUMNS}), promo:guild_promos(id, name)`;
 
 /** The plan as the admin tool shows it, with its label and term. */
 function adminPlan(plan: GuildPlan | null | undefined) {
@@ -99,6 +100,9 @@ export async function handleListGuildMembers(url: URL, env: Env): Promise<Respon
     email_error: m.email_error ?? null,
     plan_id: m.plan_id ?? null,
     plan: adminPlan(m.plan),
+    promo_id: m.promo_id ?? null,
+    promo_name: m.promo?.name ?? null,
+    promo_discount_inr: m.promo_discount_inr ?? 0,
     payment_account_id: m.payment_account_id ?? null,
     paid_at: m.paid_at ?? null,
     payment_method: m.payment_method ?? null,
@@ -166,6 +170,8 @@ export async function handleGetGuildMember(id: string, env: Env): Promise<Respon
       email_error: m.email_error ?? null,
       tag_alongs_remaining: m.plan ? tagAlongsRemaining(m.plan, m.plus_ones_used) : null,
       plan_id: m.plan_id ?? null, plan: adminPlan(m.plan),
+      promo_id: m.promo_id ?? null, promo_name: m.promo?.name ?? null,
+      promo_discount_inr: m.promo_discount_inr ?? 0,
       payment_account_id: m.payment_account_id ?? null, paid_at: m.paid_at ?? null,
       payment_method: m.payment_method ?? null, payment_recorded_by: m.payment_recorded_by ?? null,
       user_name: m.users?.name ?? null, user_phone: m.users?.phone ?? '', user_email: m.users?.email ?? null,
@@ -315,6 +321,7 @@ export async function handleCreateGuildMember(
     email?: string;
     plan_id?: string;
     starts_at?: string;
+    apply_promo?: boolean;
     create_payment_link?: boolean;
     status?: 'pending' | 'paid';
     payment_account_id?: string | null;
@@ -341,22 +348,29 @@ export async function handleCreateGuildMember(
     return jsonResponse({ error: 'Choose a Guild plan.' }, 400);
   }
 
-  const startsAt = body.starts_at && /^\d{4}-\d{2}-\d{2}$/.test(body.starts_at)
-    ? body.starts_at
-    : currentBangaloreDate();
-
   const supabase = getSupabase(env);
-  const { data: planRow, error: planErr } = await supabase
-    .from('guild_plans')
-    .select(PLAN_COLUMNS)
-    .eq('id', body.plan_id)
-    .maybeSingle();
+  const now = new Date();
+  const todayIst = currentBangaloreDate(now);
+  const [planRes, activePromo] = await Promise.all([
+    supabase
+      .from('guild_plans')
+      .select(PLAN_COLUMNS)
+      .eq('id', body.plan_id)
+      .maybeSingle(),
+    body.apply_promo === false ? Promise.resolve(null) : fetchActiveGuildPromo(supabase, now),
+  ]);
+  const { data: planRow, error: planErr } = planRes;
 
   if (planErr) return jsonResponse({ error: 'Could not load that plan.' }, 500);
   const plan = planRow as unknown as GuildPlan | null;
   if (!plan || plan.kind !== 'member' || !plan.on_sale) {
     return jsonResponse({ error: 'Pick a plan that is currently on sale.' }, 400);
   }
+
+  const pricing = pricePlanWithPromo(plan, activePromo, todayIst);
+  const startsAt = body.starts_at && /^\d{4}-\d{2}-\d{2}$/.test(body.starts_at)
+    ? body.starts_at
+    : pricing.starts_at;
 
   const months = plan.term_months ?? 1;
   const expiresAt = addMonthsClamped(startsAt, months);
@@ -385,7 +399,7 @@ export async function handleCreateGuildMember(
     userId = newUser.id;
   }
 
-  const { creditsApplied, finalAmount } = await applyCreditsToTotal(supabase, userId, plan.price_inr);
+  const { creditsApplied, finalAmount } = await applyCreditsToTotal(supabase, userId, pricing.price_inr);
   const amount = finalAmount;
 
   const wantsLink = body.create_payment_link === true && amount > 0;
@@ -422,6 +436,9 @@ export async function handleCreateGuildMember(
     plan_id: plan.id,
     amount,
     credits_applied: creditsApplied,
+    ...(pricing.promo_applied && activePromo
+      ? { promo_id: activePromo.id, promo_discount_inr: pricing.discount_inr }
+      : {}),
     status: targetStatus,
     starts_at: startsAt,
     expires_at: expiresAt,
@@ -527,6 +544,9 @@ export async function handleCreateGuildMember(
         tag_alongs_remaining: m.plan ? tagAlongsRemaining(m.plan, m.plus_ones_used ?? 0) : null,
         plan_id: m.plan_id ?? null,
         plan: adminPlan(m.plan),
+        promo_id: m.promo_id ?? null,
+        promo_name: m.promo?.name ?? null,
+        promo_discount_inr: m.promo_discount_inr ?? 0,
         user_name: m.users?.name ?? name,
         user_phone: m.users?.phone ?? phone,
         user_email: m.users?.email ?? email,

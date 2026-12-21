@@ -243,6 +243,13 @@ describe('Guild purchase email', () => {
     );
   });
 
+  it('highlights the deferred start date when validity begins in the future', () => {
+    const html = buildGuildEmailHtml(
+      guildPayload({ starts_at: '2027-01-01', expires_at: '2027-04-01', starts_in_future: true }),
+    );
+    expect(html).toContain('>3 months · starts 1 January 2027 · valid until 1 April 2027</div>');
+  });
+
   it('asks for payment only when something is owed', () => {
     expect(buildGuildEmailHtml(guildPayload())).toContain('Amount: ₹1500');
     const free = buildGuildEmailHtml(guildPayload({ total_amount: 0 }));

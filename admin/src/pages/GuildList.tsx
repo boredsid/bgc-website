@@ -6,7 +6,7 @@ import { CancelBookingDialog } from '@/components/CancelBookingDialog';
 import { PageHeader, FilterPills, InitialsAvatar, StatusChip } from '@/components/fr';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { useRevalidate } from '@/lib/revalidate';
-import { memberPlanShort } from '@/lib/guildPlan';
+import { formatInr, memberPlanShort, todayIstYmd } from '@/lib/guildPlan';
 import { copyWhatsAppBroadcast, whatsappDirectUrl } from '@/lib/whatsapp';
 import type { GuildMember } from '@/lib/types';
 
@@ -74,7 +74,7 @@ export default function GuildList() {
   useEffect(() => { refresh(); }, [refresh]);
   useRevalidate(refresh);
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayIstYmd();
 
   const buckets = useMemo(() => {
     const paid = members.filter(
@@ -258,7 +258,11 @@ export default function GuildList() {
                         {memberPlanShort(m)}
                       </StatusChip>
                       <span className="text-xs text-[#5E574C]">
-                        {m.never_expires ? 'never expires' : `till ${monthYear(m.expires_at)}`}
+                        {m.never_expires
+                          ? 'never expires'
+                          : m.starts_at > today
+                            ? `starts ${shortDate(m.starts_at)} · till ${monthYear(m.expires_at)}`
+                            : `till ${monthYear(m.expires_at)}`}
                       </span>
                     </div>
                   </div>
@@ -308,7 +312,13 @@ export default function GuildList() {
                             {memberPlanShort(m)}
                           </StatusChip>
                         </td>
-                        <td className="text-sm text-[#5E574C]">{shortDate(m.starts_at)}</td>
+                        <td className="text-sm text-[#5E574C]">
+                          {m.starts_at > today ? (
+                            <span className="font-medium text-[#1F5048]">Starts {shortDate(m.starts_at)}</span>
+                          ) : (
+                            shortDate(m.starts_at)
+                          )}
+                        </td>
                         <td className={endingSoon ? 'text-sm font-bold text-[#9A3F05]' : 'text-sm text-[#1A1A1A]'}>
                           {m.never_expires
                             ? 'Never'
@@ -370,6 +380,17 @@ export default function GuildList() {
                         : `₹${selectedMember.amount.toLocaleString('en-IN')} · ${selectedMember.payment_provider === 'razorpay' ? 'Razorpay' : (selectedMember.payment_method?.toUpperCase() || 'UPI')}`}
                     </span>
                   </div>
+                  {(selectedMember.promo_name || (selectedMember.promo_discount_inr ?? 0) > 0) && (
+                    <div className="flex justify-between gap-3">
+                      <span className="text-[#5E574C]">Sale</span>
+                      <span className="font-semibold text-[#1F5048] text-right">
+                        {selectedMember.promo_name || 'Promo'}
+                        {(selectedMember.promo_discount_inr ?? 0) > 0
+                          ? ` (−${formatInr(selectedMember.promo_discount_inr!)})`
+                          : ''}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between gap-3">
                     <span className="text-[#5E574C]">Covers</span>
                     <span className="font-semibold text-[#1A1A1A] text-right">

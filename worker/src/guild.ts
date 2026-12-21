@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { compareMemberships, planOfMembership, PLAN_COLUMNS, type GuildPlan } from './guild-plans';
+import { currentBangaloreDate } from './finance-date';
 
 /**
  * Far-future expiry stamped on memberships that never lapse (community hosts).
@@ -59,27 +60,47 @@ export function pickBestMembership<T extends MembershipRow>(rows: T[] | null | u
   return candidates.reduce((best, row) => (compareMemberships(row, best) > 0 ? row : best));
 }
 
+/** Current Bangalore calendar date (`YYYY-MM-DD`). */
 export function today(): string {
-  return new Date().toISOString().split('T')[0];
+  return currentBangaloreDate();
 }
+
+/** Bangalore calendar date (`YYYY-MM-DD`) of an event timestamp, falling back to today IST. */
+export function eventDateIst(dateIso: string | null | undefined): string {
+  if (!dateIso) return today();
+  const d = new Date(dateIso);
+  if (Number.isNaN(d.getTime())) return today();
+  return currentBangaloreDate(d);
+}
+
+const DEFAULT_MEMBERSHIP_COLUMNS =
+  `id, tier, expires_at, plus_ones_used, never_expires, source, plan_id, plan:guild_plans(${PLAN_COLUMNS})`;
 
 /**
  * The Guild Path membership currently in force for a user, or null.
  *
- * Single source of truth for the paid + unexpired + best-tier rule. Callers that
- * need extra columns can pass `columns`; the defaults cover pricing.
+ * Single source of truth for the paid + unexpired + best-tier rule.
+ * For event bookings and event-scoped lookups, pass `{ onDate: eventDateIst(event.date) }`
+ * so a membership applies whenever `expires_at >= eventDate` (allowing early
+ * bookings for future events while blocking memberships that expire before the
+ * event date).
  */
 export async function getActiveMembership(
   supabase: SupabaseClient,
   userId: string,
-  columns = `id, tier, expires_at, plus_ones_used, never_expires, source, plan_id, plan:guild_plans(${PLAN_COLUMNS})`,
+  options?: string | { columns?: string; onDate?: string },
 ): Promise<MembershipWithPlan | null> {
+  const columns = typeof options === 'string'
+    ? options
+    : (options?.columns ?? DEFAULT_MEMBERSHIP_COLUMNS);
+  const onDate = typeof options === 'object' && options?.onDate ? options.onDate : today();
+
   const { data } = await supabase
     .from('guild_path_members')
     .select(columns)
     .eq('user_id', userId)
     .eq('status', 'paid')
-    .gte('expires_at', today())
+    .gte('expires_at', onDate)
     .order('expires_at', { ascending: false });
 
   return pickBestMembership(data as unknown as MembershipRow[] | null);

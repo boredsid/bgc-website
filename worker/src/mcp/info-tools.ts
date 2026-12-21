@@ -5,6 +5,7 @@ import { sanitizePhone } from '../validation';
 import { getUserBalance } from '../credits';
 import { getActiveMembership } from '../guild';
 import { fetchPlansOnSale, publicPlans, tagAlongsRemaining } from '../guild-plans';
+import { fetchActiveGuildPromo } from '../guild-promos';
 import { ToolError } from './types';
 
 const getCommunityLinks: McpTool = {
@@ -29,16 +30,34 @@ const getGuildInfo: McpTool = {
   handler: async (_args, env) => {
     let shown;
     try {
-      shown = publicPlans(await fetchPlansOnSale(getSupabase(env)));
+      const supabase = getSupabase(env);
+      const [plans, promo] = await Promise.all([
+        fetchPlansOnSale(supabase),
+        fetchActiveGuildPromo(supabase),
+      ]);
+      shown = publicPlans(plans, promo);
     } catch {
       throw new ToolError(`Couldn't load the Guild Path plans right now — they're listed at ${COMMUNITY.website}/guild-path.`);
     }
     return {
+      ...(shown.promo
+        ? {
+            active_promo: {
+              name: shown.promo.name,
+              summary: shown.promo.banner_text,
+              ends_at: shown.promo.ends_at,
+              membership_starts_at: shown.promo.membership_starts_at,
+            },
+          }
+        : {}),
       tiers: shown.plans.map((p) => ({
         key: p.tier,
         name: p.name,
         price_inr: p.price_inr,
+        ...(p.original_price_inr !== null ? { original_price_inr: p.original_price_inr } : {}),
+        ...(p.discount_label ? { discount_label: p.discount_label } : {}),
         period: p.period_label,
+        ...(p.starts_at ? { starts_at: p.starts_at, expires_at_preview: p.expires_at_preview } : {}),
         benefits: p.benefits,
         badge: p.badge,
       })),

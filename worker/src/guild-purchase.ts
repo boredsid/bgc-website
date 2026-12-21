@@ -20,6 +20,8 @@ import {
   tierName,
   type GuildPlan,
 } from './guild-plans';
+import { currentBangaloreDate } from './finance-date';
+import { fetchActiveGuildPromo, pricePlanWithPromo, toPublicPromo } from './guild-promos';
 
 const WEB_HOLD_TTL_MS = 15 * 60_000;
 const MCP_LINK_TTL_MS = 2 * 60 * 60_000;
@@ -47,6 +49,7 @@ export async function handleGuildPurchase(
     tier?: string;
     plan_id?: string;
     expected_price_inr?: number;
+    expected_starts_at?: string | null;
     source?: string;
     channel?: 'web' | 'mcp';
   }>();
@@ -63,6 +66,9 @@ export async function handleGuildPurchase(
 
   const source = sanitizeSource(body.source);
   const supabase = getSupabase(env);
+  const now = new Date();
+  const todayIst = currentBangaloreDate(now);
+  const activePromo = await fetchActiveGuildPromo(supabase, now);
 
   let plan: GuildPlan | null;
   if (typeof body.plan_id === 'string' && body.plan_id) {
@@ -75,16 +81,21 @@ export async function handleGuildPurchase(
     if (error) return jsonResponse({ error: 'Could not load that plan' }, 500);
     const chosen = data as unknown as GuildPlan | null;
     if (!chosen) return jsonResponse({ error: 'That plan no longer exists.' }, 400);
-    const priceChanged = typeof body.expected_price_inr === 'number' && body.expected_price_inr !== chosen.price_inr;
-    if (!chosen.on_sale || priceChanged) {
+    const chosenPricing = pricePlanWithPromo(chosen, activePromo, todayIst);
+    const priceChanged = typeof body.expected_price_inr === 'number' && body.expected_price_inr !== chosenPricing.price_inr;
+    const expectedStart = typeof body.expected_starts_at === 'string' && body.expected_starts_at ? body.expected_starts_at : null;
+    const currentDeferredStart = chosenPricing.deferred_start ? chosenPricing.starts_at : null;
+    const startChanged = 'expected_starts_at' in body && expectedStart !== currentDeferredStart;
+    if (!chosen.on_sale || priceChanged || startChanged) {
       const current = await fetchPlanOnSale(supabase, chosen.tier).catch(() => null);
-      const shown = current ? publicPlans([current]).plans[0] : null;
+      const shown = current ? publicPlans([current], activePromo, todayIst).plans[0] : null;
       return jsonResponse({
         error: shown
-          ? `${shown.name} has changed since this page loaded — it's now ${shown.price_label} for ${shown.period_label}.`
+          ? `${shown.name} has changed since this page loaded — it's now ${shown.price_label} for ${shown.period_label}${shown.starts_label ? ` (starts ${shown.starts_label})` : ''}.`
           : `${chosen.name} isn't on sale right now.`,
         code: 'plan_changed',
         plan: shown,
+        promo: toPublicPromo(activePromo, todayIst),
       }, 409);
     }
     plan = chosen;
@@ -96,7 +107,8 @@ export async function handleGuildPurchase(
 
   const tier = plan.tier;
   const months = plan.term_months ?? 1;
-  let amount = plan.price_inr;
+  const pricing = pricePlanWithPromo(plan, activePromo, todayIst);
+  let amount = pricing.price_inr;
 
   // Upsert user — find by phone, update or insert
   const { data: existingUser } = await supabase
@@ -126,11 +138,13 @@ export async function handleGuildPurchase(
     userId = newUser.id;
   }
 
-  // Calendar months, clamped to month-end (31 Jan + 1 month = 28/29 Feb).
-  const startsAt = new Date().toISOString().split('T')[0];
-  const expiresAt = addMonthsClamped(startsAt, months);
+  // Calendar months in Bangalore time (IST), clamped to month-end
+  // (31 Jan + 1 month = 28/29 Feb). Deferred when an active promo sets a
+  // future `membership_starts_at` (e.g. Jan 1 during a December holiday sale).
+  const startsAt = pricing.starts_at;
+  const expiresAt = pricing.expires_at ?? addMonthsClamped(startsAt, months);
 
-  // Apply user credits against the membership price
+  // Apply user credits against the effective (post-promo) membership price
   const { creditsApplied, finalAmount } = await applyCreditsToTotal(supabase, userId, amount);
   amount = finalAmount;
 
@@ -152,6 +166,9 @@ export async function handleGuildPurchase(
       plan_id: plan.id,
       amount,
       credits_applied: creditsApplied,
+      ...(pricing.promo_applied && activePromo
+        ? { promo_id: activePromo.id, promo_discount_inr: pricing.discount_inr }
+        : {}),
       status: initialStatus,
       starts_at: startsAt,
       expires_at: expiresAt,

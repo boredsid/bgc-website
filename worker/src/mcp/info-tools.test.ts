@@ -29,9 +29,26 @@ describe('get_community_links', () => {
   });
 });
 
-function plansOnSaleMock(plans: unknown[] | null) {
+function plansOnSaleMock(plans: unknown[] | null, promo: unknown = null) {
   return {
     from: (table: string) => {
+      if (table === 'guild_promos') {
+        return {
+          select: () => ({
+            eq: () => ({
+              lte: () => ({
+                gte: () => ({
+                  order: () => ({
+                    limit: () => ({
+                      maybeSingle: async () => ({ data: promo, error: null }),
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        };
+      }
       if (table !== 'guild_plans') throw new Error(`unexpected table ${table}`);
       return {
         select: () => ({
@@ -57,6 +74,41 @@ describe('get_guild_info', () => {
     expect(byKey.initiate.period).toBe('1 month');
     expect(out.note).toBe('All tiers are applicable for a maximum ticket price of ₹1,000 per event and are inclusive of cover charges.');
     expect(out.purchase_url).toBe('https://boardgamecompany.in/guild-path');
+  });
+
+  it('surfaces active site-wide promo discounts and deferred start dates', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-22T10:00:00Z'));
+      (getSupabase as any).mockReturnValue(
+        plansOnSaleMock([V2.adventurer], {
+          id: 'promo-holiday',
+          name: 'Holiday Sale',
+          banner_text: null,
+          discount_mode: 'percent',
+          discount_percent: 20,
+          tier_prices_inr: {},
+          membership_starts_at: '2027-01-01',
+          starts_at: '2026-12-21T00:00:00+05:30',
+          ends_at: '2026-12-31T23:59:59+05:30',
+          is_active: true,
+        }),
+      );
+      const out = await tool('get_guild_info').handler({}, env, ctx) as any;
+      expect(out.active_promo).toMatchObject({
+        name: 'Holiday Sale',
+        membership_starts_at: '2027-01-01',
+      });
+      expect(out.tiers[0]).toMatchObject({
+        price_inr: 1999,
+        original_price_inr: 2499,
+        discount_label: '20% OFF',
+        starts_at: '2027-01-01',
+        expires_at_preview: '2027-04-01',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('points at the website when the plans cannot be loaded', async () => {
