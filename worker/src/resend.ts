@@ -44,6 +44,7 @@ export async function sendViaResend(
     from: EMAIL_FROM,
     to: email.to,
     subject: email.subject,
+    ...(email.replyTo && email.replyTo.length > 0 ? { reply_to: email.replyTo } : {}),
     ...(email.html !== undefined ? { html: email.html } : {}),
     ...(email.text !== undefined ? { text: email.text } : {}),
     ...(email.attachments ? { attachments: email.attachments } : {}),

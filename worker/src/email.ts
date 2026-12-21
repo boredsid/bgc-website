@@ -3,6 +3,8 @@ import type { Env } from './index';
 import {
   renderAdminPaymentAlertEmail,
   renderBookingSeatsCancelledEmail,
+  renderCorporateEnquiryAckEmail,
+  renderCorporateEnquiryAlertEmail,
   renderDdSubmissionEmail,
   renderEventRegistrationEmail,
   renderGuildPurchaseEmail,
@@ -11,6 +13,7 @@ import {
   renderWaitlistEmail,
   type AdminPaymentAlertPayload,
   type BookingSeatsCancelledEmailPayload,
+  type CorporateEnquiryEmailInfo,
   type DdSubmissionEmailPayload,
   type EventEmailPayload,
   type GuildPurchaseEmailPayload,
@@ -46,7 +49,9 @@ type EmailType =
   | 'payment_refund'
   | 'booking_seats_cancelled'
   | 'manual_payment_receipt'
-  | 'admin_payment_alert';
+  | 'admin_payment_alert'
+  | 'corporate_enquiry_alert'
+  | 'corporate_enquiry_ack';
 
 // The Resend API key, trimmed (a pasted secret can carry a trailing newline,
 // which would make every request's Authorization header invalid).
@@ -229,4 +234,38 @@ export async function sendDdSubmissionEmail(
   env: Env,
 ): Promise<void> {
   await deliver('dd_submission', () => renderDdSubmissionEmail(payload), env);
+}
+
+function splitEmails(list: string | undefined): string[] {
+  return (list ?? '')
+    .split(',')
+    .map((e) => e.trim())
+    .filter(Boolean);
+}
+
+/** Tell the team about a new /corporate enquiry. Goes to CORPORATE_ENQUIRY_EMAILS, else ADMIN_EMAILS. */
+export async function sendCorporateEnquiryAlertEmail(
+  enquiry: CorporateEnquiryEmailInfo,
+  env: Env,
+): Promise<void> {
+  const override = splitEmails(env.CORPORATE_ENQUIRY_EMAILS);
+  const recipients = override.length > 0 ? override : splitEmails(env.ADMIN_EMAILS);
+  if (recipients.length === 0) {
+    console.warn('[email] no recipients for corporate enquiry alert');
+    return;
+  }
+  await deliver('corporate_enquiry_alert', () => renderCorporateEnquiryAlertEmail({ to: recipients, enquiry }), env);
+}
+
+/** Thank the person who sent a /corporate enquiry, with the pitch deck link. */
+export async function sendCorporateEnquiryAckEmail(
+  enquiry: CorporateEnquiryEmailInfo,
+  env: Env,
+): Promise<void> {
+  const site = (env.BGC_SITE_URL || 'https://boardgamecompany.in').replace(/\/$/, '');
+  await deliver(
+    'corporate_enquiry_ack',
+    () => renderCorporateEnquiryAckEmail({ to: enquiry.email, enquiry, deck_url: `${site}/bgc-corporate-deck.pdf` }),
+    env,
+  );
 }

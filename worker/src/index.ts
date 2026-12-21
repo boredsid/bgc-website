@@ -5,6 +5,7 @@ import { handleEventSpots } from './event-spots';
 import { handleGuildPurchase } from './guild-purchase';
 import { handleLead } from './lead';
 import { handleDdSubmit } from './dd-submit';
+import { handleCorporateEnquiry } from './corporate-enquiry';
 import { handleWaitlist } from './waitlist';
 import { handleGuildStatus } from './guild-status';
 import { handleGuildPlans } from './guild-plans-public';
@@ -97,6 +98,7 @@ import {
   handleDeleteCorporateEvent,
   handleUploadCorporateLogo,
 } from './admin/corporate-events';
+import { handleListCorporateEnquiries, handleUpdateCorporateEnquiry } from './admin/corporate-enquiries';
 import { handleSummary } from './admin/summary';
 import { handleSearch } from './admin/search';
 import { handleLog } from './admin/log';
@@ -170,6 +172,8 @@ export interface Env {
   EVENT_PHOTOS_FOLDER_ID: string;
   DD_SUBMISSION_EMAILS?: string;
   DD_DEADLINE?: string;
+  // Comma-separated recipients for new /corporate enquiry alerts; falls back to ADMIN_EMAILS.
+  CORPORATE_ENQUIRY_EMAILS?: string;
   // "razorpay" enables online Razorpay checkout/links; unset or "manual_upi" falls back to legacy UPI.
   PAYMENT_MODE?: string;
   RAZORPAY_KEY_ID?: string;
@@ -257,6 +261,8 @@ export default {
         response = await handleLead(request, env);
       } else if (url.pathname === '/api/dd-submit' && request.method === 'POST') {
         response = await handleDdSubmit(request, env, ctx);
+      } else if (url.pathname === '/api/corporate-enquiry' && request.method === 'POST') {
+        response = await handleCorporateEnquiry(request, env, ctx);
       } else if (url.pathname === '/api/waitlist' && request.method === 'POST') {
         response = await handleWaitlist(request, env, ctx);
       } else if (url.pathname === '/api/guild-status' && request.method === 'POST') {
@@ -619,6 +625,16 @@ export default {
               else if (!corpId && request.method === 'POST') adminResponse = await handleCreateCorporateEvent(request, env);
               else if (corpId && request.method === 'PATCH') adminResponse = await handleUpdateCorporateEvent(corpId, request, env);
               else if (corpId && request.method === 'DELETE') adminResponse = await handleDeleteCorporateEvent(corpId, env);
+              else adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
+            }
+          }
+
+          if (!adminResponse) {
+            const enquiryMatch = url.pathname.match(/^\/api\/admin\/corporate-enquiries(?:\/([^/]+))?$/);
+            if (enquiryMatch) {
+              const enquiryId = enquiryMatch[1];
+              if (!enquiryId && request.method === 'GET') adminResponse = await handleListCorporateEnquiries(url, env);
+              else if (enquiryId && request.method === 'PATCH') adminResponse = await handleUpdateCorporateEnquiry(enquiryId, request, env);
               else adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
             }
           }

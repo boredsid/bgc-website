@@ -41,6 +41,7 @@ export const ADMIN_ACTION_ROUTES: readonly AdminActionRoute[] = [
   { route: '/events', defaultLabel: 'Open Upcoming Events', whenToUse: 'Edit an upcoming event, capacity, questions, or guest admins' },
   { route: '/events/past', defaultLabel: 'Open Past Events', whenToUse: 'Edit a past event or add a Google Photos link' },
   { route: '/events/corporate', defaultLabel: 'Open Corporate Showcase', whenToUse: 'Add or edit corporate showcase events and company logos' },
+  { route: '/events/corporate/enquiries', defaultLabel: 'Open Corporate Enquiries', whenToUse: 'Follow up on or update the stage of enquiries from the /corporate form' },
   { route: '/events/tournaments/new', defaultLabel: 'Create a tournament', whenToUse: 'Create a new tournament for an event' },
   { route: '/events/tournaments', defaultLabel: 'Open Tournaments', whenToUse: 'Manage tournament rosters, rounds, pairings, or enter table scores' },
   { route: '/people/everyone', defaultLabel: 'Open People', whenToUse: 'Add or edit a person, adjust store credits, or update profile notes' },

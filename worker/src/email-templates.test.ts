@@ -6,11 +6,14 @@ import {
   escapeHtml,
   formatEventWhen,
   renderBookingSeatsCancelledEmail,
+  renderCorporateEnquiryAckEmail,
+  renderCorporateEnquiryAlertEmail,
   renderDdSubmissionEmail,
   renderEventRegistrationEmail,
   renderGuildPurchaseEmail,
   renderWaitlistEmail,
   type BookingSeatsCancelledEmailPayload,
+  type CorporateEnquiryEmailInfo,
   type EventEmailPayload,
   type GuildPurchaseEmailPayload,
   type WaitlistEmailPayload,
@@ -348,5 +351,64 @@ describe('renderBookingSeatsCancelledEmail', () => {
     }));
     expect(none.html).not.toContain('refund');
     expect(none.html).not.toContain('Store Credit');
+  });
+});
+
+describe('corporate enquiry emails', () => {
+  const enquiry: CorporateEnquiryEmailInfo = {
+    id: 'enq-1',
+    name: 'Priya Rao',
+    company: 'Acme <Labs>',
+    email: 'priya@acme.com',
+    phone: '9845031207',
+    team_size: 40,
+    preferred_month: '2027-02-01',
+    venue: 'our_office',
+    budget_band: '50k_1l',
+    message: 'Quarterly offsite.',
+    source: 'outreach-jan27',
+  };
+
+  it('alerts the team in plain text with a reply-to and a WhatsApp link', () => {
+    const email = renderCorporateEnquiryAlertEmail({ to: ['a@example.com'], enquiry });
+    expect(email.to).toEqual(['a@example.com']);
+    expect(email.replyTo).toEqual(['priya@acme.com']);
+    expect(email.subject).toBe('[BGC Corporate] Acme <Labs> · 40 people · February 2027');
+    expect(email.html).toBeUndefined();
+    expect(email.text).toContain('Phone: 98450 31207');
+    expect(email.text).toContain('Where: At our office');
+    expect(email.text).toContain('Budget: ₹50,000 – ₹1 lakh');
+    expect(email.text).toContain('Came from: outreach-jan27');
+    expect(email.text).toContain('Message:\nQuarterly offsite.');
+    expect(email.text).toContain('https://wa.me/919845031207?text=Hi%20Priya');
+    expect(email.text).toContain('https://admin.boardgamecompany.in/events/corporate/enquiries');
+  });
+
+  it('says when there is no month, source or message', () => {
+    const email = renderCorporateEnquiryAlertEmail({
+      to: ['a@example.com'],
+      enquiry: { ...enquiry, preferred_month: null, source: null, message: null },
+    });
+    expect(email.subject).toContain('Not sure yet');
+    expect(email.text).toContain('Came from: Direct (no source tag)');
+    expect(email.text).not.toContain('Message:');
+  });
+
+  it('thanks the enquirer with escaped details and the deck link', () => {
+    const email = renderCorporateEnquiryAckEmail({
+      to: 'priya@acme.com',
+      enquiry,
+      deck_url: 'https://boardgamecompany.in/bgc-corporate-deck.pdf',
+    });
+    expect(email.to).toEqual(['priya@acme.com']);
+    expect(email.replyTo).toBeUndefined();
+    expect(email.subject).toBe('[BGC] We got your enquiry for Acme <Labs>');
+    expect(email.html).toContain('Thanks, Priya.');
+    expect(email.html).toContain('Acme &lt;Labs&gt;');
+    expect(email.html).not.toContain('Acme <Labs>');
+    expect(email.html).toContain('February 2027');
+    expect(email.html).toContain('href="https://boardgamecompany.in/bgc-corporate-deck.pdf"');
+    // The enquirer never sees internal tags.
+    expect(email.html).not.toContain('outreach-jan27');
   });
 });

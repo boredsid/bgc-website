@@ -1,6 +1,7 @@
 ---
 import Layout from '../layouts/Layout.astro';
 import CorporateShowcase from '../components/CorporateShowcase.tsx';
+import CorporateEnquiryForm from '../components/CorporateEnquiryForm.tsx';
 
 const WHATSAPP_URL =
   "https://wa.me/919606598024?text=" +
@@ -85,15 +86,17 @@ const steps = [
       </div>
 
       <div class="mt-8 flex flex-wrap gap-4">
-        <a href={WHATSAPP_URL} target="_blank" rel="noopener noreferrer" class="btn btn-primary no-underline">
-          Plan an event on WhatsApp →
+        <a href="#plan" class="btn btn-primary no-underline">
+          Plan your event →
         </a>
         <a
-          href={MAILTO_URL}
+          href={WHATSAPP_URL}
+          target="_blank"
+          rel="noopener noreferrer"
           class="btn no-underline"
           style="background: transparent; color: #FFFFFF; border: 4px solid #FFFFFF;"
         >
-          hello@boardgamecompany.in
+          WhatsApp us
         </a>
       </div>
       <a
@@ -130,6 +133,25 @@ const steps = [
     </div>
   </section>
 
+  <!-- Enquiry form -->
+  <section id="plan" class="py-14 md:py-20" style="scroll-margin-top: 80px;">
+    <div class="max-w-[1200px] mx-auto px-6 grid gap-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] items-start">
+      <div class="lg:sticky lg:top-28">
+        <span class="pill pill-black">Plan your event</span>
+        <h2 class="font-heading font-bold mt-4" style="font-size: clamp(1.8rem, 4vw, 2.8rem); letter-spacing: -1px;">
+          Tell us about your team.
+        </h2>
+        <p class="mt-4 text-base md:text-lg text-[#1A1A1A]/80 max-w-md">
+          A few details and we'll come back within one working day with a format, a game list and a price.
+        </p>
+        <p class="mt-6 text-sm text-[#1A1A1A]/70">
+          Prefer email? Write to <a href={MAILTO_URL} class="underline font-semibold text-[#1A1A1A]">hello@boardgamecompany.in</a>.
+        </p>
+      </div>
+      <CorporateEnquiryForm client:visible />
+    </div>
+  </section>
+
   <!-- Past + upcoming events (data-driven) -->
   <CorporateShowcase client:load section="events" />
 
@@ -146,11 +168,11 @@ const steps = [
         Tell us your headcount and a date — we'll take it from there.
       </p>
       <div class="mt-8 flex flex-wrap gap-4">
+        <a href="#plan" class="btn btn-black no-underline">
+          Plan your event
+        </a>
         <a href={WHATSAPP_URL} target="_blank" rel="noopener noreferrer" class="btn btn-black no-underline">
           WhatsApp us
-        </a>
-        <a href={MAILTO_URL} class="btn btn-black no-underline">
-          Email us
         </a>
         <a href={DECK_URL} target="_blank" rel="noopener" class="btn btn-secondary no-underline">
           Get the pitch deck

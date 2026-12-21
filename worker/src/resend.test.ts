@@ -90,6 +90,17 @@ describe('sendViaResend', () => {
     expect(body.attachments).toEqual([{ filename: 'script-1.json', content: 'e30=' }]);
   });
 
+  it('sends reply_to only when the email has one', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => json(200, { id: 're_r' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await sendViaResend('re_key', { to: ['a@example.com'], subject: 'S', text: 't', replyTo: ['p@acme.com'] }, 'corporate_enquiry_alert');
+    await sendViaResend('re_key', { to: ['a@example.com'], subject: 'S', text: 't', replyTo: [] }, 'corporate_enquiry_alert');
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).reply_to).toEqual(['p@acme.com']);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).not.toHaveProperty('reply_to');
+  });
+
   it('retries once after a 5xx with the same idempotency key', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(json(502, { name: 'internal_server_error', message: 'oops' }))

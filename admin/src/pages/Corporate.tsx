@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { fetchAdmin, ApiError, showApiError } from '@/lib/api';
 import type { CorporateEvent, CorporateEventCompany } from '@/lib/types';
@@ -303,10 +304,15 @@ export default function Corporate() {
         title="Corporate showcase"
         subtitle="What boardgamecompany.in/corporate shows: one logo tile per company, no dates."
         actions={
-          <Button onClick={startCreate}>
-            <Plus className="h-4 w-4" />
-            Add a company event
-          </Button>
+          <>
+            <Button asChild variant="outline">
+              <Link to="/events/corporate/enquiries">Enquiries</Link>
+            </Button>
+            <Button onClick={startCreate}>
+              <Plus className="h-4 w-4" />
+              Add a company event
+            </Button>
+          </>
         }
       />
 

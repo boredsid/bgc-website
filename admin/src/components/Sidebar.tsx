@@ -151,10 +151,18 @@ export default function Sidebar({ onOpenSearch, onNavigate }: Props) {
         </NavLink>
         <NavLink
           to="/events/corporate"
+          end
           onClick={onNavigate}
           className={({ isActive }) => subLinkClass(isActive)}
         >
           Corporate showcase
+        </NavLink>
+        <NavLink
+          to="/events/corporate/enquiries"
+          onClick={onNavigate}
+          className={({ isActive }) => subLinkClass(isActive)}
+        >
+          Corporate enquiries
         </NavLink>
 
         {/* People */}
