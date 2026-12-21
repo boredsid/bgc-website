@@ -6,13 +6,18 @@ import type {
   TournamentPlayerInput,
 } from '../types';
 
-function makePlayers(count: number, inactiveCount = 0): TournamentPlayerInput[] {
+function makePlayers(
+  count: number,
+  inactiveCount = 0,
+  hostCount = 0,
+): TournamentPlayerInput[] {
   const list: TournamentPlayerInput[] = [];
   for (let i = 1; i <= count; i++) {
     list.push({
       id: `p${String(i).padStart(3, '0')}`,
-      display_name: `Player ${i}`,
+      display_name: i <= hostCount ? `Host ${i}` : `Player ${i}`,
       is_active: true,
+      ...(i <= hostCount ? { is_community_host: true } : {}),
     });
   }
   for (let j = 1; j <= inactiveCount; j++) {
@@ -200,10 +205,14 @@ function assertValidSchedule(
     if (spread > computedMaxSpread) computedMaxSpread = spread;
   }
 
-  // Independently verify pairwise repeat metrics
+  // Independently verify pairwise repeat metrics & host co-seatings
+  const hostIds = new Set(activePlayers.filter((p) => p.is_community_host).map((p) => p.id));
   const pairCounts = new Map<string, number>();
+  let hostCoSeatings = 0;
   for (const occ of tableOccupants.values()) {
+    let hostsAtTable = 0;
     for (let i = 0; i < occ.length; i++) {
+      if (hostIds.has(occ[i])) hostsAtTable++;
       for (let j = i + 1; j < occ.length; j++) {
         const a = occ[i] < occ[j] ? occ[i] : occ[j];
         const b = occ[i] < occ[j] ? occ[j] : occ[i];
@@ -211,6 +220,7 @@ function assertValidSchedule(
         pairCounts.set(pk, (pairCounts.get(pk) ?? 0) + 1);
       }
     }
+    hostCoSeatings += (hostsAtTable * (hostsAtTable - 1)) / 2;
   }
   let totalRepeatPairings = 0;
   let maxPairMeetings = 0;
@@ -226,6 +236,7 @@ function assertValidSchedule(
   expect(schedule.metrics.max_table_spread).toBe(computedMaxSpread);
   expect(schedule.metrics.total_repeat_pairings).toBe(totalRepeatPairings);
   expect(schedule.metrics.max_pair_meetings).toBe(maxPairMeetings);
+  expect(schedule.metrics.host_co_seatings).toBe(hostCoSeatings);
   expect(schedule.metrics.solver_ms).toBeGreaterThanOrEqual(0);
 }
 
@@ -700,6 +711,193 @@ describe('Tabletop Tour — performance benchmarks', () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     assertValidSchedule(res.schedule, games, players);
+    expect(elapsed).toBeLessThan(15);
+  });
+});
+
+describe('Tabletop Tour — community host separation', () => {
+  const cfg = tabletopTourPlugin.defaultConfig();
+
+  function hostsPerTableByRound(
+    schedule: GeneratedSchedule,
+    players: readonly TournamentPlayerInput[],
+  ): Map<number, Map<number, number>> {
+    const hostIds = new Set(players.filter((p) => p.is_community_host).map((p) => p.id));
+    const byRound = new Map<number, Map<number, number>>();
+    for (const tbl of schedule.tables) {
+      let rMap = byRound.get(tbl.round_number);
+      if (!rMap) {
+        rMap = new Map();
+        byRound.set(tbl.round_number, rMap);
+      }
+      rMap.set(tbl.table_number, 0);
+    }
+    for (const asgn of schedule.assignments) {
+      if (!hostIds.has(asgn.player_id)) continue;
+      const rMap = byRound.get(asgn.round_number)!;
+      rMap.set(asgn.table_number, (rMap.get(asgn.table_number) ?? 0) + 1);
+    }
+    return byRound;
+  }
+
+  it('places 1 host per table across every round when H === T_r with 1 copy per game', () => {
+    // 4 games x 1 copy (max 4), 16 players, 4 hosts -> every table gets exactly 1 host
+    const games = [1, 2, 3, 4].map((i) => makeGame(i, { min_players: 4, max_players: 4, copies: 1 }));
+    const players = makePlayers(16, 0, 4);
+
+    for (const seed of [1, 42, 777, 9999]) {
+      const res = tabletopTourPlugin.generateSchedule(games, players, cfg, seed);
+      expect(res.ok).toBe(true);
+      if (!res.ok) continue;
+      assertValidSchedule(res.schedule, games, players);
+      expect(res.schedule.metrics.host_co_seatings).toBe(0);
+
+      const byRound = hostsPerTableByRound(res.schedule, players);
+      for (const rMap of byRound.values()) {
+        for (const h of rMap.values()) {
+          expect(h).toBe(1);
+        }
+      }
+    }
+  });
+
+  it('achieves 0 host overlaps AND 0 repeat tablemates across multi-copy tables', () => {
+    // 4 games x 2 copies (2-3p), 24 players = 8 tables/round, 6 hosts
+    const games = [1, 2, 3, 4].map((i) => makeGame(i, { min_players: 2, max_players: 3, copies: 2 }));
+    const players = makePlayers(24, 0, 6);
+
+    for (let seed = 1; seed <= 10; seed++) {
+      const res = tabletopTourPlugin.generateSchedule(games, players, cfg, seed * 3571);
+      expect(res.ok).toBe(true);
+      if (!res.ok) continue;
+      assertValidSchedule(res.schedule, games, players);
+      expect(res.schedule.metrics.host_co_seatings).toBe(0);
+      expect(res.schedule.metrics.total_repeat_pairings).toBe(0);
+    }
+  });
+
+  it('spreads hosts evenly when H > tables per round (exact theoretical minimum)', () => {
+    // 4 games x 1 copy (max 4), 16 players = 4 tables/round, 6 hosts
+    // Per round optimal split: [2, 2, 1, 1] -> 2 host pairs/round x 4 rounds = 8
+    const games = [1, 2, 3, 4].map((i) => makeGame(i, { min_players: 4, max_players: 4, copies: 1 }));
+    const players = makePlayers(16, 0, 6);
+
+    const res = tabletopTourPlugin.generateSchedule(games, players, cfg, 2026);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    assertValidSchedule(res.schedule, games, players);
+    expect(res.schedule.metrics.host_co_seatings).toBe(8);
+
+    const byRound = hostsPerTableByRound(res.schedule, players);
+    for (const rMap of byRound.values()) {
+      const counts = Array.from(rMap.values()).sort((a, b) => a - b);
+      expect(counts).toEqual([1, 1, 2, 2]);
+    }
+  });
+
+  it('hits the exact per-game Pigeonhole floor on heterogeneous games', () => {
+    // n=4, x=24, H=5 hosts:
+    // Game 1 (max 6, 1 copy): 4 total sessions -> 5 hosts must share 1 table once (1 pair)
+    // Games 2-4 (max 4, 2 copies): 8 total sessions each -> 0 host overlaps possible
+    const games = [
+      makeGame(1, { title: 'Heat', min_players: 4, max_players: 6, copies: 1 }),
+      makeGame(2, { title: 'Catan', min_players: 3, max_players: 4, copies: 2 }),
+      makeGame(3, { title: 'Azul', min_players: 2, max_players: 4, copies: 2 }),
+      makeGame(4, { title: 'Splendor', min_players: 2, max_players: 4, copies: 2 }),
+    ];
+    const players = makePlayers(24, 0, 5);
+
+    for (const seed of [11, 22, 33, 44]) {
+      const res = tabletopTourPlugin.generateSchedule(games, players, cfg, seed);
+      expect(res.ok).toBe(true);
+      if (!res.ok) continue;
+      assertValidSchedule(res.schedule, games, players);
+      expect(res.schedule.metrics.host_co_seatings).toBe(1);
+    }
+  });
+
+  it('handles sparse-round matrices ([8,8,8,0]) and multi-copy game spreading cleanly', () => {
+    // 4 games x 2 copies (3-4p), 24 players -> Phase 1 packs [8, 8, 8, 0] (6 tables/round, 3 active games/round)
+    const sparseGames = [1, 2, 3, 4].map((i) => makeGame(i, { min_players: 3, max_players: 4, copies: 2 }));
+    const players24 = makePlayers(24, 0, 4);
+    const resSparse = tabletopTourPlugin.generateSchedule(sparseGames, players24, cfg, 505);
+    expect(resSparse.ok).toBe(true);
+    if (resSparse.ok) {
+      assertValidSchedule(resSparse.schedule, sparseGames, players24);
+      expect(resSparse.schedule.metrics.host_co_seatings).toBe(0);
+      expect(resSparse.schedule.metrics.total_repeat_pairings).toBeLessThanOrEqual(10);
+    }
+
+    // 4 games x 2 copies (2-3p), 24 players -> [6, 6, 6, 6] (8 tables/round), 4 hosts -> 0 overlaps & 0 repeats
+    const denseGames = [1, 2, 3, 4].map((i) => makeGame(i, { min_players: 2, max_players: 3, copies: 2 }));
+    const resDense = tabletopTourPlugin.generateSchedule(denseGames, players24, cfg, 505);
+    expect(resDense.ok).toBe(true);
+    if (resDense.ok) {
+      assertValidSchedule(resDense.schedule, denseGames, players24);
+      expect(resDense.schedule.metrics.host_co_seatings).toBe(0);
+      expect(resDense.schedule.metrics.total_repeat_pairings).toBe(0);
+    }
+  });
+
+  it('handles n=1 multi-copy, 1-host, and all-host edge cases cleanly', () => {
+    const oneGame = [makeGame(1, { min_players: 3, max_players: 4, copies: 3 })];
+    const rSingle = tabletopTourPlugin.generateSchedule(oneGame, makePlayers(12, 0, 3), cfg, 7);
+    expect(rSingle.ok).toBe(true);
+    if (rSingle.ok) {
+      assertValidSchedule(rSingle.schedule, oneGame, makePlayers(12, 0, 3));
+      expect(rSingle.schedule.metrics.host_co_seatings).toBe(0);
+    }
+
+    const fourGames = [1, 2, 3, 4].map((i) => makeGame(i, { min_players: 3, max_players: 4, copies: 1 }));
+    const oneHost = makePlayers(12, 0, 1);
+    const rOne = tabletopTourPlugin.generateSchedule(fourGames, oneHost, cfg, 9);
+    expect(rOne.ok).toBe(true);
+    if (rOne.ok) {
+      assertValidSchedule(rOne.schedule, fourGames, oneHost);
+      expect(rOne.schedule.metrics.host_co_seatings).toBe(0);
+    }
+
+    const allHosts = makePlayers(12, 0, 12);
+    const rAll = tabletopTourPlugin.generateSchedule(fourGames, allHosts, cfg, 9);
+    expect(rAll.ok).toBe(true);
+    if (rAll.ok) {
+      assertValidSchedule(rAll.schedule, fourGames, allHosts);
+      // Phase 1 minimizes sessions: [4, 4, 4, 0] -> 3 tables of 4 per round -> 3 * C(4,2) * 4 = 72
+      expect(rAll.schedule.metrics.host_co_seatings).toBe(72);
+    }
+  });
+
+  it('stays deterministic per seed and diverse across seeds with hosts', () => {
+    const games = [1, 2, 3, 4].map((i) => makeGame(i, { min_players: 3, max_players: 4, copies: 2 }));
+    const players = makePlayers(24, 0, 6);
+
+    const a = tabletopTourPlugin.generateSchedule(games, players, cfg, 12345);
+    const b = tabletopTourPlugin.generateSchedule(games, players, cfg, 12345);
+    const c = tabletopTourPlugin.generateSchedule(games, players, cfg, 54321);
+    expect(a.ok && b.ok && c.ok).toBe(true);
+    if (!a.ok || !b.ok || !c.ok) return;
+
+    expect(a.schedule.assignments).toEqual(b.schedule.assignments);
+    expect(a.schedule.assignments).not.toEqual(c.schedule.assignments);
+    expect(a.schedule.metrics.host_co_seatings).toBe(0);
+    expect(c.schedule.metrics.host_co_seatings).toBe(0);
+  });
+
+  it('solves x=80, n=8 with 16 hosts fast (< 15ms) with 0 host overlaps and 0 repeats', () => {
+    const games = [1, 2, 3, 4, 5, 6, 7, 8].map((i) =>
+      makeGame(i, { min_players: 3, max_players: 4, copies: 4 }),
+    );
+    const players = makePlayers(80, 0, 16);
+
+    const t0 = performance.now();
+    const res = tabletopTourPlugin.generateSchedule(games, players, cfg, 8016);
+    const elapsed = performance.now() - t0;
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    assertValidSchedule(res.schedule, games, players);
+    expect(res.schedule.metrics.host_co_seatings).toBe(0);
+    expect(res.schedule.metrics.total_repeat_pairings).toBe(0);
     expect(elapsed).toBeLessThan(15);
   });
 });

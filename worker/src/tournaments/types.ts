@@ -176,6 +176,7 @@ export interface TournamentPlayerInput {
   is_active: boolean;
   user_id?: string | null;
   seed?: number | null;
+  is_community_host?: boolean;
 }
 
 export interface FeasibilityIssue {
@@ -204,6 +205,7 @@ export interface ScheduleMetrics {
   max_table_spread: number;
   total_repeat_pairings: number;
   max_pair_meetings: number;
+  host_co_seatings?: number;
   solver_ms: number;
 }
 

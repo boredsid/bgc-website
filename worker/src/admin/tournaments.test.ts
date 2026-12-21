@@ -117,6 +117,12 @@ function createFakeSupabase(initial: Partial<FakeDb> = {}, opts: MockOptions = {
         ? { payment_status: reg.payment_status, is_community_host: reg.is_community_host ?? false }
         : null;
     }
+    if ((table === 'tournament_players' || table === 'registrations') && selectStr.includes('user:users')) {
+      const user = db.users.find((u) => u.id === row.user_id);
+      out.user = user
+        ? { is_community_host: user.is_community_host ?? false }
+        : null;
+    }
     return out;
   }
 
@@ -1337,6 +1343,35 @@ describe('late joiners in a running Tabletop Tour', () => {
     expect(res.status).toBe(201);
     expect(calls).toBe(2);
   });
+
+  it('seats a late-joining community host walk-in onto a table without an existing host', async () => {
+    const { client, db } = runningTour();
+    // Mark p1 (seated at tb21 and tb31) as a community host, and add a walk-in host matched by phone.
+    db.users.push(
+      { id: 'u-host-1', phone: '9876500001', is_community_host: true },
+      { id: 'u-host-late', phone: '9876500002', is_community_host: true },
+    );
+    db.tournament_players[0].user_id = 'u-host-1';
+    // Make tb21 and tb31 emptier (size 2) than tb22 and tb32 (size 3) so a non-host would pick
+    // table 1 in both rounds, whereas a community host must pick table 2 to avoid sharing with p1.
+    db.tournament_table_players = db.tournament_table_players.filter(
+      (tp) => tp.id !== 'ttp-21-p4' && tp.id !== 'ttp-31-p4',
+    );
+    (getSupabase as any).mockReturnValue(client);
+
+    const res = await handleAddTournamentPlayer(
+      't1',
+      reqJson('/api/admin/tournaments/t1/players', 'POST', {
+        display_name: 'Host Maya',
+        phone: '9876500002',
+      }),
+      mockEnv(),
+    );
+    expect(res.status).toBe(201);
+    const body = await parseJson(res);
+    expect(body.player.is_community_host).toBe(true);
+    expect(body.seating.players[0].seats.map((s: any) => s.table_id)).toEqual(['tb22', 'tb32']);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1454,6 +1489,77 @@ describe('handleGenerateTournamentSchedule', () => {
     expect(Number.isInteger(generatedSeed)).toBe(true);
     expect(generatedSeed).toBeGreaterThanOrEqual(0);
     expect(generatedSeed).toBeLessThanOrEqual(2_147_483_647);
+  });
+
+  it('separates community hosts from both host seats and users.is_community_host, excluding +1 guests', async () => {
+    const dbMock = createFakeSupabase(
+      {
+        events: [{ id: 'e1', name: 'Event 1', date: '2026-12-10T14:00:00+05:30', end_date: null, is_all_day: false, venue_name: 'Venue', venue_area: 'Area', is_published: true }],
+        tournaments: [{ id: 't1', event_id: 'e1', name: 'Tour', format: 'tabletop_tour', status: 'draft', config: { min_score: 20, max_score: 80, bonus_multiplier: 1.5, bonus_points: 10 }, is_public: false, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' }],
+        games: [
+          { id: 'g1', title: 'Azul', player_count: '3-4', max_players: 4, complexity: 'light' },
+          { id: 'g2', title: 'Cascadia', player_count: '3-4', max_players: 4, complexity: 'light' },
+        ],
+        tournament_games: [
+          { id: 'tg1', tournament_id: 't1', game_id: 'g1', copies: 1, min_players: 3, max_players: 4, scoring_type: 'individual_vp', display_order: 0, created_at: '2026-12-01T00:00:00Z' },
+          { id: 'tg2', tournament_id: 't1', game_id: 'g2', copies: 1, min_players: 3, max_players: 4, scoring_type: 'individual_vp', display_order: 1, created_at: '2026-12-01T00:00:00Z' },
+        ],
+        users: [
+          { id: 'u-host-reg', is_community_host: true },
+          { id: 'u-host-walkin', is_community_host: true },
+          { id: 'u-regular', is_community_host: false },
+        ],
+        registrations: [
+          { id: 'reg-host', event_id: 'e1', user_id: 'u-host-reg', seats: 2, payment_status: 'confirmed', is_community_host: true },
+          { id: 'reg-reg', event_id: 'e1', user_id: 'u-regular', seats: 1, payment_status: 'confirmed', is_community_host: false },
+        ],
+        tournament_players: [
+          // Host 1 via host registration (seat 1)
+          { id: 'p1', tournament_id: 't1', user_id: 'u-host-reg', registration_id: 'reg-host', seat_index: 1, display_name: 'Host Sid', is_active: true, source: 'registration', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+          // +1 guest of Host Sid (seat 2) — must NOT be counted as a host
+          { id: 'p2', tournament_id: 't1', user_id: null, registration_id: 'reg-host', seat_index: 2, display_name: 'Host Sid +1', is_active: true, source: 'registration', created_at: '2026-12-01T00:01:00Z', updated_at: '2026-12-01T00:01:00Z' },
+          // Host 2 via walk-in linked to users.is_community_host = true
+          { id: 'p3', tournament_id: 't1', user_id: 'u-host-walkin', registration_id: null, seat_index: 1, display_name: 'Host Rhea', is_active: true, source: 'walk_in', created_at: '2026-12-01T00:02:00Z', updated_at: '2026-12-01T00:02:00Z' },
+          { id: 'p4', tournament_id: 't1', user_id: 'u-regular', registration_id: 'reg-reg', seat_index: 1, display_name: 'Player 4', is_active: true, source: 'registration', created_at: '2026-12-01T00:03:00Z', updated_at: '2026-12-01T00:03:00Z' },
+          { id: 'p5', tournament_id: 't1', user_id: null, registration_id: null, seat_index: 1, display_name: 'Player 5', is_active: true, source: 'walk_in', created_at: '2026-12-01T00:04:00Z', updated_at: '2026-12-01T00:04:00Z' },
+          { id: 'p6', tournament_id: 't1', user_id: null, registration_id: null, seat_index: 1, display_name: 'Player 6', is_active: true, source: 'walk_in', created_at: '2026-12-01T00:05:00Z', updated_at: '2026-12-01T00:05:00Z' },
+        ],
+      },
+      {
+        rpcHandler: (_fn, args, db) => {
+          db.tournaments[0].status = 'scheduled';
+          db.tournaments[0].schedule_seed = args.p_seed;
+          db.tournaments[0].schedule_metrics = args.p_metrics;
+          return { data: { rounds_created: args.p_rounds.length } };
+        },
+      },
+    );
+    (getSupabase as any).mockReturnValue(dbMock.client);
+
+    const res = await handleGenerateTournamentSchedule(
+      't1',
+      reqJson('/api/admin/tournaments/t1/generate', 'POST', { seed: 77 }),
+      mockEnv(),
+      'admin@bgc.in',
+    );
+    expect(res.status).toBe(200);
+    const data = await parseJson(res);
+    const byId = new Map<string, any>(data.players.map((p: any) => [p.id, p]));
+    expect(byId.get('p1').is_community_host).toBe(true);
+    expect(byId.get('p2').is_community_host).toBe(false);
+    expect(byId.get('p3').is_community_host).toBe(true);
+    expect(byId.get('p4').is_community_host).toBe(false);
+
+    // Exactly 2 hosts across 2 tables per round -> 0 host overlaps in every round!
+    const savedArgs = dbMock.rpcCalls[0].args;
+    expect(savedArgs.p_metrics.host_co_seatings).toBe(0);
+    for (const r of [1, 2]) {
+      const p1Table = savedArgs.p_assignments.find((a: any) => a.round_number === r && a.player_id === 'p1')?.table_number;
+      const p3Table = savedArgs.p_assignments.find((a: any) => a.round_number === r && a.player_id === 'p3')?.table_number;
+      expect(p1Table).toBeDefined();
+      expect(p3Table).toBeDefined();
+      expect(p1Table).not.toBe(p3Table);
+    }
   });
 });
 

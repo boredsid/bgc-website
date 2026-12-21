@@ -130,6 +130,7 @@ export interface TournamentTablePlayerRecord {
   player_id: string;
   display_name: string;
   is_active: boolean;
+  is_community_host: boolean;
   raw_vp: number | null;
   manual_rank: number | null;
   is_winner: boolean | null;
@@ -341,6 +342,14 @@ function normalizeSeedOrNull(value: unknown): number | null {
   return n !== null && Number.isInteger(n) && n >= 1 ? n : null;
 }
 
+function resolvePlayerIsHost(
+  seatIndex: number,
+  reg: { is_community_host?: boolean | null } | null,
+  user: { is_community_host?: boolean | null } | null,
+): boolean {
+  return (seatIndex === 1 && reg?.is_community_host === true) || user?.is_community_host === true;
+}
+
 function normalizeTournamentPlayerRow(
   row: Record<string, unknown>,
   hasScores: boolean,
@@ -351,12 +360,19 @@ function normalizeTournamentPlayerRow(
       | Array<{ payment_status: string; is_community_host: boolean | null }>
       | null,
   );
+  const user = unwrapRelation(
+    row.user as
+      | { is_community_host: boolean | null }
+      | Array<{ is_community_host: boolean | null }>
+      | null,
+  );
+  const seatIndex = Number(row.seat_index ?? 1);
   return {
     id: String(row.id),
     tournament_id: String(row.tournament_id),
     user_id: typeof row.user_id === 'string' ? row.user_id : null,
     registration_id: typeof row.registration_id === 'string' ? row.registration_id : null,
-    seat_index: Number(row.seat_index ?? 1),
+    seat_index: seatIndex,
     display_name: String(row.display_name),
     phone: typeof row.phone === 'string' ? row.phone : null,
     source: row.source === 'walk_in' ? 'walk_in' : 'registration',
@@ -365,7 +381,7 @@ function normalizeTournamentPlayerRow(
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
     registration_status: reg ? String(reg.payment_status) : null,
-    is_community_host: reg?.is_community_host === true,
+    is_community_host: resolvePlayerIsHost(seatIndex, reg, user),
     registration: reg
       ? {
           payment_status: String(reg.payment_status),
@@ -397,6 +413,7 @@ function toPlayerInputs(players: readonly TournamentPlayerRecord[]): TournamentP
     is_active: p.is_active,
     user_id: p.user_id,
     seed: p.seed,
+    is_community_host: p.is_community_host,
   }));
 }
 
@@ -465,6 +482,7 @@ interface RegistrationImportRow {
   seats: number | null;
   payment_status: string;
   is_community_host: boolean | null;
+  user?: { is_community_host: boolean | null } | Array<{ is_community_host: boolean | null }> | null;
 }
 
 function registrationIncluded(
@@ -699,7 +717,7 @@ export async function loadTournamentDetail(
       .order('id', { ascending: true }),
     supabase
       .from('tournament_players')
-      .select('*, registration:registrations(payment_status, is_community_host)')
+      .select('*, registration:registrations(payment_status, is_community_host), user:users(is_community_host)')
       .eq('tournament_id', tournamentId)
       .order('created_at', { ascending: true })
       .order('id', { ascending: true }),
@@ -799,6 +817,7 @@ export async function loadTournamentDetail(
       player_id: playerId,
       display_name: player?.display_name ?? 'Unknown player',
       is_active: player?.is_active ?? false,
+      is_community_host: player?.is_community_host ?? false,
       raw_vp: rawVp,
       manual_rank: manualRank,
       is_winner: isWinner,
@@ -1875,6 +1894,7 @@ interface NewRosterPlayer {
   display_name: string;
   phone: string | null;
   source: 'registration' | 'walk_in';
+  is_community_host?: boolean;
 }
 
 interface RosterChangePlan {
@@ -1973,11 +1993,19 @@ async function applyRosterChange(
       }
       fromRound = openRound === null ? null : (seatFromRound ?? openRound);
       if (fromRound !== null) {
+        const hostIds = new Set<string>();
+        for (const p of detail.players) {
+          if (p.is_community_host) hostIds.add(p.id);
+        }
+        plan.newPlayers.forEach((p, i) => {
+          if (p.is_community_host) hostIds.add(`new:${i}`);
+        });
         lateSeating = planLateSeating({
           games: runtime.games,
           rounds: runtimeRounds,
           playerIds: plan.newPlayers.map((_, i) => `new:${i}`),
           fromRound,
+          hostIds,
         });
       }
     }
@@ -1991,11 +2019,20 @@ async function applyRosterChange(
       for (const seat of p.seats) seats.push({ player_index: index, table_id: seat.table_id });
     });
 
+    const rpcNewPlayers = plan.newPlayers.map((p) => ({
+      user_id: p.user_id,
+      registration_id: p.registration_id,
+      seat_index: p.seat_index,
+      display_name: p.display_name,
+      phone: p.phone,
+      source: p.source,
+    }));
+
     const { data, error } = await supabase.rpc('apply_tournament_roster_changes', {
       p_tournament_id: tournamentId,
       p_expect_started: started,
       p_remove_player_ids: removeIds,
-      p_new_players: plan.newPlayers,
+      p_new_players: rpcNewPlayers,
       p_seats: seats,
     });
 
@@ -2102,7 +2139,7 @@ export async function handleSyncTournamentPlayers(
 
   const regsRes = await supabase
     .from('registrations')
-    .select('id, user_id, name, phone, seats, payment_status, is_community_host, created_at')
+    .select('id, user_id, name, phone, seats, payment_status, is_community_host, created_at, user:users(is_community_host)')
     .eq('event_id', tournament.event_id)
     .order('created_at', { ascending: true });
 
@@ -2111,6 +2148,7 @@ export async function handleSyncTournamentPlayers(
     return jsonResponse({ error: 'Failed to sync registrations' }, 500);
   }
   const registrations = (regsRes.data || []) as RegistrationImportRow[];
+  const regById = new Map(registrations.map((r) => [r.id, r]));
 
   const outcome = await applyRosterChange(
     supabase,
@@ -2132,14 +2170,23 @@ export async function handleSyncTournamentPlayers(
       const rows = buildRegistrationPlayerRows(tournamentId, registrations, options, existingKeys);
       return {
         removeIds,
-        newPlayers: rows.map((r) => ({
-          user_id: r.user_id,
-          registration_id: r.registration_id,
-          seat_index: r.seat_index,
-          display_name: r.display_name,
-          phone: r.phone,
-          source: 'registration' as const,
-        })),
+        newPlayers: rows.map((r) => {
+          const reg = regById.get(r.registration_id);
+          const regUser = reg ? unwrapRelation(reg.user ?? null) : null;
+          return {
+            user_id: r.user_id,
+            registration_id: r.registration_id,
+            seat_index: r.seat_index,
+            display_name: r.display_name,
+            phone: r.phone,
+            source: 'registration' as const,
+            is_community_host: resolvePlayerIsHost(
+              r.seat_index,
+              reg ?? null,
+              r.seat_index === 1 ? regUser : null,
+            ),
+          };
+        }),
       };
     },
   );
@@ -2227,13 +2274,26 @@ export async function handleAddTournamentPlayer(
   }
   if (!tournament) return jsonResponse({ error: 'Tournament not found' }, 404);
 
+  let resolvedUserIsHost = false;
   if (!hasExplicitUserId && sanitizedPhone) {
     const { data: matchedUser } = await supabase
       .from('users')
-      .select('id')
+      .select('id, is_community_host')
       .eq('phone', sanitizedPhone)
       .maybeSingle();
-    if (matchedUser?.id) resolvedUserId = String(matchedUser.id);
+    if (matchedUser?.id) {
+      resolvedUserId = String(matchedUser.id);
+      resolvedUserIsHost = matchedUser.is_community_host === true;
+    }
+  } else if (hasExplicitUserId && resolvedUserId) {
+    const { data: matchedUser } = await supabase
+      .from('users')
+      .select('is_community_host')
+      .eq('id', resolvedUserId)
+      .maybeSingle();
+    if (matchedUser?.is_community_host === true) {
+      resolvedUserIsHost = true;
+    }
   }
 
   const outcome = await applyRosterChange(supabase, tournamentId, seatFrom.value, () => ({
@@ -2246,6 +2306,7 @@ export async function handleAddTournamentPlayer(
         display_name: displayName,
         phone: sanitizedPhone,
         source: 'walk_in',
+        is_community_host: resolvedUserIsHost,
       },
     ],
   }));
@@ -2389,7 +2450,7 @@ export async function handleUpdateTournamentPlayer(
       .update(updates)
       .eq('id', tpId)
       .eq('tournament_id', tournamentId)
-      .select('*, registration:registrations(payment_status, is_community_host)')
+      .select('*, registration:registrations(payment_status, is_community_host), user:users(is_community_host)')
       .maybeSingle(),
     supabase
       .from('tournament_table_players')
@@ -2584,7 +2645,7 @@ export async function handleGenerateTournamentSchedule(
       .order('id', { ascending: true }),
     supabase
       .from('tournament_players')
-      .select('id, display_name, is_active, user_id, seed')
+      .select('id, display_name, is_active, user_id, seed, seat_index, registration:registrations(is_community_host), user:users(is_community_host)')
       .eq('tournament_id', tournamentId),
   ]);
 
@@ -2612,13 +2673,29 @@ export async function handleGenerateTournamentSchedule(
 
   const playerInputs: TournamentPlayerInput[] = (
     (playersRes.data || []) as Array<Record<string, unknown>>
-  ).map((row) => ({
-    id: String(row.id),
-    display_name: String(row.display_name),
-    is_active: Boolean(row.is_active),
-    user_id: typeof row.user_id === 'string' ? row.user_id : null,
-    seed: normalizeSeedOrNull(row.seed),
-  }));
+  ).map((row) => {
+    const reg = unwrapRelation(
+      row.registration as
+        | { is_community_host: boolean | null }
+        | Array<{ is_community_host: boolean | null }>
+        | null,
+    );
+    const user = unwrapRelation(
+      row.user as
+        | { is_community_host: boolean | null }
+        | Array<{ is_community_host: boolean | null }>
+        | null,
+    );
+    const seatIndex = Number(row.seat_index ?? 1);
+    return {
+      id: String(row.id),
+      display_name: String(row.display_name),
+      is_active: Boolean(row.is_active),
+      user_id: typeof row.user_id === 'string' ? row.user_id : null,
+      seed: normalizeSeedOrNull(row.seed),
+      is_community_host: resolvePlayerIsHost(seatIndex, reg, user),
+    };
+  });
 
   const config = plugin.normalizeConfig(tournament.config);
 

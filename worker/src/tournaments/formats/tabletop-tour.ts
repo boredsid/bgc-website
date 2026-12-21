@@ -976,20 +976,197 @@ function buildTableLayouts(
   return { layouts, roundGameTables };
 }
 
+interface FlowEdge {
+  to: number;
+  rev: number;
+  cap: number;
+  origCap: number;
+  cost: number;
+}
+
 /**
- * Phase 2A: Exact Kőnig bipartite matching decomposition of the x-regular
- * bipartite multigraph defined by headcount matrix M.
- * Returns playerGame[u * n + r] = game index assigned to player u in round r.
+ * Phase 2A helper: computes an n x n integer matrix A[r][g] (number of
+ * community hosts playing game g in round r) with row sums = numHosts,
+ * column sums = numHosts, and 0 <= A[r][g] <= M[r][g], provably minimizing
+ * the total host-host co-seating pairs sum_{r,g} minPairCost(A[r][g], c_{r,g})
+ * via successive shortest augmenting paths with Johnson potentials.
+ *
+ * Among tied globally optimal host distributions, a tiny strictly subordinate
+ * secondary cost prefers spreading hosts across distinct games in each round.
  */
-function konigDecompose(
+function solveHostMatrix(
+  matrix: number[][],
+  roundGameTables: number[][][],
+  n: number,
+  numHosts: number,
+  rng: () => number,
+): number[][] {
+  if (n === 1) {
+    return [[numHosts]];
+  }
+
+  const V = 2 * n + 2;
+  const SRC = 0;
+  const SNK = 2 * n + 1;
+  const adj: FlowEdge[][] = Array.from({ length: V }, () => []);
+
+  const addEdge = (u: number, v: number, cap: number, cost: number): void => {
+    const fwdIdx = adj[u].length;
+    const revIdx = adj[v].length;
+    adj[u].push({ to: v, rev: revIdx, cap, origCap: cap, cost });
+    adj[v].push({ to: u, rev: fwdIdx, cap: 0, origCap: 0, cost: -cost });
+  };
+
+  // Strict lexicographic scale: sum of secondary +1 costs across all n*numHosts
+  // units of flow is <= n*numHosts < primaryWeight, so primary host-collision
+  // optimality can never be overridden.
+  const primaryWeight = n * numHosts + 1;
+
+  const roundOrder = shuffleInPlace(
+    Array.from({ length: n }, (_, r) => r),
+    rng,
+  );
+  const gameOrder = Array.from({ length: n }, (_, g) => g);
+
+  for (let ri = 0; ri < n; ri++) {
+    const r = roundOrder[ri];
+    addEdge(SRC, 1 + r, numHosts, 0);
+  }
+
+  for (let ri = 0; ri < n; ri++) {
+    const r = roundOrder[ri];
+    shuffleInPlace(gameOrder, rng);
+    const u = 1 + r;
+    for (let gi = 0; gi < n; gi++) {
+      const g = gameOrder[gi];
+      const m = Math.min(matrix[r][g], numHosts);
+      if (m <= 0) continue;
+      const c = roundGameTables[r][g].length;
+      const v = 1 + n + g;
+
+      // Tier 0 (0 table collisions): 1st host in (r, g) has cost 0;
+      // remaining tier-0 hosts (2..min(c, m)) have secondary cost 1 so ties
+      // naturally spread hosts across distinct games in each round.
+      const tier0Cap = Math.min(c, m);
+      addEdge(u, v, 1, 0);
+      if (tier0Cap > 1) {
+        addEdge(u, v, tier0Cap - 1, 1);
+      }
+
+      // Higher tiers q >= 1: each additional host beyond q*c adds q pairs.
+      let rem = m - tier0Cap;
+      let tier = 1;
+      while (rem > 0) {
+        const cap = Math.min(c, rem);
+        addEdge(u, v, cap, tier * primaryWeight + 1);
+        rem -= cap;
+        tier++;
+      }
+    }
+  }
+
+  shuffleInPlace(gameOrder, rng);
+  for (let gi = 0; gi < n; gi++) {
+    const g = gameOrder[gi];
+    addEdge(1 + n + g, SNK, numHosts, 0);
+  }
+
+  const targetFlow = n * numHosts;
+  const pot = new Float64Array(V);
+  const dist = new Float64Array(V);
+  const parentNode = new Int32Array(V);
+  const parentEdge = new Int32Array(V);
+  const visited = new Uint8Array(V);
+  let flow = 0;
+
+  while (flow < targetFlow) {
+    dist.fill(Number.POSITIVE_INFINITY);
+    visited.fill(0);
+    dist[SRC] = 0;
+
+    for (let iter = 0; iter < V; iter++) {
+      let u = -1;
+      let bestD = Number.POSITIVE_INFINITY;
+      for (let v = 0; v < V; v++) {
+        if (!visited[v] && dist[v] < bestD) {
+          bestD = dist[v];
+          u = v;
+        }
+      }
+      if (u === -1) break;
+      visited[u] = 1;
+
+      const edges = adj[u];
+      const pu = pot[u];
+      for (let ei = 0; ei < edges.length; ei++) {
+        const e = edges[ei];
+        if (e.cap <= 0) continue;
+        const nd = bestD + e.cost + pu - pot[e.to];
+        if (nd < dist[e.to]) {
+          dist[e.to] = nd;
+          parentNode[e.to] = u;
+          parentEdge[e.to] = ei;
+        }
+      }
+    }
+
+    if (!Number.isFinite(dist[SNK])) {
+      throw new Error('Host distribution flow invariant violated');
+    }
+
+    for (let v = 0; v < V; v++) {
+      if (Number.isFinite(dist[v])) {
+        pot[v] += dist[v];
+      }
+    }
+
+    let add = targetFlow - flow;
+    for (let v = SNK; v !== SRC; v = parentNode[v]) {
+      const e = adj[parentNode[v]][parentEdge[v]];
+      if (e.cap < add) add = e.cap;
+    }
+
+    for (let v = SNK; v !== SRC; v = parentNode[v]) {
+      const p = parentNode[v];
+      const ei = parentEdge[v];
+      const e = adj[p][ei];
+      e.cap -= add;
+      adj[v][e.rev].cap += add;
+    }
+
+    flow += add;
+  }
+
+  const hostMatrix = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+  for (let r = 0; r < n; r++) {
+    const edges = adj[1 + r];
+    for (let ei = 0; ei < edges.length; ei++) {
+      const e = edges[ei];
+      if (e.to >= 1 + n && e.to < SNK && e.origCap > 0) {
+        hostMatrix[r][e.to - (1 + n)] += e.origCap - e.cap;
+      }
+    }
+  }
+
+  return hostMatrix;
+}
+
+/**
+ * Exact Kőnig bipartite matching decomposition for a subset of players
+ * corresponding to a d-regular bipartite multigraph matrix (d = playerIndices.length).
+ * Writes playerGame[u * n + r] = game index assigned to player u in round r.
+ */
+function konigDecomposeSubset(
   matrix: number[][],
   n: number,
-  x: number,
+  playerIndices: readonly number[],
+  playerGame: Int16Array,
   rng: () => number,
-): Int16Array {
-  const rem = matrix.map((row) => Int16Array.from(row));
-  const playerGame = new Int16Array(x * n);
+): void {
+  const count = playerIndices.length;
+  if (count === 0) return;
 
+  const rem = matrix.map((row) => Int16Array.from(row));
   const matchGame = new Int16Array(n);
   const matchRound = new Int16Array(n);
   const visited = new Uint8Array(n);
@@ -1011,12 +1188,9 @@ function konigDecompose(
     return false;
   };
 
-  const playerOrder = shuffleInPlace(
-    Array.from({ length: x }, (_, u) => u),
-    rng,
-  );
+  const playerOrder = shuffleInPlace([...playerIndices], rng);
 
-  for (let pi = 0; pi < x; pi++) {
+  for (let pi = 0; pi < count; pi++) {
     const u = playerOrder[pi];
     matchGame.fill(-1);
     matchRound.fill(-1);
@@ -1044,7 +1218,52 @@ function konigDecompose(
       playerGame[base + r] = g;
     }
   }
+}
 
+/**
+ * Phase 2A: Exact Kőnig bipartite matching decomposition of the x-regular
+ * bipartite multigraph defined by headcount matrix M.
+ * When 2 <= numHosts < x, first splits M into an optimal host-count matrix A
+ * and remainder (M - A) so community hosts achieve the exact global minimum
+ * of table host overlaps before decomposing each group via Kőnig.
+ * Returns playerGame[u * n + r] = game index assigned to player u in round r.
+ */
+function konigDecompose(
+  matrix: number[][],
+  roundGameTables: number[][][],
+  n: number,
+  x: number,
+  isHost: Uint8Array,
+  numHosts: number,
+  rng: () => number,
+): Int16Array {
+  const playerGame = new Int16Array(x * n);
+
+  if (numHosts < 2 || numHosts >= x) {
+    konigDecomposeSubset(
+      matrix,
+      n,
+      Array.from({ length: x }, (_, u) => u),
+      playerGame,
+      rng,
+    );
+    return playerGame;
+  }
+
+  const hostMatrix = solveHostMatrix(matrix, roundGameTables, n, numHosts, rng);
+  const nonHostMatrix = Array.from({ length: n }, (_, r) =>
+    Array.from({ length: n }, (_, g) => matrix[r][g] - hostMatrix[r][g]),
+  );
+
+  const hostIndices: number[] = [];
+  const nonHostIndices: number[] = [];
+  for (let u = 0; u < x; u++) {
+    if (isHost[u]) hostIndices.push(u);
+    else nonHostIndices.push(u);
+  }
+
+  konigDecomposeSubset(hostMatrix, n, hostIndices, playerGame, rng);
+  konigDecomposeSubset(nonHostMatrix, n, nonHostIndices, playerGame, rng);
   return playerGame;
 }
 
@@ -1059,13 +1278,21 @@ interface SeatingState {
   playerGame: Int16Array; // [u * n + r] -> game index
   playerRoundOfGame: Int16Array; // [u * n + g] -> round index
   tablePlayers: number[][]; // [layoutIdx] -> player indices
+  tableHostCount: Int16Array; // [layoutIdx] -> count of community hosts at this table
   meet: Int16Array; // [u * x + v]
-  energy: number;
+  energy: number; // convex repeat-tablemate penalty
+  hostEnergy: number; // sum_t C(tableHostCount[t], 2)
+}
+
+function isBetterSeating(a: SeatingState, b: SeatingState): boolean {
+  if (a.hostEnergy !== b.hostEnergy) return a.hostEnergy < b.hostEnergy;
+  return a.energy < b.energy;
 }
 
 /**
  * Phase 2B: Greedy seating within each (round, game) minimizing incremental
- * pairwise repeat penalty, returning a fully indexed SeatingState for Phase 3.
+ * pairwise repeat penalty (and separating community hosts across copies first),
+ * returning a fully indexed SeatingState for Phase 3.
  */
 function buildInitialSeating(
   playerGame: Int16Array,
@@ -1073,14 +1300,18 @@ function buildInitialSeating(
   roundGameTables: number[][][],
   n: number,
   x: number,
+  isHost: Uint8Array,
+  numHosts: number,
   rng: () => number,
 ): SeatingState {
   const numTables = layouts.length;
   const playerTable = new Int32Array(x * n);
   const playerRoundOfGame = new Int16Array(x * n);
   const tablePlayers: number[][] = Array.from({ length: numTables }, () => []);
+  const tableHostCount = new Int16Array(numTables);
   const meet = new Int16Array(x * x);
   let energy = 0;
+  let hostEnergy = 0;
 
   for (let u = 0; u < x; u++) {
     const base = u * n;
@@ -1105,6 +1336,7 @@ function buildInitialSeating(
     rng,
   );
   const gameOrder = Array.from({ length: n }, (_, g) => g);
+  const separateHosts = numHosts >= 2 && numHosts < x;
 
   for (const r of roundOrder) {
     shuffleInPlace(gameOrder, rng);
@@ -1126,17 +1358,39 @@ function buildInitialSeating(
             meet[v * x + u] = next;
             energy += pairPenalty(next) - pairPenalty(prev);
           }
+          if (isHost[u]) {
+            hostEnergy += tableHostCount[t];
+            tableHostCount[t]++;
+          }
           occ.push(u);
           playerTable[u * n + r] = t;
         }
         continue;
       }
 
-      shuffleInPlace(roster, rng);
-      for (let i = 0; i < roster.length; i++) {
-        const u = roster[i];
+      let placementOrder: number[];
+      if (separateHosts) {
+        const hosts: number[] = [];
+        const nonHosts: number[] = [];
+        for (let i = 0; i < roster.length; i++) {
+          const u = roster[i];
+          if (isHost[u]) hosts.push(u);
+          else nonHosts.push(u);
+        }
+        shuffleInPlace(hosts, rng);
+        shuffleInPlace(nonHosts, rng);
+        placementOrder = hosts.concat(nonHosts);
+      } else {
+        shuffleInPlace(roster, rng);
+        placementOrder = roster;
+      }
+
+      for (let i = 0; i < placementOrder.length; i++) {
+        const u = placementOrder[i];
         const uOff = u * x;
+        const uIsHost = isHost[u] === 1;
         let bestT = -1;
+        let bestHostCount = INF;
         let bestDelta = INF;
         let bestFill = INF;
 
@@ -1145,12 +1399,20 @@ function buildInitialSeating(
           const occ = tablePlayers[t];
           if (occ.length >= layouts[t].capacity) continue;
 
+          const hCount = uIsHost && separateHosts ? tableHostCount[t] : 0;
+          if (hCount > bestHostCount) continue;
+
           let delta = 0;
           for (let j = 0; j < occ.length; j++) {
             const prev = meet[uOff + occ[j]];
             delta += pairPenalty(prev + 1) - pairPenalty(prev);
           }
-          if (delta < bestDelta || (delta === bestDelta && occ.length < bestFill)) {
+          if (
+            hCount < bestHostCount ||
+            delta < bestDelta ||
+            (delta === bestDelta && occ.length < bestFill)
+          ) {
+            bestHostCount = hCount;
             bestDelta = delta;
             bestFill = occ.length;
             bestT = t;
@@ -1164,6 +1426,10 @@ function buildInitialSeating(
           meet[uOff + v] = next;
           meet[v * x + u] = next;
         }
+        if (uIsHost) {
+          hostEnergy += tableHostCount[bestT];
+          tableHostCount[bestT]++;
+        }
         energy += bestDelta;
         occ.push(u);
         playerTable[u * n + r] = bestT;
@@ -1176,8 +1442,10 @@ function buildInitialSeating(
     playerGame,
     playerRoundOfGame,
     tablePlayers,
+    tableHostCount,
     meet,
     energy,
+    hostEnergy,
   };
 }
 
@@ -1187,8 +1455,10 @@ function cloneSeatingState(st: SeatingState): SeatingState {
     playerGame: new Int16Array(st.playerGame),
     playerRoundOfGame: new Int16Array(st.playerRoundOfGame),
     tablePlayers: st.tablePlayers.map((arr) => [...arr]),
+    tableHostCount: new Int16Array(st.tableHostCount),
     meet: new Int16Array(st.meet),
     energy: st.energy,
+    hostEnergy: st.hostEnergy,
   };
 }
 
@@ -1197,6 +1467,7 @@ function cloneSeatingState(st: SeatingState): SeatingState {
  *  - Move A: Intra-game table swap (2 tables of the same game in the same round)
  *  - Move B: Alternating-cycle game swap between 2 players across the disjoint
  *            round cycle where their game schedules differ
+ * Preserves optimal host separation (never accepts moves with deltaHost > 0).
  */
 function optimizeSeatingLocalSearch(
   state: SeatingState,
@@ -1204,11 +1475,12 @@ function optimizeSeatingLocalSearch(
   roundGameTables: number[][][],
   n: number,
   x: number,
+  isHost: Uint8Array,
   rng: () => number,
 ): SeatingState {
   if (state.energy === 0 || x <= 2) return state;
 
-  const { playerTable, playerGame, playerRoundOfGame, tablePlayers, meet } = state;
+  const { playerTable, playerGame, playerRoundOfGame, tablePlayers, tableHostCount, meet } = state;
 
   const playerConflictCount = new Int16Array(x);
   for (let u = 0; u < x; u++) {
@@ -1244,6 +1516,15 @@ function optimizeSeatingLocalSearch(
       playerConflictCount[b]--;
     }
     return pairPenalty(next) - pairPenalty(prev);
+  };
+
+  const evalHostDeltaPair = (u: number, t1: number, v: number, t2: number): number => {
+    const hu = isHost[u];
+    const hv = isHost[v];
+    if (hu === hv) return 0;
+    return hu === 1
+      ? tableHostCount[t2] - tableHostCount[t1] + 1
+      : tableHostCount[t1] - tableHostCount[t2] + 1;
   };
 
   // Exact O(|t1| + |t2|) delta for Move A (intra-game swap in a single round).
@@ -1298,6 +1579,14 @@ function optimizeSeatingLocalSearch(
       state.energy += incMeet(u, w);
     }
 
+    const hu = isHost[u];
+    const hv = isHost[v];
+    if (hu !== hv) {
+      state.hostEnergy += evalHostDeltaPair(u, t1, v, t2);
+      tableHostCount[t1] += hv - hu;
+      tableHostCount[t2] += hu - hv;
+    }
+
     p1[uIdx] = v;
     p2[vIdx] = u;
     playerTable[u * n + r] = t2;
@@ -1308,7 +1597,8 @@ function optimizeSeatingLocalSearch(
 
   /**
    * Evaluates (and optionally commits) Move B: alternating-cycle game swap
-   * between u and v starting at round r0. Uses reversible incremental meet[]
+   * between u and v starting at round r0. Rejects any cycle that increases
+   * hostEnergy before touching meet[]. Uses reversible incremental meet[]
    * updates so multi-round shared tablemates are accounted for with 100% accuracy.
    */
   const tryMoveB = (u: number, v: number, r0: number, maxAcceptDelta: number): number => {
@@ -1327,6 +1617,23 @@ function optimizeSeatingLocalSearch(
     } while (curR !== r0 && len < n);
 
     if (curR !== r0 || len < 2 || len >= n) return INF;
+
+    // Check exact host-collision delta across all distinct rounds in the cycle.
+    const hu = isHost[u];
+    const hv = isHost[v];
+    let deltaHost = 0;
+    if (hu !== hv) {
+      for (let ci = 0; ci < len; ci++) {
+        const r = cycleBuf[ci];
+        const tu = playerTable[uBase + r];
+        const tv = playerTable[vBase + r];
+        deltaHost +=
+          hu === 1
+            ? tableHostCount[tv] - tableHostCount[tu] + 1
+            : tableHostCount[tu] - tableHostCount[tv] + 1;
+      }
+      if (deltaHost > 0) return INF;
+    }
 
     // Tentatively update meet[] across all rounds in the cycle to compute exact delta.
     let delta = 0;
@@ -1375,6 +1682,11 @@ function optimizeSeatingLocalSearch(
           }
         }
 
+        if (hu !== hv) {
+          tableHostCount[tu] += hv - hu;
+          tableHostCount[tv] += hu - hv;
+        }
+
         playerTable[uBase + r] = tv;
         playerTable[vBase + r] = tu;
         playerGame[uBase + r] = gv;
@@ -1383,6 +1695,7 @@ function optimizeSeatingLocalSearch(
         playerRoundOfGame[vBase + gu] = r;
       }
       state.energy += delta;
+      state.hostEnergy += deltaHost;
       return delta;
     }
 
@@ -1467,18 +1780,25 @@ function optimizeSeatingLocalSearch(
 
         // Move A: intra-game swap with another table of the same game in round r.
         if (siblingTables.length >= 2) {
-          let bestA: { v: number; t2: number; delta: number } | null = null;
+          let bestA: { v: number; t2: number; deltaHost: number; delta: number } | null = null;
           for (let ti = 0; ti < siblingTables.length; ti++) {
             const t2 = siblingTables[ti];
             if (t2 === t1) continue;
             const occ2 = tablePlayers[t2];
             for (let j = 0; j < occ2.length; j++) {
               const v = occ2[j];
+              const deltaHost = evalHostDeltaPair(u, t1, v, t2);
+              if (deltaHost > 0) continue;
               evals++;
               const delta = evalMoveA(u, t1, v, t2);
-              if (delta < 0 && (!bestA || delta < bestA.delta)) {
-                bestA = { v, t2, delta };
-              } else if (delta === 0) {
+              if (
+                (deltaHost < 0 || delta < 0) &&
+                (!bestA ||
+                  deltaHost < bestA.deltaHost ||
+                  (deltaHost === bestA.deltaHost && delta < bestA.delta))
+              ) {
+                bestA = { v, t2, deltaHost, delta };
+              } else if (deltaHost === 0 && delta === 0) {
                 zeroACount++;
                 if (rng() * zeroACount < 1) {
                   zeroMoveA = { u, t1, v, t2, r };
@@ -1490,7 +1810,7 @@ function optimizeSeatingLocalSearch(
             applyMoveA(u, t1, bestA.v, bestA.t2, r);
             improvedInPass = true;
             plateauSteps = 0;
-            if (state.energy < bestState.energy) {
+            if (isBetterSeating(state, bestState)) {
               bestState = cloneSeatingState(state);
             }
             if (state.energy === 0) return state;
@@ -1506,15 +1826,15 @@ function optimizeSeatingLocalSearch(
           for (let pi = 0; pi < x && tried < partnerLimit; pi++) {
             const v = playerScratch[(startOff + pi) % x];
             if (v === u || playerGame[v * n + r] === g) continue;
-            tried++;
             const delta = tryMoveB(u, v, r, -1);
             if (delta === INF) continue;
+            tried++;
             evals++;
             if (delta < 0) {
               improvedInPass = true;
               plateauSteps = 0;
               appliedB = true;
-              if (state.energy < bestState.energy) {
+              if (isBetterSeating(state, bestState)) {
                 bestState = cloneSeatingState(state);
               }
               if (state.energy === 0) return state;
@@ -1561,18 +1881,21 @@ function optimizeSeatingLocalSearch(
       const otherT = siblingTables[otherIdx];
       const occ2 = tablePlayers[otherT];
       const v = occ2[Math.floor(rng() * occ2.length)];
-      evals++;
-      if (evalMoveA(u, t1, v, otherT) <= 2) {
-        applyMoveA(u, t1, v, otherT, r);
-        kicked = true;
+      if (evalHostDeltaPair(u, t1, v, otherT) <= 0) {
+        evals++;
+        if (evalMoveA(u, t1, v, otherT) <= 2) {
+          applyMoveA(u, t1, v, otherT, r);
+          kicked = true;
+        }
       }
     }
     if (!kicked && n >= 2) {
-      for (let attempt = 0; attempt < 12; attempt++) {
+      for (let attempt = 0; attempt < 16; attempt++) {
         const v = Math.floor(rng() * x);
         if (v === u || playerGame[v * n + r] === g) continue;
-        evals++;
         const delta = tryMoveB(u, v, r, 2);
+        if (delta === INF) continue;
+        evals++;
         if (delta <= 2) {
           kicked = true;
           break;
@@ -1582,7 +1905,7 @@ function optimizeSeatingLocalSearch(
     if (!kicked) break;
   }
 
-  return bestState.energy <= state.energy ? bestState : state;
+  return isBetterSeating(state, bestState) ? state : bestState;
 }
 
 function computePairingMetrics(
@@ -1867,21 +2190,49 @@ export const tabletopTourPlugin: TournamentFormatPlugin<TabletopTourConfig> = {
 
     const { layouts, roundGameTables } = buildTableLayouts(matrixSolution, models);
 
-    // Multi-start Phase 2 + Phase 3, exiting early as soon as 0 repeats is reached.
+    const isHost = new Uint8Array(x);
+    let numHosts = 0;
+    for (let u = 0; u < x; u++) {
+      if (activePlayers[u].is_community_host === true) {
+        isHost[u] = 1;
+        numHosts++;
+      }
+    }
+
+    // Multi-start Phase 2 + Phase 3, exiting early as soon as 0 repeats is reached
+    // (hostEnergy is already at its exact global minimum from Phase 2).
     let bestSeating: SeatingState | null = null;
     for (let start = 0; start < PHASE3_NUM_STARTS; start++) {
-      const playerGame = konigDecompose(matrixSolution.matrix, n, x, rng);
-      const initial = buildInitialSeating(playerGame, layouts, roundGameTables, n, x, rng);
+      const playerGame = konigDecompose(
+        matrixSolution.matrix,
+        roundGameTables,
+        n,
+        x,
+        isHost,
+        numHosts,
+        rng,
+      );
+      const initial = buildInitialSeating(
+        playerGame,
+        layouts,
+        roundGameTables,
+        n,
+        x,
+        isHost,
+        numHosts,
+        rng,
+      );
       const optimized = optimizeSeatingLocalSearch(
         initial,
         layouts,
         roundGameTables,
         n,
         x,
+        isHost,
         rng,
       );
 
-      if (!bestSeating || optimized.energy < bestSeating.energy) {
+      if (!bestSeating || isBetterSeating(optimized, bestSeating)) {
         bestSeating = optimized;
       }
       if (bestSeating.energy === 0) break;
@@ -1926,6 +2277,7 @@ export const tabletopTourPlugin: TournamentFormatPlugin<TabletopTourConfig> = {
       max_table_spread: matrixSolution.totalSpread > 0 ? 1 : 0,
       total_repeat_pairings: totalRepeatPairings,
       max_pair_meetings: maxPairMeetings,
+      host_co_seatings: finalSeating.hostEnergy,
       solver_ms: solverMs,
     };
 

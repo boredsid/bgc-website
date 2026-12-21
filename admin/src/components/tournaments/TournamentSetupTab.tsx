@@ -501,6 +501,10 @@ export function TournamentSetupTab({
     () => detail.players.filter((p) => !p.is_active),
     [detail.players],
   );
+  const activeHostCount = useMemo(
+    () => activePlayers.filter((p) => p.is_community_host).length,
+    [activePlayers],
+  );
 
   const stale = useMemo(() => isScheduleStale(detail), [detail]);
   const hasAnyScores = useMemo(
@@ -1038,6 +1042,13 @@ export function TournamentSetupTab({
                 <Badge variant="outline" className="text-xs font-normal">
                   Repeat tablemates: {metrics.total_repeat_pairings}
                 </Badge>
+                {format === 'tabletop_tour' &&
+                  typeof metrics.host_co_seatings === 'number' &&
+                  activeHostCount >= 2 && (
+                    <Badge variant="outline" className="text-xs font-normal">
+                      Host overlaps: {metrics.host_co_seatings}
+                    </Badge>
+                  )}
               </>
             )}
           </div>

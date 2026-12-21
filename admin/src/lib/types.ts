@@ -714,6 +714,7 @@ export interface ScheduleMetrics {
   max_table_spread: number;
   total_repeat_pairings: number;
   max_pair_meetings: number;
+  host_co_seatings?: number;
   solver_ms: number;
 }
 
@@ -860,6 +861,7 @@ export interface TournamentTablePlayerRecord {
   player_id: string;
   display_name: string;
   is_active: boolean;
+  is_community_host?: boolean;
   raw_vp: number | null;
   manual_rank: number | null;
   is_winner: boolean | null;

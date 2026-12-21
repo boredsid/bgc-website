@@ -71,12 +71,14 @@ interface CandidateTable {
 
 interface SearchCost {
   repeatGames: number;
+  hostCollisions: number;
   repeatMeetings: number;
   sizeSum: number;
 }
 
 function compareCost(a: SearchCost, b: SearchCost): number {
   if (a.repeatGames !== b.repeatGames) return a.repeatGames - b.repeatGames;
+  if (a.hostCollisions !== b.hostCollisions) return a.hostCollisions - b.hostCollisions;
   if (a.repeatMeetings !== b.repeatMeetings) return a.repeatMeetings - b.repeatMeetings;
   return a.sizeSum - b.sizeSum;
 }
@@ -85,14 +87,16 @@ function compareCost(a: SearchCost, b: SearchCost): number {
  * Seats each new player, in order, into open seats of rounds `fromRound`
  * onwards. One table per round; a round with no open seat is reported in
  * `full_rounds`. Choice of tables, in priority order: avoid playing a game
- * twice, avoid meeting the same person twice, prefer the emptier table.
- * Earlier players in `playerIds` are taken into account for later ones.
+ * twice, keep community hosts on separate tables, avoid meeting the same
+ * person twice, prefer the emptier table. Earlier players in `playerIds` are
+ * taken into account for later ones.
  */
 export function planLateSeating(input: {
   games: readonly TournamentGameInput[];
   rounds: readonly RuntimeRound[];
   playerIds: readonly string[];
   fromRound: number;
+  hostIds?: ReadonlySet<string>;
 }): LateSeatingPlan {
   const gameById = new Map(input.games.map((g) => [g.id, g]));
 
@@ -126,6 +130,7 @@ export function planLateSeating(input: {
   const plans: LateSeatingPlayerPlan[] = [];
 
   for (const playerId of input.playerIds) {
+    const isIncomingHost = Boolean(input.hostIds?.has(playerId));
     // Already seated somewhere in a round (shouldn't happen for a new player,
     // but never double-seat): skip that round without calling it full.
     const alreadySeated = tablesByRound.map((tables) =>
@@ -160,15 +165,18 @@ export function planLateSeating(input: {
       const scored = candidates.map((table) => {
         const tableOccupants = occupants.get(table.id)!;
         const gameRepeat = (gamesUsed.get(table.tournament_game_id) ?? 0) > 0 ? 1 : 0;
+        let hostCollisions = 0;
         let meetingRepeats = 0;
         for (const other of tableOccupants) {
+          if (isIncomingHost && input.hostIds?.has(other)) hostCollisions++;
           if ((met.get(other) ?? 0) > 0) meetingRepeats++;
         }
-        return { table, gameRepeat, meetingRepeats, size: tableOccupants.length };
+        return { table, gameRepeat, hostCollisions, meetingRepeats, size: tableOccupants.length };
       });
       scored.sort(
         (a, b) =>
           a.gameRepeat - b.gameRepeat ||
+          a.hostCollisions - b.hostCollisions ||
           a.meetingRepeats - b.meetingRepeats ||
           a.size - b.size ||
           a.table.table_number - b.table.table_number,
@@ -187,6 +195,7 @@ export function planLateSeating(input: {
 
         search(depth + 1, {
           repeatGames: cost.repeatGames + option.gameRepeat,
+          hostCollisions: cost.hostCollisions + option.hostCollisions,
           repeatMeetings: cost.repeatMeetings + option.meetingRepeats,
           sizeSum: cost.sizeSum + option.size,
         });
@@ -200,7 +209,7 @@ export function planLateSeating(input: {
       }
     };
 
-    search(0, { repeatGames: 0, repeatMeetings: 0, sizeSum: 0 });
+    search(0, { repeatGames: 0, hostCollisions: 0, repeatMeetings: 0, sizeSum: 0 });
 
     const chosen: Array<CandidateTable | null> =
       (best as { picks: Array<CandidateTable | null> } | null)?.picks ??

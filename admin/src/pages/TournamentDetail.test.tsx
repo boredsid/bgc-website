@@ -477,4 +477,26 @@ describe('TournamentDetail', () => {
     // TableScoreSheet opens
     expect(screen.getByText(/top 1 advances/i)).toBeInTheDocument();
   });
+
+  it('shows Host overlaps metric badge on Setup and Host badges on table cards when 2+ community hosts are active', async () => {
+    const tourDetail = makeDetail('scheduled');
+    tourDetail.tournament.schedule_metrics = {
+      ...tourDetail.tournament.schedule_metrics!,
+      host_co_seatings: 0,
+    };
+    tourDetail.players[0].is_community_host = true;
+    tourDetail.players[1].is_community_host = true;
+    tourDetail.rounds[0].tables[0].players[0].is_community_host = true;
+    tourDetail.rounds[0].tables[0].players[1].is_community_host = true;
+
+    mockFetchAdmin.mockResolvedValueOnce(tourDetail);
+    renderDetail('/tournaments/t1');
+
+    // Rounds tab renders Host badges on the table card
+    await waitFor(() => expect(screen.getAllByText('Host')).toHaveLength(2));
+
+    // Setup tab renders the Host overlaps metric badge
+    fireEvent.click(screen.getByRole('tab', { name: 'Setup' }));
+    expect(screen.getByText('Host overlaps: 0')).toBeInTheDocument();
+  });
 });

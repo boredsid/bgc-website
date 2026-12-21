@@ -113,4 +113,50 @@ describe('planLateSeating', () => {
     const plan = planLateSeating({ games, rounds, playerIds: ['n1', 'n2'], fromRound: 2 });
     expect(plan.players.map((p) => p.seats[0].table_number).sort()).toEqual([1, 2]);
   });
+
+  it('seats a late-joining community host at a host-free table even if it is fuller or repeats a tablemate', () => {
+    // Round 2: Table 1 has host h1 (size 2), Table 2 has no hosts (size 3) -> host picks Table 2 (with p3, p4, p5)
+    // Round 3: Table 1 has host h2 (size 2, fresh tablemates), Table 2 has no hosts (size 3, includes p3) -> host still picks Table 2
+    const rounds = [
+      round(2, [[1, 'a', ['h1', 'p2']], [2, 'b', ['p3', 'p4', 'p5']]]),
+      round(3, [[1, 'a', ['h2', 'p6']], [2, 'c', ['p3', 'p7', 'p8']]]),
+    ];
+    const plan = planLateSeating({
+      games,
+      rounds,
+      playerIds: ['new-host'],
+      fromRound: 2,
+      hostIds: new Set(['h1', 'h2', 'new-host']),
+    });
+    expect(plan.players[0].seats.map((s) => s.table_id)).toEqual(['r2t2', 'r3t2']);
+  });
+
+  it('still avoids repeating a game before avoiding a host overlap', () => {
+    // Round 2: only Table 1 (game a) has space; Round 3: Table 1 (game a, no host) vs Table 2 (game b, has h1)
+    const rounds = [
+      round(2, [[1, 'a', ['p1', 'p2']], [2, 'b', ['p3', 'p4', 'p5', 'p6']]]),
+      round(3, [[1, 'a', ['p7', 'p8']], [2, 'b', ['h1', 'p9']]]),
+    ];
+    const plan = planLateSeating({
+      games,
+      rounds,
+      playerIds: ['new-host'],
+      fromRound: 2,
+      hostIds: new Set(['h1', 'new-host']),
+    });
+    expect(plan.players[0].seats.map((s) => s.table_id)).toEqual(['r2t1', 'r3t2']);
+  });
+
+  it('spreads two late-joining hosts across separate tables', () => {
+    // Table 1 is emptier, so non-hosts would fill it first, but two incoming hosts must split across Table 1 and Table 2.
+    const rounds = [round(2, [[1, 'a', ['p1']], [2, 'b', ['p2', 'p3']]])];
+    const plan = planLateSeating({
+      games,
+      rounds,
+      playerIds: ['nh1', 'nh2'],
+      fromRound: 2,
+      hostIds: new Set(['nh1', 'nh2']),
+    });
+    expect(plan.players.map((p) => p.seats[0].table_number).sort()).toEqual([1, 2]);
+  });
 });

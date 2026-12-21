@@ -173,6 +173,10 @@ export function TournamentRoundsTab({ detail, onDetailChange, onGoToSetup }: Pro
     () => new Map(detail.players.map((p) => [p.id, p.display_name])),
     [detail.players],
   );
+  const hostPlayerIds = useMemo(
+    () => new Set(detail.players.filter((p) => p.is_community_host).map((p) => p.id)),
+    [detail.players],
+  );
 
   const currentRound: TournamentRoundRecord | null = useMemo(
     () =>
@@ -1036,6 +1040,14 @@ export function TournamentRoundsTab({ detail, onDetailChange, onGoToSetup }: Pro
                               >
                                 {p.display_name}
                               </span>
+                              {(p.is_community_host || hostPlayerIds.has(p.player_id)) && (
+                                <Badge
+                                  variant="outline"
+                                  className="text-[10px] border-accent/40 text-accent bg-accent/10 shrink-0"
+                                >
+                                  Host
+                                </Badge>
+                              )}
                               <MovementChip movement={movement} />
                               {p.team_label && table.scoring_type === 'team_vp' && (
                                 <Badge
@@ -1232,6 +1244,7 @@ export function TournamentRoundsTab({ detail, onDetailChange, onGoToSetup }: Pro
                         )}
                       >
                         {p.display_name}
+                        {(p.is_community_host || hostPlayerIds.has(p.player_id)) ? ' · Host' : ''}
                       </button>
                     );
                   })}
@@ -1269,6 +1282,7 @@ export function TournamentRoundsTab({ detail, onDetailChange, onGoToSetup }: Pro
                                 )}
                               >
                                 {p.display_name}
+                                {(p.is_community_host || hostPlayerIds.has(p.player_id)) ? ' · Host' : ''}
                               </button>
                             );
                           })}
