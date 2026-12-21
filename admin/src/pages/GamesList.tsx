@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { FilterPills, PageHeader, StatusChip } from '@/components/fr';
 import { GameThumb, bggGameUrl, gameMonogram, gameTileStyle } from '@/components/GameThumb';
+import { getGameCustody } from '@/lib/gameCustody';
 import OwnersSummary from './OwnersSummary';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { useRevalidate } from '@/lib/revalidate';
@@ -38,16 +39,12 @@ function shortDate(iso?: string | null): string {
   return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
 }
 
-function isOutOfShelf(g: Game): boolean {
-  const holder = g.currently_with?.trim();
-  if (!holder) return false;
-  return holder.toLowerCase() !== 'bgc' && holder.toLowerCase() !== 'shelf';
+function isLentOut(g: Game): boolean {
+  return getGameCustody(g).isLentOut;
 }
 
 function isMemberOwned(g: Game): boolean {
-  const owner = g.owned_by?.trim();
-  if (!owner) return false;
-  return owner.toLowerCase() !== 'bgc';
+  return getGameCustody(g).isMemberOwned;
 }
 
 function supportsTwoPlayers(g: Game): boolean {
@@ -106,17 +103,18 @@ export default function GamesList() {
     setParams(p);
   }
 
-  const outGames = useMemo(() => games.filter(isOutOfShelf), [games]);
+  const lentGames = useMemo(() => games.filter(isLentOut), [games]);
   const holderStats = useMemo(() => {
     const holders = new Set<string>();
     let overdue = 0;
-    for (const g of outGames) {
-      if (g.currently_with) holders.add(g.currently_with.trim());
+    for (const g of lentGames) {
+      const c = getGameCustody(g);
+      if (c.holder) holders.add(c.holder);
       const d = daysOut(g.held_since);
       if (d !== null && d >= OVERDUE_DAYS) overdue += 1;
     }
-    return { count: outGames.length, people: holders.size, overdue };
-  }, [outGames]);
+    return { count: lentGames.length, people: holders.size, overdue };
+  }, [lentGames]);
 
   const memberOwnedCount = useMemo(() => games.filter(isMemberOwned).length, [games]);
   const unlinkedCount = useMemo(() => games.filter((g) => !g.bgg_id).length, [games]);
@@ -133,7 +131,7 @@ export default function GamesList() {
       }
     }
 
-    if (filter === 'out') list = list.filter(isOutOfShelf);
+    if (filter === 'out') list = list.filter(isLentOut);
     else if (filter === 'two_players') list = list.filter(supportsTwoPlayers);
     else if (filter === 'quick') list = list.filter((g) => (g.max_play_time ?? 999) <= 30);
     else if (filter === 'member_owned') list = list.filter(isMemberOwned);
@@ -187,14 +185,16 @@ export default function GamesList() {
     return [...s].sort();
   }, [games]);
 
-  async function putBackOnShelf(game: Game) {
+  async function returnToOwner(game: Game) {
+    const custody = getGameCustody(game);
+    const nextHolder = custody.owner ?? null;
     setUpdatingHolder(true);
     try {
       await fetchAdmin(`/api/admin/games/${game.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ currently_with: null }),
+        body: JSON.stringify({ currently_with: nextHolder }),
       });
-      toast.success(`${game.title} is back on the shelf`);
+      toast.success(nextHolder ? `${game.title} is back with ${nextHolder}` : `${game.title} is back on the shelf`);
       refresh();
     } catch (e) {
       showApiError(e);
@@ -205,13 +205,19 @@ export default function GamesList() {
 
   async function confirmHandToSomeone() {
     if (!handTarget || !holderInput.trim()) return;
+    const nextHolder = holderInput.trim();
+    const custody = getGameCustody(handTarget);
     setUpdatingHolder(true);
     try {
       await fetchAdmin(`/api/admin/games/${handTarget.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ currently_with: holderInput.trim() }),
+        body: JSON.stringify({ currently_with: nextHolder }),
       });
-      toast.success(`Handed ${handTarget.title} to ${holderInput.trim()}`);
+      toast.success(
+        custody.isBgcOwned
+          ? `${handTarget.title} is now stored with ${nextHolder}`
+          : `Handed ${handTarget.title} to ${nextHolder}`,
+      );
       setHandTarget(null);
       setHolderInput('');
       refresh();
@@ -224,7 +230,7 @@ export default function GamesList() {
 
   const filterItems = [
     { value: 'all', label: 'All', count: games.length },
-    { value: 'out', label: 'Out', count: holderStats.count },
+    { value: 'out', label: 'Lent out', count: holderStats.count },
     { value: 'two_players', label: '2 players' },
     { value: 'quick', label: 'Under 30 min' },
     { value: 'member_owned', label: 'Owned by members', count: memberOwnedCount },
@@ -290,7 +296,7 @@ export default function GamesList() {
           to="/library/who-has-what"
           className="text-sm font-semibold text-[#1A1A1A] hover:underline hidden md:inline-flex items-center gap-1"
         >
-          Who has what ({holderStats.count} out)
+          Who has what{holderStats.count > 0 ? ` (${holderStats.count} lent out)` : ''}
           <ChevronRight className="w-4 h-4" />
         </Link>
       </div>
@@ -307,9 +313,15 @@ export default function GamesList() {
             <div className="min-w-0">
               <div className="font-semibold text-[16px] text-[#1A1A1A]">Who has what</div>
               <div className="text-sm text-[#5E574C]">
-                {holderStats.count} game{holderStats.count === 1 ? '' : 's'} out with {holderStats.people}{' '}
-                {holderStats.people === 1 ? 'person' : 'people'}
-                {holderStats.overdue > 0 ? ` · ${holderStats.overdue} overdue` : ''}
+                {holderStats.count > 0 ? (
+                  <>
+                    {holderStats.count} game{holderStats.count === 1 ? '' : 's'} lent out with {holderStats.people}{' '}
+                    {holderStats.people === 1 ? 'person' : 'people'}
+                    {holderStats.overdue > 0 ? ` · ${holderStats.overdue} overdue` : ''}
+                  </>
+                ) : (
+                  'No games lent out · see who is storing each game'
+                )}
               </div>
             </div>
             <ChevronRight className="w-4 h-4 text-[#5E574C] shrink-0" />
@@ -381,8 +393,8 @@ export default function GamesList() {
               {/* Mobile list */}
               <div className="lg:hidden fr-card overflow-hidden">
                 {pagedGames.map((g) => {
-                  const out = isOutOfShelf(g);
-                  const dOut = out ? daysOut(g.held_since) : null;
+                  const custody = getGameCustody(g);
+                  const dOut = custody.isLentOut ? daysOut(g.held_since) : null;
                   return (
                     <Link
                       key={g.id}
@@ -397,12 +409,16 @@ export default function GamesList() {
                           {g.play_time ? ` · ${g.play_time} min` : ''}
                         </div>
                         <div className="flex items-center gap-2 mt-1 flex-wrap">
-                          {out ? (
+                          {custody.kind === 'lent_out' ? (
                             <span className="text-xs font-semibold text-[#1A1A1A]">
-                              With {g.currently_with}
+                              Lent to {custody.holder}
                             </span>
+                          ) : custody.kind === 'bgc_stored' ? (
+                            <span className="text-xs text-[#5E574C]">Stored with {custody.holder}</span>
+                          ) : custody.kind === 'with_owner' ? (
+                            <span className="text-xs text-[#5E574C]">With {custody.owner}</span>
                           ) : (
-                            <span className="text-xs text-[#5E574C]">On the shelf</span>
+                            <span className="text-xs text-[#5E574C]">On the BGC shelf</span>
                           )}
                           {dOut !== null && dOut >= OVERDUE_DAYS && (
                             <StatusChip tone="pending" className="text-[11px]">
@@ -434,8 +450,8 @@ export default function GamesList() {
                       <tbody>
                         {pagedGames.map((g) => {
                           const active = selectedGame?.id === g.id;
-                          const out = isOutOfShelf(g);
-                          const dOut = out ? daysOut(g.held_since) : null;
+                          const custody = getGameCustody(g);
+                          const dOut = custody.isLentOut ? daysOut(g.held_since) : null;
                           return (
                             <tr
                               key={g.id}
@@ -453,15 +469,19 @@ export default function GamesList() {
                               <td className="text-sm text-[#3B362F]">{g.play_time ? `${g.play_time} min` : '—'}</td>
                               <td className="text-sm text-[#3B362F]">{g.owned_by || 'BGC'}</td>
                               <td>
-                                {out ? (
+                                {custody.kind === 'lent_out' ? (
                                   <div className="flex items-center gap-1.5 flex-wrap">
-                                    <span className="font-semibold text-sm text-[#1A1A1A]">{g.currently_with}</span>
-                                    {dOut !== null && dOut >= OVERDUE_DAYS && (
-                                      <StatusChip tone="pending" className="text-[11px]">{dOut} days</StatusChip>
-                                    )}
+                                    <span className="font-semibold text-sm text-[#1A1A1A]">{custody.holder}</span>
+                                    <StatusChip tone="pending" className="text-[11px]">
+                                      {dOut !== null && dOut >= OVERDUE_DAYS ? `${dOut} days` : 'Lent'}
+                                    </StatusChip>
                                   </div>
+                                ) : custody.kind === 'bgc_stored' ? (
+                                  <span className="text-sm text-[#3B362F]">Stored with {custody.holder}</span>
+                                ) : custody.kind === 'with_owner' ? (
+                                  <span className="text-sm text-[#5E574C]">{custody.owner}</span>
                                 ) : (
-                                  <span className="text-sm text-[#5E574C]">Shelf</span>
+                                  <span className="text-sm text-[#5E574C]">BGC shelf</span>
                                 )}
                               </td>
                             </tr>
@@ -488,7 +508,7 @@ export default function GamesList() {
 
                 {/* Right detail card */}
                 {selectedGame && (() => {
-                  const out = isOutOfShelf(selectedGame);
+                  const custody = getGameCustody(selectedGame);
                   const bggLink = bggGameUrl(selectedGame.bgg_id);
                   return (
                     <section className="fr-card p-5 space-y-4 sticky top-6">
@@ -510,20 +530,24 @@ export default function GamesList() {
                         <div>
                           <div className="fr-lbl">Right now</div>
                           <div className="font-semibold text-[#1A1A1A] mt-0.5">
-                            {out
-                              ? `With ${selectedGame.currently_with}${selectedGame.held_since ? ` since ${shortDate(selectedGame.held_since)}` : ''}`
-                              : 'On the BGC shelf'}
+                            {custody.kind === 'lent_out'
+                              ? `Lent to ${custody.holder}${selectedGame.held_since ? ` since ${shortDate(selectedGame.held_since)}` : ''}`
+                              : custody.kind === 'bgc_stored'
+                                ? `Stored with ${custody.holder}`
+                                : custody.kind === 'with_owner'
+                                  ? `With ${custody.owner} (owner)`
+                                  : 'On the BGC shelf'}
                           </div>
                         </div>
                         <div className="flex flex-wrap gap-2">
-                          {out && (
+                          {custody.kind === 'lent_out' && (
                             <Button
                               variant="outline"
                               size="sm"
                               disabled={updatingHolder}
-                              onClick={() => putBackOnShelf(selectedGame)}
+                              onClick={() => returnToOwner(selectedGame)}
                             >
-                              Back on the shelf
+                              Back with {custody.owner}
                             </Button>
                           )}
                           <Button
@@ -535,7 +559,11 @@ export default function GamesList() {
                               setHolderInput(selectedGame.currently_with || '');
                             }}
                           >
-                            Hand to someone
+                            {custody.kind === 'bgc_stored'
+                              ? 'Move to someone else'
+                              : custody.kind === 'bgc_shelf'
+                                ? 'Store with someone'
+                                : 'Hand to someone'}
                           </Button>
                         </div>
                       </div>
@@ -612,11 +640,15 @@ export default function GamesList() {
         </>
       )}
 
-      {/* Hand to someone dialog */}
+      {/* Hand / Move dialog */}
       <Dialog open={!!handTarget} onOpenChange={(o) => { if (!o) setHandTarget(null); }}>
         <DialogContent className="bg-[#FFF8F0] border-[#E5DACB]">
           <DialogHeader>
-            <DialogTitle className="sg">Hand {handTarget?.title} to someone</DialogTitle>
+            <DialogTitle className="sg">
+              {handTarget && getGameCustody(handTarget).isBgcOwned
+                ? `Who is storing ${handTarget.title}?`
+                : `Hand ${handTarget?.title} to someone`}
+            </DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-1.5">

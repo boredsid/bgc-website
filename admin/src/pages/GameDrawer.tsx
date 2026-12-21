@@ -506,12 +506,12 @@ export default function GameDrawer({ mode, embedded = false, gameId, onCloseEmbe
                   </datalist>
                 </>
               ))}
-              {field('currently_with', 'Has it now (blank = shelf)', (
+              {field('currently_with', 'Has it now', (
                 <>
                   <Input
                     id="input-currently_with"
                     list="bgc-holders"
-                    placeholder="Leave blank for shelf"
+                    placeholder="e.g. Siddhant (blank = owner)"
                     value={form.currently_with ?? ''}
                     onChange={(e) => set('currently_with', e.target.value || null)}
                   />

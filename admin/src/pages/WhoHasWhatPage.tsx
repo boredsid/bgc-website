@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { PageHeader, StatusChip } from '@/components/fr';
 import OwnersSummary from './OwnersSummary';
 import { daysOut } from './GamesList';
+import { getGameCustody } from '@/lib/gameCustody';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { useRevalidate } from '@/lib/revalidate';
 import { toast } from 'sonner';
@@ -12,8 +13,10 @@ import type { Game } from '@/lib/types';
 
 const OVERDUE_DAYS = 14;
 
+type ViewMode = 'lent_out' | 'has_now' | 'owns_it';
+
 export default function WhoHasWhatPage() {
-  const [mode, setMode] = useState<'has_now' | 'owns_it'>('has_now');
+  const [mode, setMode] = useState<ViewMode>('lent_out');
   const [games, setGames] = useState<Game[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -28,31 +31,58 @@ export default function WhoHasWhatPage() {
   useEffect(() => { refresh(); }, [refresh]);
   useRevalidate(refresh);
 
-  const { holderGroups, outCount, shelfCount } = useMemo(() => {
-    const map = new Map<string, Game[]>();
-    let out = 0;
+  const stats = useMemo(() => {
+    const lentMap = new Map<string, Game[]>();
+    const holderMap = new Map<string, Game[]>();
+    let lentCount = 0;
+    let bgcStoredCount = 0;
+    let withOwnerCount = 0;
+
     for (const g of games) {
-      const holder = g.currently_with?.trim();
-      if (!holder || holder.toLowerCase() === 'bgc' || holder.toLowerCase() === 'shelf') continue;
-      out += 1;
-      const list = map.get(holder) ?? [];
-      list.push(g);
-      map.set(holder, list);
+      const custody = getGameCustody(g);
+      if (custody.kind === 'lent_out') {
+        lentCount += 1;
+        const holder = custody.holder!;
+        const list = lentMap.get(holder) ?? [];
+        list.push(g);
+        lentMap.set(holder, list);
+      } else if (custody.kind === 'bgc_stored') {
+        bgcStoredCount += 1;
+      } else if (custody.kind === 'with_owner') {
+        withOwnerCount += 1;
+      }
+
+      const physicalHolder = custody.holder ?? 'BGC shelf';
+      const allList = holderMap.get(physicalHolder) ?? [];
+      allList.push(g);
+      holderMap.set(physicalHolder, allList);
     }
-    const groups = [...map.entries()]
+
+    const lentGroups = [...lentMap.entries()]
       .map(([holder, items]) => {
         const maxDays = items.reduce((m, g) => Math.max(m, daysOut(g.held_since) ?? -1), -1);
         return {
           holder,
-          items: items.sort((a, b) => (daysOut(b.held_since) ?? -1) - (daysOut(a.held_since) ?? -1)),
+          items: items.sort(
+            (a, b) =>
+              (daysOut(b.held_since) ?? -1) - (daysOut(a.held_since) ?? -1) || a.title.localeCompare(b.title),
+          ),
           maxDays,
         };
       })
       .sort((a, b) => {
         if (b.maxDays !== a.maxDays) return b.maxDays - a.maxDays;
-        return b.items.length - a.items.length;
+        return b.items.length - a.items.length || a.holder.localeCompare(b.holder);
       });
-    return { holderGroups: groups, outCount: out, shelfCount: games.length - out };
+
+    const allHolderGroups = [...holderMap.entries()]
+      .map(([holder, items]) => ({
+        holder,
+        items: items.sort((a, b) => a.title.localeCompare(b.title)),
+      }))
+      .sort((a, b) => b.items.length - a.items.length || a.holder.localeCompare(b.holder));
+
+    return { lentGroups, allHolderGroups, lentCount, bgcStoredCount, withOwnerCount };
   }, [games]);
 
   async function copyBringBackMessage(holder: string, items: Game[]) {
@@ -80,8 +110,19 @@ export default function WhoHasWhatPage() {
       <div
         role="tablist"
         aria-label="Who has what view"
-        className="grid grid-cols-2 rounded-xl bg-[#EDE3D3] p-1 gap-1 max-w-sm"
+        className="grid grid-cols-3 rounded-xl bg-[#EDE3D3] p-1 gap-1 max-w-md"
       >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'lent_out'}
+          onClick={() => setMode('lent_out')}
+          className={`py-2 rounded-lg text-sm transition-colors ${
+            mode === 'lent_out' ? 'bg-white text-[#1A1A1A] font-bold shadow-xs' : 'text-[#5E574C] font-medium'
+          }`}
+        >
+          Lent out{stats.lentCount > 0 ? ` (${stats.lentCount})` : ''}
+        </button>
         <button
           type="button"
           role="tab"
@@ -110,23 +151,31 @@ export default function WhoHasWhatPage() {
         <OwnersSummary linkBase="/library" />
       ) : loading ? (
         <div className="fr-card p-6 text-sm text-[#5E574C]">Loading library…</div>
-      ) : (
+      ) : mode === 'lent_out' ? (
         <div className="space-y-6">
           <p className="text-[16px] text-[#3B362F]">
-            <strong className="text-[#1A1A1A]">{outCount} game{outCount === 1 ? '' : 's'}</strong>{' '}
-            {outCount === 1 ? 'is' : 'are'} out with{' '}
-            <strong className="text-[#1A1A1A]">{holderGroups.length} {holderGroups.length === 1 ? 'person' : 'people'}</strong>.{' '}
-            {shelfCount} {shelfCount === 1 ? 'is' : 'are'} on the BGC shelf.
+            <strong className="text-[#1A1A1A]">{stats.lentCount} game{stats.lentCount === 1 ? '' : 's'}</strong>{' '}
+            {stats.lentCount === 1 ? 'is' : 'are'} lent out
+            {stats.lentCount > 0 ? (
+              <>
+                {' '}across{' '}
+                <strong className="text-[#1A1A1A]">
+                  {stats.lentGroups.length} {stats.lentGroups.length === 1 ? 'person' : 'people'}
+                </strong>
+              </>
+            ) : null}
+            . {stats.bgcStoredCount} BGC {stats.bgcStoredCount === 1 ? 'game is' : 'games are'} stored with
+            organizers; {stats.withOwnerCount} {stats.withOwnerCount === 1 ? 'is' : 'are'} with their owners.
           </p>
 
-          {holderGroups.length === 0 ? (
+          {stats.lentGroups.length === 0 ? (
             <div className="fr-card p-8 text-center space-y-1">
-              <div className="font-semibold text-[#1A1A1A]">Everything is on the shelf</div>
-              <p className="text-sm text-[#5E574C]">No games are currently signed out.</p>
+              <div className="font-semibold text-[#1A1A1A]">No games out on loan</div>
+              <p className="text-sm text-[#5E574C]">Every member-owned game is back with its owner.</p>
             </div>
           ) : (
             <div className="space-y-5">
-              {holderGroups.map(({ holder, items, maxDays }) => {
+              {stats.lentGroups.map(({ holder, items, maxDays }) => {
                 const first = holder.split(' ')[0];
                 const hasOverdue = maxDays >= OVERDUE_DAYS;
                 return (
@@ -139,6 +188,7 @@ export default function WhoHasWhatPage() {
                     </div>
                     <div className="fr-card overflow-hidden">
                       {items.map((g) => {
+                        const custody = getGameCustody(g);
                         const dOut = daysOut(g.held_since);
                         return (
                           <Link
@@ -146,15 +196,22 @@ export default function WhoHasWhatPage() {
                             to={`/library/${g.id}`}
                             className="fr-row justify-between hover:bg-[#FBF7F1]"
                           >
-                            <span className="font-semibold text-[16px] text-[#1A1A1A]">{g.title}</span>
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[16px] text-[#1A1A1A] truncate">{g.title}</div>
+                              {custody.owner && (
+                                <div className="text-xs text-[#5E574C]">Owned by {custody.owner}</div>
+                              )}
+                            </div>
                             {dOut !== null ? (
                               dOut >= OVERDUE_DAYS ? (
                                 <StatusChip tone="pending">Out {dOut} days</StatusChip>
                               ) : (
-                                <span className="text-sm text-[#5E574C]">{dOut === 0 ? 'Today' : `${dOut} days`}</span>
+                                <span className="text-sm text-[#5E574C] shrink-0">
+                                  {dOut === 0 ? 'Today' : `${dOut} days`}
+                                </span>
                               )
                             ) : (
-                              <span className="text-sm text-[#5E574C]">Out</span>
+                              <StatusChip tone="pending">Lent</StatusChip>
                             )}
                           </Link>
                         );
@@ -177,6 +234,52 @@ export default function WhoHasWhatPage() {
               })}
             </div>
           )}
+        </div>
+      ) : (
+        <div className="space-y-6">
+          <p className="text-[16px] text-[#3B362F]">
+            <strong className="text-[#1A1A1A]">{games.length} games</strong> stored across{' '}
+            <strong className="text-[#1A1A1A]">
+              {stats.allHolderGroups.length} {stats.allHolderGroups.length === 1 ? 'place' : 'places'}
+            </strong>{' '}
+            ({stats.bgcStoredCount} BGC, {stats.withOwnerCount} with owner, {stats.lentCount} lent out).
+          </p>
+
+          <div className="space-y-5">
+            {stats.allHolderGroups.map(({ holder, items }) => (
+              <section key={holder} className="space-y-2">
+                <div className="flex items-baseline justify-between gap-2">
+                  <h2 className="sg text-[20px] font-bold text-[#1A1A1A]">{holder}</h2>
+                  <span className="text-sm text-[#5E574C]">
+                    {items.length} game{items.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <div className="fr-card overflow-hidden">
+                  {items.map((g) => {
+                    const custody = getGameCustody(g);
+                    return (
+                      <Link
+                        key={g.id}
+                        to={`/library/${g.id}`}
+                        className="fr-row justify-between hover:bg-[#FBF7F1]"
+                      >
+                        <span className="font-semibold text-[16px] text-[#1A1A1A] truncate">{g.title}</span>
+                        {custody.kind === 'lent_out' ? (
+                          <StatusChip tone="pending">Lent · {custody.owner}&apos;s</StatusChip>
+                        ) : custody.kind === 'bgc_stored' ? (
+                          <span className="text-xs font-medium text-[#5E574C] shrink-0">BGC · stored</span>
+                        ) : custody.kind === 'with_owner' ? (
+                          <span className="text-xs text-[#5E574C] shrink-0">Own game</span>
+                        ) : (
+                          <span className="text-xs text-[#5E574C] shrink-0">BGC shelf</span>
+                        )}
+                      </Link>
+                    );
+                  })}
+                </div>
+              </section>
+            ))}
+          </div>
         </div>
       )}
     </div>

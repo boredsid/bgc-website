@@ -7,6 +7,7 @@ import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { StatusChip } from '@/components/fr';
 import { GameThumb, bggGameUrl } from '@/components/GameThumb';
+import { getGameCustody } from '@/lib/gameCustody';
 import GameDrawer from './GameDrawer';
 import { daysOut } from './GamesList';
 import { ApiError, fetchAdmin, showApiError } from '@/lib/api';
@@ -61,15 +62,17 @@ export default function GameDetail() {
     load();
   }, [load]);
 
-  async function putBackOnShelf() {
+  async function returnToOwner() {
     if (!game) return;
+    const custody = getGameCustody(game);
+    const nextHolder = custody.owner ?? null;
     setWorking(true);
     try {
       await fetchAdmin(`/api/admin/games/${game.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ currently_with: null }),
+        body: JSON.stringify({ currently_with: nextHolder }),
       });
-      toast.success(`${game.title} is back on the shelf`);
+      toast.success(nextHolder ? `${game.title} is back with ${nextHolder}` : `${game.title} is back on the shelf`);
       load();
     } catch (e) {
       showApiError(e);
@@ -80,13 +83,19 @@ export default function GameDetail() {
 
   async function saveHolder() {
     if (!game || !holderInput.trim()) return;
+    const nextHolder = holderInput.trim();
+    const custody = getGameCustody(game);
     setWorking(true);
     try {
       await fetchAdmin(`/api/admin/games/${game.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ currently_with: holderInput.trim() }),
+        body: JSON.stringify({ currently_with: nextHolder }),
       });
-      toast.success(`Handed ${game.title} to ${holderInput.trim()}`);
+      toast.success(
+        custody.isBgcOwned
+          ? `${game.title} is now stored with ${nextHolder}`
+          : `Handed ${game.title} to ${nextHolder}`,
+      );
       setHandOpen(false);
       load();
     } catch (e) {
@@ -107,9 +116,8 @@ export default function GameDetail() {
     );
   }
 
-  const out = Boolean(game.currently_with?.trim() && game.currently_with.trim().toLowerCase() !== 'bgc');
-  const memberOwned = Boolean(game.owned_by?.trim() && game.owned_by.trim().toLowerCase() !== 'bgc');
-  const dOut = out ? daysOut(game.held_since) : null;
+  const custody = getGameCustody(game);
+  const dOut = custody.isLentOut ? daysOut(game.held_since) : null;
   const bggLink = bggGameUrl(game.bgg_id);
 
   return (
@@ -135,14 +143,22 @@ export default function GameDetail() {
               {game.year_published ? ` · ${game.year_published}` : ''}
             </p>
             <div className="flex flex-wrap gap-1.5 pt-0.5">
-              {out ? (
+              {custody.kind === 'lent_out' ? (
                 <StatusChip tone="pending">
                   Out on loan{dOut !== null && dOut > 0 ? ` · ${dOut}d` : ''}
                 </StatusChip>
+              ) : custody.kind === 'bgc_stored' ? (
+                <StatusChip tone="confirmed">Stored with {custody.holder}</StatusChip>
+              ) : custody.kind === 'with_owner' ? (
+                <StatusChip tone="confirmed">With owner</StatusChip>
               ) : (
-                <StatusChip tone="confirmed">On the shelf</StatusChip>
+                <StatusChip tone="confirmed">On the BGC shelf</StatusChip>
               )}
-              {memberOwned && <StatusChip tone="neutral">Owned by a member</StatusChip>}
+              {custody.isMemberOwned ? (
+                <StatusChip tone="neutral">Owned by {custody.owner}</StatusChip>
+              ) : (
+                <StatusChip tone="neutral">Owned by BGC</StatusChip>
+              )}
             </div>
           </div>
         </div>
@@ -153,19 +169,25 @@ export default function GameDetail() {
         <div>
           <div className="fr-lbl">Right now</div>
           <div className="font-semibold text-[18px] text-[#1A1A1A] mt-0.5">
-            {out
-              ? `With ${game.currently_with}${game.held_since ? ` since ${shortDate(game.held_since)}` : ''}`
-              : 'On the BGC shelf'}
+            {custody.kind === 'lent_out'
+              ? `Lent to ${custody.holder}${game.held_since ? ` since ${shortDate(game.held_since)}` : ''}`
+              : custody.kind === 'bgc_stored'
+                ? `Stored with ${custody.holder}`
+                : custody.kind === 'with_owner'
+                  ? `With ${custody.owner} (owner)`
+                  : 'On the BGC shelf'}
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-2.5 max-w-md">
-          <Button
-            variant="outline"
-            disabled={!out || working}
-            onClick={putBackOnShelf}
-          >
-            Back on the shelf
-          </Button>
+        <div className="flex flex-wrap gap-2.5">
+          {custody.kind === 'lent_out' && (
+            <Button
+              variant="outline"
+              disabled={working}
+              onClick={returnToOwner}
+            >
+              Back with {custody.owner}
+            </Button>
+          )}
           <Button
             variant="outline"
             disabled={working}
@@ -174,7 +196,11 @@ export default function GameDetail() {
               setHandOpen(true);
             }}
           >
-            Hand to someone
+            {custody.kind === 'bgc_stored'
+              ? 'Move to someone else'
+              : custody.kind === 'bgc_shelf'
+                ? 'Store with someone'
+                : 'Hand to someone'}
           </Button>
         </div>
       </div>
@@ -303,7 +329,9 @@ export default function GameDetail() {
       <Dialog open={handOpen} onOpenChange={(o) => { if (!o) setHandOpen(false); }}>
         <DialogContent className="bg-[#FFF8F0] border-[#E5DACB]">
           <DialogHeader>
-            <DialogTitle className="sg">Hand {game.title} to someone</DialogTitle>
+            <DialogTitle className="sg">
+              {custody.isBgcOwned ? `Who is storing ${game.title}?` : `Hand ${game.title} to someone`}
+            </DialogTitle>
           </DialogHeader>
           <div className="space-y-2">
             <Label htmlFor="detail-holder">Who has it now?</Label>
