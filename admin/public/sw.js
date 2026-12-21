@@ -1,8 +1,20 @@
 // Minimal app-shell cache. /api/admin/* GETs use network-first so updates show immediately;
 // cached responses are only served as an offline fallback.
-const VERSION = 'bgc-admin-v2';
+const VERSION = 'bgc-admin-v3';
 const API_CACHE = 'bgc-admin-api-v2';
 const SHELL = ['/', '/index.html'];
+
+function isValidAssetResponse(req, url, res) {
+  if (!res || !res.ok || res.type !== 'basic') return false;
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  // Cloudflare Pages SPA fallback serves index.html (200 text/html) for missing or
+  // not-yet-propagated asset URLs — never cache HTML under a static asset key.
+  if (ct.includes('text/html')) return false;
+  const p = url.pathname.toLowerCase();
+  if ((req.destination === 'style' || p.endsWith('.css')) && !ct.includes('text/css')) return false;
+  if ((req.destination === 'script' || p.endsWith('.js') || p.endsWith('.mjs')) && !ct.includes('javascript')) return false;
+  return true;
+}
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)));
@@ -56,23 +68,32 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Same-origin GET only.
-  if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  // Same-origin GET only; never intercept the service worker script itself.
+  if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname === '/sw.js') return;
 
-  // SPA navigation: try network, fall back to cached shell.
+  // SPA navigation: try network (refreshing the offline shell), fall back to cached shell.
   if (e.request.mode === 'navigate') {
     e.respondWith(
-      fetch(e.request).catch(() => caches.match('/index.html').then((r) => r || Response.error()))
+      fetch(e.request)
+        .then((res) => {
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (res.ok && res.type === 'basic' && ct.includes('text/html')) {
+            const copy = res.clone();
+            caches.open(VERSION).then((c) => c.put('/index.html', copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match('/index.html').then((r) => r || Response.error()))
     );
     return;
   }
 
-  // Static assets: cache-first.
+  // Static assets: cache-first, rejecting mismatched MIME types (e.g. SPA HTML fallback).
   e.respondWith(
     caches.match(e.request).then((cached) => {
-      if (cached) return cached;
+      if (cached && isValidAssetResponse(e.request, url, cached)) return cached;
       return fetch(e.request).then((res) => {
-        if (res.ok && res.type === 'basic') {
+        if (isValidAssetResponse(e.request, url, res)) {
           const copy = res.clone();
           caches.open(VERSION).then((c) => c.put(e.request, copy));
         }
