@@ -14,7 +14,9 @@ export async function handleGuestSummary(env: Env, eventIds: string[]): Promise<
 
   const supabase = getSupabase(env);
   await releaseExpiredPaymentHolds(supabase);
-  const nowIso = new Date().toISOString();
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const nowMs = now.getTime();
 
   const { data: events, error: evErr } = await supabase
     .from('events').select('*').in('id', eventIds);
@@ -23,12 +25,13 @@ export async function handleGuestSummary(env: Env, eventIds: string[]): Promise<
   const all = (events || []) as EventRow[];
   if (all.length === 0) return jsonResponse({ upcoming: [], past: [] });
 
-  // ends_at, not date: a multi-day or all-day event stays "upcoming" while it runs.
+  // ends_at is 23:59:59 IST of the event's last day, so an event stays
+  // "upcoming" until its Bangalore calendar day passes.
   const upcoming = all
-    .filter((e) => e.ends_at >= nowIso)
+    .filter((e) => Date.parse(e.ends_at) >= nowMs)
     .sort((a, b) => a.date.localeCompare(b.date));
   const past = all
-    .filter((e) => e.ends_at < nowIso)
+    .filter((e) => Date.parse(e.ends_at) < nowMs)
     .sort((a, b) => b.date.localeCompare(a.date));
 
   const { data: rawRegs, error: rErr } = await supabase

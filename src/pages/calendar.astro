@@ -9,13 +9,14 @@ const siteUrl = Astro.site!.toString().replace(/\/$/, '');
 
 let upcomingEvents: Event[] = [];
 try {
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const nowIso = new Date().toISOString();
   const { data } = await supabase
     .from('events')
     .select('*')
     .eq('is_published', true)
-    // ends_at, not date: a multi-day event stays listed until its last day.
-    .gte('ends_at', todayIso)
+    // ends_at is 23:59:59 IST of the event's last day, so comparing the exact
+    // instant keeps today's events listed until Bangalore midnight.
+    .gte('ends_at', nowIso)
     .order('date', { ascending: true });
   upcomingEvents = data ?? [];
 } catch {

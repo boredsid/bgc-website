@@ -23,10 +23,10 @@ export default function PastEventsList() {
   useRevalidate(refresh);
 
   const past = useMemo(() => {
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
     const q = search.trim().toLowerCase();
     return events
-      .filter((e) => (e.ends_at || e.date) < nowIso)
+      .filter((e) => Date.parse(e.ends_at || e.date) < nowMs)
       .filter(
         (e) =>
           !q ||

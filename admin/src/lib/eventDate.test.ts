@@ -92,20 +92,31 @@ describe('formatEventWhen', () => {
 });
 
 describe('eventEndsAt', () => {
-  it('is the start when there is no end', () => {
-    expect(eventEndsAt(timed).toISOString()).toBe(new Date(timed.date).toISOString());
+  it('runs to the end of the Bangalore day for timed events with or without end_date', () => {
+    expect(eventEndsAt(timed).toISOString()).toBe('2026-09-05T18:29:59.000Z');
+    expect(eventEndsAt(timedWithEnd).toISOString()).toBe('2026-09-05T18:29:59.000Z');
+    expect(eventEndsAt(multiDay).toISOString()).toBe('2026-09-07T18:29:59.000Z');
   });
 
   it('runs to the end of the last Bangalore day for all-day events', () => {
+    expect(eventEndsAt(allDay).toISOString()).toBe('2026-09-05T18:29:59.000Z');
     expect(eventEndsAt(multiDayAllDay).toISOString()).toBe('2026-09-07T18:29:59.000Z');
   });
 });
 
 describe('isHappeningNow', () => {
-  it('is true mid-run and false either side', () => {
+  it('stays true for a single-slot timed event until the Bangalore day passes', () => {
+    expect(isHappeningNow(timed, new Date('2026-09-05T17:59:59+05:30'))).toBe(false);
+    expect(isHappeningNow(timed, new Date('2026-09-05T18:30:00+05:30'))).toBe(true);
+    expect(isHappeningNow(timed, new Date('2026-09-05T23:59:59+05:30'))).toBe(true);
+    expect(isHappeningNow(timed, new Date('2026-09-06T00:00:00+05:30'))).toBe(false);
+  });
+
+  it('is true mid-run and through the end of the last day, and false either side', () => {
     expect(isHappeningNow(multiDay, new Date('2026-09-06T12:00:00+05:30'))).toBe(true);
+    expect(isHappeningNow(multiDay, new Date('2026-09-07T23:00:00+05:30'))).toBe(true);
     expect(isHappeningNow(multiDay, new Date('2026-09-04T12:00:00+05:30'))).toBe(false);
-    expect(isHappeningNow(multiDay, new Date('2026-09-08T12:00:00+05:30'))).toBe(false);
+    expect(isHappeningNow(multiDay, new Date('2026-09-08T00:00:00+05:30'))).toBe(false);
   });
 
   it('covers the whole last day of an all-day run', () => {

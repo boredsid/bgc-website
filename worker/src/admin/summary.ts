@@ -245,10 +245,11 @@ export async function handleSummary(env: Env): Promise<Response> {
       .map((r: any) => `${r.phone}|${r.event_id}`),
   );
   const leadsList = (openLeadsRes.data || []) as Array<any>;
+  const nowMs = now.getTime();
   const activeWaitlist = ((openWaitlistRes.data || []) as Array<any>).filter((l) => {
     if (!l.waitlist_at) return false;
     const endIso = l.events?.ends_at || l.events?.date;
-    return Boolean(endIso && endIso >= nowIso);
+    return Boolean(endIso && Date.parse(endIso) >= nowMs);
   });
   const waitlistCount = activeWaitlist.length;
   const openDropOffs = leadsList.filter(

@@ -13,15 +13,15 @@ const listEvents: McpTool = {
   inputSchema: { type: 'object', properties: {} },
   handler: async (_args, env) => {
     const supabase = getSupabase(env);
-    const today = new Date().toISOString().split('T')[0];
+    const nowIso = new Date().toISOString();
 
     const { data: events, error } = await supabase
       .from('events')
       .select('id, name, description, date, end_date, is_all_day, ends_at, venue_name, venue_area, price, price_includes, capacity, guild_path_exclusive, replay_pass_free, externally_managed, external_registration_url')
       .eq('is_published', true)
-      // ends_at, not date: an event that is part-way through a multi-day run is
-      // still upcoming.
-      .gte('ends_at', today)
+      // ends_at is 23:59:59 IST of the event's last day, so comparing the
+      // exact instant keeps today's events listed until Bangalore midnight.
+      .gte('ends_at', nowIso)
       .order('date', { ascending: true });
 
     if (error) throw new Error(error.message);

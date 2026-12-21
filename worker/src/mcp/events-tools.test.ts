@@ -87,6 +87,36 @@ describe('list_events', () => {
     expect(out.events[0]).not.toHaveProperty('price_inr');
     expect(out.events[0]).not.toHaveProperty('spots_remaining');
   });
+
+  it('filters ends_at against the exact ISO instant rather than a UTC date string', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-22T01:00:00+05:30'));
+      let captured: { col: string; val: string } | null = null;
+      (getSupabase as any).mockReturnValue({
+        from: (table: string) => {
+          if (table === 'events') {
+            return {
+              select: () => ({
+                eq: () => ({
+                  gte: (col: string, val: string) => {
+                    captured = { col, val };
+                    return { order: async () => ({ data: [], error: null }) };
+                  },
+                }),
+              }),
+            };
+          }
+          return null;
+        },
+      });
+
+      await tool('list_events').handler({}, env, ctx);
+      expect(captured).toEqual({ col: 'ends_at', val: '2026-12-21T19:30:00.000Z' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('get_event', () => {

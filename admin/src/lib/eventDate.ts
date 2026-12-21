@@ -34,10 +34,9 @@ export function isMultiDay(e: EventTiming): boolean {
   return bangaloreDayKey(e.end_date) !== bangaloreDayKey(e.date);
 }
 
-/** The instant the event is actually over. Mirrors the `ends_at` column. */
+/** The instant the event becomes past (end of its last Bangalore day). Mirrors the `ends_at` column. */
 export function eventEndsAt(e: EventTiming): Date {
   const end = new Date(e.end_date || e.date);
-  if (!e.is_all_day) return end;
   return new Date(`${bangaloreDayKey(end)}T23:59:59+05:30`);
 }
 

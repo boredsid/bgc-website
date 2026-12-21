@@ -116,7 +116,7 @@ export async function handleListUsers(url: URL, env: Env): Promise<Response> {
   const nextBookingMap = new Map<string, { event_id: string; event_name: string | null; event_date: string | null; seats: number }>();
 
   if (ids.length > 0) {
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
     const { data: regRows } = await supabase
       .from('registrations')
       .select('user_id, event_id, seats, payment_status, created_at, events(name, date, ends_at)')
@@ -135,7 +135,7 @@ export async function handleListUsers(url: URL, env: Env): Promise<Response> {
           created_at: r.created_at,
         });
       }
-      if (r.events?.ends_at && r.events.ends_at >= nowIso) {
+      if (r.events?.ends_at && Date.parse(r.events.ends_at) >= nowMs) {
         const existingNext = nextBookingMap.get(r.user_id);
         if (!existingNext || (r.events.date && (!existingNext.event_date || r.events.date < existingNext.event_date))) {
           nextBookingMap.set(r.user_id, {

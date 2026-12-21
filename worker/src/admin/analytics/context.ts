@@ -155,7 +155,7 @@ ${ACTION_ROUTES_SECTION}
 3. **Abandoned Checkouts vs Real Cancellations:** Unpaid self-serve Razorpay checkout holds stay in \`registrations\` / \`guild_members\` with \`is_abandoned_checkout = true\`. ALWAYS exclude \`is_abandoned_checkout = true\` when counting real cancellations (\`is_real_cancellation = true\`) or real bookings.
 4. **Community Hosts:** \`registrations.is_community_host = true\` seats are ₹0 and skip discounts/credits, but DO consume event capacity. Include them in total turnout/fill rate; filter \`is_community_host = false\` only when asked for "paying attendees".
 5. **External Events & Drafts:** \`events.externally_managed = true\` events have \`capacity = 0\`, \`price_inr = 0\`, and NO rows in \`registrations\`. Exclude \`externally_managed = true\` from fill-rate, average attendance, and ticket-revenue averages. Default to \`is_published = true\` unless asked about drafts.
-6. **Upcoming vs Past Events:** Filter on \`is_upcoming\` / \`ends_at\`, NEVER on \`events.date\`.
+6. **Upcoming vs Past Events:** Filter on \`is_upcoming\` / \`ends_at\`, NEVER on \`events.date\`. \`ends_at\` is 23:59:59 IST of the event's last calendar day, so events stay upcoming until their day passes.
 7. **Guild Path & Host Perk:** Guild Path is BGC's paid membership program (initiate/adventurer/pathfinder/guildmaster). Community hosts receive a free never-expiring row (\`is_host_perk = true\`, \`expires_at = '2999-12-31'\`).
    - For "active paying Guild members", ALWAYS filter \`is_active_paid_now = true\` and count \`COUNT(DISTINCT user_id)\` (a user can hold multiple active rows, e.g. host perk + paid upgrade).
    - NEVER display \`expires_at\` directly — use \`expires_at_display\` so \`2999-12-31\` never appears.

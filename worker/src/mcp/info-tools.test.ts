@@ -122,4 +122,44 @@ describe('my_status', () => {
     expect(out.waitlist).toHaveLength(1);
     expect(out.credit_balance_inr).toBe(150);
   });
+
+  it('drops an event right after Bangalore midnight instead of waiting for UTC midnight', async () => {
+    vi.useFakeTimers();
+    try {
+      // 01:00 IST on 22 Dec is still 21 Dec in UTC (19:30Z).
+      vi.setSystemTime(new Date('2026-12-22T01:00:00+05:30'));
+      (getSupabase as any).mockReturnValue({
+        from: (table: string) => {
+          if (table === 'users') {
+            return { select: () => ({ eq: () => ({ maybeSingle: async () => ({
+              data: { id: 'U1', name: 'Asha', email: 'a@b.com' } }) }) }) };
+          }
+          if (table === 'registrations') {
+            return { select: () => ({ eq: () => ({ neq: async () => ({ data: [
+              { seats: 1, total_amount: 500, payment_status: 'confirmed',
+                events: { name: 'Yesterday Night', date: '2026-12-21T18:00:00+05:30', end_date: null, is_all_day: false,
+                  ends_at: '2026-12-21T23:59:59+05:30', venue_name: 'Dice District' } },
+              { seats: 1, total_amount: 500, payment_status: 'confirmed',
+                events: { name: 'Today Night', date: '2026-12-22T18:00:00+05:30', end_date: null, is_all_day: false,
+                  ends_at: '2026-12-22T23:59:59+05:30', venue_name: 'Dice District' } },
+            ] }) }) }) };
+          }
+          if (table === 'guild_path_members') {
+            return { select: () => ({ eq: () => ({ eq: () => ({ gte: () => ({
+              order: async () => ({ data: [], error: null }),
+            }) }) }) }) };
+          }
+          if (table === 'leads') {
+            return { select: () => ({ eq: () => ({ not: () => ({ is: async () => ({ data: [] }) }) }) }) };
+          }
+          return null;
+        },
+      });
+
+      const out = await tool('my_status').handler({ phone: '9876543210' }, env, ctx) as any;
+      expect(out.upcoming_registrations.map((r: any) => r.event)).toEqual(['Today Night']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -73,7 +73,7 @@ const myStatus: McpTool = {
       return { found: false, message: 'No BGC records for this phone number yet — registering for an event will create one.' };
     }
 
-    const today = new Date().toISOString().split('T')[0];
+    const nowMs = Date.now();
 
     const { data: regs } = await supabase
       .from('registrations')
@@ -82,7 +82,7 @@ const myStatus: McpTool = {
       .neq('payment_status', 'cancelled');
 
     const upcoming = (regs || [])
-      .filter((r: any) => r.events?.ends_at >= today)
+      .filter((r: any) => Boolean(r.events?.ends_at) && Date.parse(r.events.ends_at) >= nowMs)
       .map((r: any) => ({
         event: r.events.name,
         date: r.events.date,
@@ -104,7 +104,7 @@ const myStatus: McpTool = {
       .is('converted_at', null);
 
     const waitlist = (waitlistRows || [])
-      .filter((w: any) => w.events?.ends_at >= today)
+      .filter((w: any) => Boolean(w.events?.ends_at) && Date.parse(w.events.ends_at) >= nowMs)
       .map((w: any) => ({
         event: w.events.name,
         date: w.events.date,
