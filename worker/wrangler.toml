@@ -52,9 +52,7 @@ binding = "AI"
 #   wrangler secret put RAZORPAY_KEY_SECRET
 #   wrangler secret put RAZORPAY_WEBHOOK_SECRET
 # Google Drive API key (event photos): wrangler secret put DRIVE_API_KEY
-# Email: wrangler secret put RESEND_API_KEY, and EMAIL_PROVIDER = "resend" to send
-#   through Resend. Unset EMAIL_PROVIDER falls back to the Apps Script webhook:
-#   wrangler secret put APPS_SCRIPT_URL / APPS_SCRIPT_SECRET
+# Email: wrangler secret put RESEND_API_KEY (sends natively via Resend from hello@boardgamecompany.in)
 # Admin allowlist: wrangler secret put ADMIN_EMAILS  (comma-separated)
 # Pages rebuild webhook: wrangler secret put PAGES_DEPLOY_HOOK
 #   (Cloudflare Pages → site → Settings → Builds & deployments → Deploy hooks)

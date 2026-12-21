@@ -1,10 +1,9 @@
 import type { RenderedEmail } from './email-templates';
 
 // Sends one rendered email through Resend's HTTP API. Never throws: every
-// outcome comes back as a ResendResult so the caller can decide whether to fall
-// back. This runs inside ctx.waitUntil, which is cut off 30s after the
-// response, so the worst case here — three 4s attempts and the pauses between
-// them — is kept to 15.5s, leaving the rest for a fallback send.
+// outcome comes back as a ResendResult for the caller to log and track. This
+// runs inside ctx.waitUntil (cut off 30s after the response), so the worst
+// case — three 4s attempts and the pauses between them — stays under 16s.
 
 export const EMAIL_FROM = 'Board Game Company <hello@boardgamecompany.in>';
 
@@ -26,8 +25,8 @@ export interface ResendResult {
   status?: number;
   error?: string;
   // True when the email may have been accepted despite the failure (no reply,
-  // a timeout, a 5xx, or a request still in flight). A fallback send can then
-  // duplicate it; false means Resend definitely did not send it.
+  // a timeout, a 5xx, or a request still in flight); false means Resend
+  // definitely did not send it.
   ambiguous?: boolean;
 }
 
@@ -141,8 +140,8 @@ function retryDelay(result: ResendResult, attemptsSoFar: number): number | null 
   return null; // 400, 401, 403, 404, 422, other 409s: the request itself is wrong
 }
 
-// Error text from Resend or the Apps Script can quote an address; worker logs
-// never hold one. Capped first so a huge error body can't slow the regex.
+// Error text from Resend can quote an address; worker logs never hold one.
+// Capped first so a huge error body can't slow the regex.
 export function redactEmails(s: string): string {
   return s.slice(0, MAX_ERROR_LENGTH).replace(/[^\s<>"'(),;:]+@[^\s<>"'(),;:]+/g, '<email>');
 }

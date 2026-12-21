@@ -16,7 +16,7 @@ Allow full BGC admins to cancel a subset of seats on a confirmed multi-seat book
 | **Eligible bookings** | Confirmed bookings with `seats >= 2` only. Unpaid `pending` holds can still be cancelled in full or edited before payment. |
 | **Refund modes** | **Razorpay bookings:** Store Credit, Razorpay Refund (Normal/Instant), or No refund.<br>**Manual UPI/cash bookings:** Store Credit, Manual Cash/UPI Refund (auto-logs a Finance `Refunds` expense), or No refund.<br>**₹0 bookings (free / host):** Seat reduction + perk unwinding with no refund UI. |
 | **Mixed cash + credit split** | Cash-first (refund up to remaining cash paid via Razorpay/manual, with any overflow returning automatically to BGC Store Credit). |
-| **Customer email** | Yes — one unified **"Booking updated"** email summarizing seats cancelled, seats still confirmed, and credit/refund details (replacing the separate Razorpay refund email during partial cancel to avoid duplicate emails), plus Apps Script fallback snippet. |
+| **Customer email** | Yes — one unified **"Booking updated"** email sent natively via Resend summarizing seats cancelled, seats still confirmed, and credit/refund details (replacing the separate Razorpay refund email during partial cancel to avoid duplicate emails). |
 | **Consistency with full cancel** | Full cancellation (`CancelBookingDialog` + `worker/src/cancel.ts`) adopts the same remaining-value cap (preventing double refunds) and adds **Manual Cash/UPI Refund** for manual bookings so partial and full cancellations behave identically. |
 
 ---
@@ -89,7 +89,7 @@ From these four buckets:
 - `POST /api/admin/registrations/:id/cancel-seats` — executes Razorpay refund (when applicable, `skipEmail: true`) + atomic RPC + `booking_seats_cancelled` email (full admin only).
 - `POST /api/admin/cancel-registration` — respects remaining value caps + supports `manual_refund` for manual bookings.
 - `PATCH /api/admin/registrations/:id` — blocks lowering `seats` on confirmed bookings (`409`) and blocks naive reversal when partial cancellations or cash refunds exist (`409`).
-- Email: `renderBookingSeatsCancelledEmail` / `sendBookingSeatsCancelledEmail` + Apps Script fallback doc in `docs/partial-seat-cancellation-apps-script-snippet.md`.
+- Email: `renderBookingSeatsCancelledEmail` / `sendBookingSeatsCancelledEmail` via Resend.
 
 ---
 

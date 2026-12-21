@@ -194,14 +194,12 @@ Rollback is clearing the secret, with no code deploy.
       and g.starts_at between '<flip date, UTC>' and '<rollback date, UTC>';
    ```
 
-### Part E — Cleanup after a clean soak (a separate PR) — order matters
-**What this gives up:** once the fallback is gone, a Resend outage or a quota 429 (the daily quota resets at 05:30 IST) loses emails, with only a log line. Decide at that point whether to keep the fallback longer, or upgrade the plan if REPLAY joins.
-
-1. Deploy code with the Apps Script path and fallback removed; Resend becomes the only sender, so `EMAIL_PROVIDER` is no longer read. Check that one real send works.
-2. Only then delete the secrets `EMAIL_PROVIDER`, `APPS_SCRIPT_URL` and `APPS_SCRIPT_SECRET`. Deleting them earlier, while the router is still live, would send email back to an Apps Script that's no longer configured.
-3. Archive the Apps Script web app deployment. Delete the unused `hello@` copy of the project, created 2026-10-23.
-4. AGENTS.md gotcha: **`wrangler rollback` to any version older than this cleanup deploy brings back the router, and with the secrets gone it skips email entirely.** Clear `EMAIL_PROVIDER` first, roll back second.
-5. **REPLAY gate, unchanged from the superseded plan.** Removing the Gmail "Send mail as hello@" alias and moving DMARC to `p=quarantine` both wait until REPLAY's script and marketing sends stop using that alias. REPLAY can move to this same Resend account and domain with its own plan. Its traffic can exceed the free plan's 100/day.
+### Part E — Cleanup after a clean soak (completed 2026-12-21)
+- [x] **E1.** Deployed Resend-only Worker with the Apps Script path, fallback, and `EMAIL_PROVIDER` switch removed.
+- [x] **E2.** Deleted legacy secrets `EMAIL_PROVIDER`, `APPS_SCRIPT_URL`, and `APPS_SCRIPT_SECRET` after the deploy succeeded.
+- [ ] **E3.** Archive the legacy Apps Script web app deployment in Google Drive (manual operator cleanup).
+- [x] **E4.** Updated `AGENTS.md` (including the rollback note).
+- [ ] **E5.** **REPLAY gate, unchanged from the superseded plan.** Removing the Gmail "Send mail as hello@" alias and moving DMARC to `p=quarantine` both wait until REPLAY's script and marketing sends stop using that alias. REPLAY can move to this same Resend account and domain with its own plan. Its traffic can exceed the free plan's 100/day.
 
 ---
 
