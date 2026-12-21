@@ -1,11 +1,12 @@
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
+import { fetchBggDetail, parseBggRef, searchBggByName } from '../bgg';
 
 const GAME_FIELDS = [
   'title', 'player_count', 'max_players', 'avg_rating', 'weight',
   'complexity', 'play_time', 'max_play_time', 'length', 'owned_by', 'currently_with',
-  'notes', 'held_since',
+  'notes', 'held_since', 'bgg_id', 'image_url', 'year_published',
 ] as const;
 
 type GameField = (typeof GAME_FIELDS)[number];
@@ -27,6 +28,21 @@ function validateGamePayload(p: Partial<Record<GameField, unknown>>, requireAll:
   if ('notes' in p && p.notes !== null && typeof p.notes !== 'string') return 'Notes must be text';
   if ('held_since' in p && p.held_since !== null && (typeof p.held_since !== 'string' || Number.isNaN(Date.parse(p.held_since)))) {
     return 'Held since must be a valid timestamp';
+  }
+  if ('bgg_id' in p && p.bgg_id !== null) {
+    if (typeof p.bgg_id !== 'number' || !Number.isInteger(p.bgg_id) || p.bgg_id <= 0) {
+      return 'BGG ID must be a positive whole number';
+    }
+  }
+  if ('image_url' in p && p.image_url !== null) {
+    if (typeof p.image_url !== 'string' || !p.image_url.trim().startsWith('https://') || p.image_url.length > 1000) {
+      return 'Image URL must start with https://';
+    }
+  }
+  if ('year_published' in p && p.year_published !== null) {
+    if (typeof p.year_published !== 'number' || !Number.isInteger(p.year_published) || p.year_published < 1800 || p.year_published > 2100) {
+      return 'Year published must be a valid 4-digit year';
+    }
   }
   return null;
 }
@@ -210,4 +226,55 @@ export async function handleOwnersSummary(env: Env): Promise<Response> {
   if (error) return jsonResponse({ error: 'Failed to load owners summary' }, 500);
   const owners = aggregateOwners((data ?? []) as OwnerGameRow[]);
   return jsonResponse({ owners });
+}
+
+export async function handleBggSearch(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const q = (url.searchParams.get('q') ?? '').trim();
+  try {
+    const result = await searchBggByName(q, env.BGG_API_TOKEN);
+    return jsonResponse(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg === 'bgg_auth_failed') {
+      return jsonResponse({ error: 'BoardGameGeek API token was rejected. Paste a BGG game link instead.' }, 502);
+    }
+    return jsonResponse({ error: 'Could not reach BoardGameGeek right now. Try pasting the game link directly.' }, 502);
+  }
+}
+
+export async function handleBggLookup(request: Request, env: Env): Promise<Response> {
+  const body = (await request.json().catch(() => null)) as { ref?: unknown } | null;
+  const bggId = parseBggRef(String(body?.ref ?? ''));
+  if (!bggId) {
+    return jsonResponse(
+      { error: 'Paste a BoardGameGeek link (like https://boardgamegeek.com/boardgame/295947/cascadia) or a numeric BGG ID.' },
+      400,
+    );
+  }
+
+  let detail;
+  try {
+    detail = await fetchBggDetail(bggId);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg === 'bgg_not_found') {
+      return jsonResponse({ error: 'No game found on BoardGameGeek for that ID.' }, 404);
+    }
+    return jsonResponse({ error: 'BoardGameGeek did not respond. Please try again in a moment.' }, 502);
+  }
+
+  let existingCopies: Array<{ id: string; title: string; owned_by: string | null; currently_with: string | null }> = [];
+  try {
+    const supabase = getSupabase(env);
+    const { data } = await supabase
+      .from('games')
+      .select('id, title, owned_by, currently_with')
+      .eq('bgg_id', bggId);
+    existingCopies = (data ?? []) as Array<{ id: string; title: string; owned_by: string | null; currently_with: string | null }>;
+  } catch {
+    // Non-fatal: still return the fetched BGG details.
+  }
+
+  return jsonResponse({ detail, existing_copies: existingCopies });
 }

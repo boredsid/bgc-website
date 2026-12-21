@@ -1,5 +1,24 @@
-import { describe, it, expect } from 'vitest';
-import { aggregateOwners, type OwnerGameRow } from './games';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('../supabase', () => ({ getSupabase: vi.fn() }));
+vi.mock('../bgg', async () => {
+  const actual = await vi.importActual<typeof import('../bgg')>('../bgg');
+  return {
+    ...actual,
+    fetchBggDetail: vi.fn(),
+    searchBggByName: vi.fn(),
+  };
+});
+
+import { getSupabase } from '../supabase';
+import { fetchBggDetail, searchBggByName } from '../bgg';
+import {
+  aggregateOwners,
+  handleBggLookup,
+  handleBggSearch,
+  handleCreateGame,
+  type OwnerGameRow,
+} from './games';
 
 const games: OwnerGameRow[] = [
   // Alice: 3 games — 1 at home (currently_with empty), 1 with Alice (self), 1 with Bob
@@ -77,5 +96,89 @@ describe('aggregateOwners', () => {
 
   it('returns empty array for empty input', () => {
     expect(aggregateOwners([])).toEqual([]);
+  });
+});
+
+describe('games BGG handlers and validation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('rejects invalid bgg_id and non-https image_url on create', async () => {
+    const badIdReq = new Request('https://api.boardgamecompany.in/api/admin/games', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'Cascadia', bgg_id: -3 }),
+    });
+    const r1 = await handleCreateGame(badIdReq, {} as any);
+    expect(r1.status).toBe(400);
+
+    const badImgReq = new Request('https://api.boardgamecompany.in/api/admin/games', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'Cascadia', image_url: 'http://example.com/a.jpg' }),
+    });
+    const r2 = await handleCreateGame(badImgReq, {} as any);
+    expect(r2.status).toBe(400);
+  });
+
+  it('handles BGG lookup by URL and returns existing library copies', async () => {
+    (fetchBggDetail as any).mockResolvedValue({
+      bgg_id: 295947,
+      bgg_url: 'https://boardgamegeek.com/boardgame/295947',
+      title: 'Cascadia',
+      year_published: 2021,
+      image_url: 'https://cf.geekdo-images.com/c.jpg',
+      min_players: 1,
+      max_players: 4,
+      player_count: '1-4',
+      min_play_time: 30,
+      max_play_time: 45,
+      play_time: '30-45',
+      avg_rating: 7.9,
+      weight: 1.84,
+      complexity: 'Light',
+      length: 'Mid-Length',
+    });
+    (getSupabase as any).mockReturnValue({
+      from: () => ({
+        select: () => ({
+          eq: async () => ({
+            data: [{ id: 'g1', title: 'Cascadia', owned_by: 'Siddhant', currently_with: 'Siddhant' }],
+            error: null,
+          }),
+        }),
+      }),
+    });
+
+    const req = new Request('https://api.boardgamecompany.in/api/admin/games/bgg-lookup', {
+      method: 'POST',
+      body: JSON.stringify({ ref: 'https://boardgamegeek.com/boardgame/295947/cascadia' }),
+    });
+    const res = await handleBggLookup(req, {} as any);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.detail.bgg_id).toBe(295947);
+    expect(body.existing_copies).toHaveLength(1);
+  });
+
+  it('returns 400 when BGG lookup ref is not a valid ID or URL', async () => {
+    const req = new Request('https://api.boardgamecompany.in/api/admin/games/bgg-lookup', {
+      method: 'POST',
+      body: JSON.stringify({ ref: 'not a link' }),
+    });
+    const res = await handleBggLookup(req, {} as any);
+    expect(res.status).toBe(400);
+  });
+
+  it('proxies BGG search results', async () => {
+    (searchBggByName as any).mockResolvedValue({
+      configured: true,
+      results: [{ bgg_id: 295947, title: 'Cascadia', year_published: 2021, type: 'boardgame', image_url: null }],
+    });
+    const req = new Request('https://api.boardgamecompany.in/api/admin/games/bgg-search?q=cascadia');
+    const res = await handleBggSearch(req, { BGG_API_TOKEN: 'tok' } as any);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.configured).toBe(true);
+    expect(body.results).toHaveLength(1);
   });
 });

@@ -10,7 +10,7 @@ let initialGames: Game[] = [];
 try {
   const { data } = await supabase
     .from('games')
-    .select('id, title, player_count, max_players, avg_rating, weight, complexity, play_time, max_play_time, length')
+    .select('id, title, player_count, max_players, avg_rating, weight, complexity, play_time, max_play_time, length, bgg_id, image_url, year_published')
     .order('title');
   initialGames = dedupeGamesByTitle(data ?? []);
 } catch {
@@ -26,7 +26,7 @@ try {
         Our Library
       </h1>
       <p class="text-lg text-[#1A1A1A]/70 mt-3">
-        Every game we own, ready to play at the next session.
+        Every game we own, ready to play at the next session. Tap any card to view it on BoardGameGeek.
       </p>
     </div>
   </section>

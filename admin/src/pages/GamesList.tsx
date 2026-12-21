@@ -1,49 +1,28 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ChevronRight, Search, X } from 'lucide-react';
+import { ChevronRight, ExternalLink, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { FilterPills, PageHeader, StatusChip } from '@/components/fr';
+import { GameThumb, bggGameUrl, gameMonogram, gameTileStyle } from '@/components/GameThumb';
 import OwnersSummary from './OwnersSummary';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { useRevalidate } from '@/lib/revalidate';
 import { toast } from 'sonner';
 import type { Game } from '@/lib/types';
 
+export { gameMonogram, gameTileStyle };
+
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
 const UNOWNED_SENTINEL = '__unowned__';
 const PAGE_SIZE = 30;
 const OVERDUE_DAYS = 14;
 
-type GameFilter = 'all' | 'out' | 'two_players' | 'quick' | 'member_owned';
+type GameFilter = 'all' | 'out' | 'two_players' | 'quick' | 'member_owned' | 'unlinked';
 type GameSort = 'az' | 'za' | 'weight_asc' | 'rating_desc';
-
-const TILE_PALETTES = [
-  { bg: '#F2E6C7', fg: '#6B4E10' },
-  { bg: '#CFE3F2', fg: '#1E4F78' },
-  { bg: '#D9ECD9', fg: '#1F5B2E' },
-  { bg: '#F3D2B3', fg: '#7A3505' },
-  { bg: '#E9E3D6', fg: '#3B362F' },
-  { bg: '#D7E8E4', fg: '#1F5048' },
-  { bg: '#F5D6D6', fg: '#7F1D1D' },
-  { bg: '#E7DDF5', fg: '#4B3A7A' },
-];
-
-export function gameTileStyle(title: string) {
-  let hash = 0;
-  for (let i = 0; i < title.length; i++) hash = (hash * 31 + title.charCodeAt(i)) | 0;
-  return TILE_PALETTES[Math.abs(hash) % TILE_PALETTES.length];
-}
-
-export function gameMonogram(title: string): string {
-  const words = title.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return 'BG';
-  if (words.length === 1) return words[0].slice(0, 2);
-  return `${words[0][0]}${words[1][0]}`.toUpperCase();
-}
 
 export function daysOut(heldSince?: string | null): number | null {
   if (!heldSince) return null;
@@ -140,6 +119,7 @@ export default function GamesList() {
   }, [outGames]);
 
   const memberOwnedCount = useMemo(() => games.filter(isMemberOwned).length, [games]);
+  const unlinkedCount = useMemo(() => games.filter((g) => !g.bgg_id).length, [games]);
 
   const filteredGames = useMemo(() => {
     const term = q.trim().toLowerCase();
@@ -157,6 +137,7 @@ export default function GamesList() {
     else if (filter === 'two_players') list = list.filter(supportsTwoPlayers);
     else if (filter === 'quick') list = list.filter((g) => (g.max_play_time ?? 999) <= 30);
     else if (filter === 'member_owned') list = list.filter(isMemberOwned);
+    else if (filter === 'unlinked') list = list.filter((g) => !g.bgg_id);
 
     if (term) {
       list = list.filter(
@@ -247,6 +228,9 @@ export default function GamesList() {
     { value: 'two_players', label: '2 players' },
     { value: 'quick', label: 'Under 30 min' },
     { value: 'member_owned', label: 'Owned by members', count: memberOwnedCount },
+    ...(unlinkedCount > 0 || filter === 'unlinked'
+      ? [{ value: 'unlinked', label: 'No BGG link', count: unlinkedCount }]
+      : []),
   ];
 
   const startIdx = filteredGames.length === 0 ? 0 : page * PAGE_SIZE + 1;
@@ -397,7 +381,6 @@ export default function GamesList() {
               {/* Mobile list */}
               <div className="lg:hidden fr-card overflow-hidden">
                 {pagedGames.map((g) => {
-                  const tile = gameTileStyle(g.title);
                   const out = isOutOfShelf(g);
                   const dOut = out ? daysOut(g.held_since) : null;
                   return (
@@ -406,12 +389,7 @@ export default function GamesList() {
                       to={`/library/${g.id}`}
                       className="fr-row hover:bg-[#FBF7F1]"
                     >
-                      <span
-                        className="w-12 h-12 rounded-xl flex items-center justify-center sg text-[18px] font-bold shrink-0"
-                        style={{ background: tile.bg, color: tile.fg }}
-                      >
-                        {gameMonogram(g.title)}
-                      </span>
+                      <GameThumb title={g.title} imageUrl={g.image_url} size="md" />
                       <div className="min-w-0 flex-1">
                         <div className="sg font-bold text-[17px] text-[#1A1A1A] truncate">{g.title}</div>
                         <div className="text-xs text-[#5E574C]">
@@ -455,7 +433,6 @@ export default function GamesList() {
                       </thead>
                       <tbody>
                         {pagedGames.map((g) => {
-                          const tile = gameTileStyle(g.title);
                           const active = selectedGame?.id === g.id;
                           const out = isOutOfShelf(g);
                           const dOut = out ? daysOut(g.held_since) : null;
@@ -468,12 +445,7 @@ export default function GamesList() {
                             >
                               <td>
                                 <div className="flex items-center gap-3">
-                                  <span
-                                    className="w-10 h-10 rounded-lg flex items-center justify-center sg text-sm font-bold shrink-0"
-                                    style={{ background: tile.bg, color: tile.fg }}
-                                  >
-                                    {gameMonogram(g.title)}
-                                  </span>
+                                  <GameThumb title={g.title} imageUrl={g.image_url} size="sm" />
                                   <span className="font-semibold text-[#1A1A1A]">{g.title}</span>
                                 </div>
                               </td>
@@ -516,17 +488,12 @@ export default function GamesList() {
 
                 {/* Right detail card */}
                 {selectedGame && (() => {
-                  const tile = gameTileStyle(selectedGame.title);
                   const out = isOutOfShelf(selectedGame);
+                  const bggLink = bggGameUrl(selectedGame.bgg_id);
                   return (
                     <section className="fr-card p-5 space-y-4 sticky top-6">
                       <div className="flex items-center gap-3.5">
-                        <span
-                          className="w-14 h-14 rounded-xl flex items-center justify-center sg text-[22px] font-bold shrink-0"
-                          style={{ background: tile.bg, color: tile.fg }}
-                        >
-                          {gameMonogram(selectedGame.title)}
-                        </span>
+                        <GameThumb title={selectedGame.title} imageUrl={selectedGame.image_url} size="lg" />
                         <div className="min-w-0">
                           <h2 className="sg text-[22px] font-bold text-[#1A1A1A] truncate">
                             {selectedGame.title}
@@ -534,6 +501,7 @@ export default function GamesList() {
                           <p className="text-sm text-[#5E574C]">
                             {selectedGame.player_count ? `${selectedGame.player_count} players` : '—'}
                             {selectedGame.play_time ? ` · ${selectedGame.play_time} min` : ''}
+                            {selectedGame.year_published ? ` · ${selectedGame.year_published}` : ''}
                           </p>
                         </div>
                       </div>
@@ -584,6 +552,22 @@ export default function GamesList() {
                           <span className="font-semibold text-[#1A1A1A]">
                             {selectedGame.avg_rating != null ? `${selectedGame.avg_rating} · BGG` : '—'}
                           </span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-[#5E574C]">BoardGameGeek</span>
+                          {bggLink ? (
+                            <a
+                              href={bggLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-semibold text-[#295947] hover:underline"
+                            >
+                              View page
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          ) : (
+                            <span className="text-[#5E574C]">Not linked</span>
+                          )}
                         </div>
                         <div className="flex justify-between gap-2">
                           <span className="text-[#5E574C]">Owned by</span>

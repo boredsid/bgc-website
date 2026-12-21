@@ -56,3 +56,5 @@ binding = "AI"
 # Admin allowlist: wrangler secret put ADMIN_EMAILS  (comma-separated)
 # Pages rebuild webhook: wrangler secret put PAGES_DEPLOY_HOOK
 #   (Cloudflare Pages → site → Settings → Builds & deployments → Deploy hooks)
+# Optional BoardGameGeek XML API2 Bearer token (enables live BGG search by name in Admin):
+#   wrangler secret put BGG_API_TOKEN

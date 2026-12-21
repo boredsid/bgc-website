@@ -61,6 +61,35 @@ export interface Game {
   currently_with: string | null;
   notes?: string | null;
   held_since?: string | null;
+  bgg_id?: number | null;
+  image_url?: string | null;
+  year_published?: number | null;
+}
+
+export interface BggGameDetail {
+  bgg_id: number;
+  bgg_url: string;
+  title: string;
+  year_published: number | null;
+  image_url: string | null;
+  min_players: number | null;
+  max_players: number | null;
+  player_count: string | null;
+  min_play_time: number | null;
+  max_play_time: number | null;
+  play_time: string | null;
+  avg_rating: number | null;
+  weight: number | null;
+  complexity: 'Light' | 'Medium' | 'Heavy' | null;
+  length: 'Quick' | 'Mid-Length' | 'Long' | 'Very Long' | null;
+}
+
+export interface BggSearchResult {
+  bgg_id: number;
+  title: string;
+  year_published: number | null;
+  type: 'boardgame' | 'boardgameexpansion';
+  image_url: string | null;
 }
 
 export interface CorporateEventCompany {

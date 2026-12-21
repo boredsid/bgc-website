@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { StatusChip } from '@/components/fr';
+import { GameThumb, bggGameUrl } from '@/components/GameThumb';
 import GameDrawer from './GameDrawer';
-import { gameMonogram, gameTileStyle, daysOut } from './GamesList';
+import { daysOut } from './GamesList';
 import { ApiError, fetchAdmin, showApiError } from '@/lib/api';
 import { toast } from 'sonner';
 import type { Game } from '@/lib/types';
@@ -106,10 +107,10 @@ export default function GameDetail() {
     );
   }
 
-  const tile = gameTileStyle(game.title);
   const out = Boolean(game.currently_with?.trim() && game.currently_with.trim().toLowerCase() !== 'bgc');
   const memberOwned = Boolean(game.owned_by?.trim() && game.owned_by.trim().toLowerCase() !== 'bgc');
   const dOut = out ? daysOut(game.held_since) : null;
+  const bggLink = bggGameUrl(game.bgg_id);
 
   return (
     <div className="space-y-6 pb-6 max-w-3xl">
@@ -123,12 +124,7 @@ export default function GameDetail() {
         </Link>
 
         <div className="flex items-start gap-4">
-          <span
-            className="w-[72px] h-[72px] rounded-2xl flex items-center justify-center sg text-[28px] font-bold shrink-0"
-            style={{ background: tile.bg, color: tile.fg }}
-          >
-            {gameMonogram(game.title)}
-          </span>
+          <GameThumb title={game.title} imageUrl={game.image_url} size="xl" />
           <div className="min-w-0 flex-1 space-y-1.5">
             <h1 className="sg text-[28px] lg:text-[32px] font-bold tracking-tight text-[#1A1A1A] leading-tight">
               {game.title}
@@ -136,6 +132,7 @@ export default function GameDetail() {
             <p className="text-sm text-[#5E574C]">
               {game.player_count ? `${game.player_count} players` : '—'}
               {game.play_time ? ` · ${game.play_time} min` : ''}
+              {game.year_published ? ` · ${game.year_published}` : ''}
             </p>
             <div className="flex flex-wrap gap-1.5 pt-0.5">
               {out ? (
@@ -205,6 +202,34 @@ export default function GameDetail() {
             <span className="font-semibold text-[#1A1A1A]">
               {game.avg_rating != null ? `${game.avg_rating} · BGG` : '—'}
             </span>
+          </div>
+          {game.year_published && (
+            <div className="flex justify-between gap-4">
+              <span className="text-[#5E574C]">Published</span>
+              <span className="font-semibold text-[#1A1A1A]">{game.year_published}</span>
+            </div>
+          )}
+          <div className="flex justify-between gap-4">
+            <span className="text-[#5E574C]">BoardGameGeek</span>
+            {bggLink ? (
+              <a
+                href={bggLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#295947] hover:underline"
+              >
+                Open on BoardGameGeek
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setEditOpen(true)}
+                className="text-sm font-semibold text-[#295947] hover:underline"
+              >
+                Not linked · link now
+              </button>
+            )}
           </div>
         </div>
       </section>

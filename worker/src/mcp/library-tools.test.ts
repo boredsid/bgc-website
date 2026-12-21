@@ -35,6 +35,7 @@ describe('search_library', () => {
     const q = queryMock([
       { id: 'G1', title: 'Azul', player_count: '2-4', max_players: 4, avg_rating: 7.8,
         weight: 1.8, complexity: 'Light', play_time: '30-45 min', max_play_time: 45, length: 'Short',
+        bgg_id: 230802, year_published: 2017,
         owned_by: 'SECRET PERSON', currently_with: 'SECRET HOLDER' },
     ]);
     (getSupabase as any).mockReturnValue({ from: () => q });
@@ -42,6 +43,8 @@ describe('search_library', () => {
     const out = await tool('search_library').handler({ query: 'azul' }, env, ctx) as any;
     expect(out.games).toHaveLength(1);
     expect(out.games[0].title).toBe('Azul');
+    expect(out.games[0].bgg_url).toBe('https://boardgamegeek.com/boardgame/230802');
+    expect(out.games[0].year_published).toBe(2017);
     const serialized = JSON.stringify(out);
     expect(serialized).not.toContain('owned_by');
     expect(serialized).not.toContain('currently_with');

@@ -3,12 +3,15 @@ export interface Game {
   title: string;
   player_count: string;
   max_players: number;
-  avg_rating: number;
-  weight: number;
-  complexity: string;
+  avg_rating: number | null;
+  weight: number | null;
+  complexity: string | null;
   play_time: string;
   max_play_time: number;
-  length: string;
+  length: string | null;
+  bgg_id: number | null;
+  image_url: string | null;
+  year_published: number | null;
 }
 
 export interface Event {

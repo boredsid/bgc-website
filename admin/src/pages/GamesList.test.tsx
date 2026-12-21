@@ -9,18 +9,21 @@ const SAMPLE_GAMES = [
     avg_rating: null, weight: null, complexity: null,
     play_time: null, max_play_time: null, length: null,
     owned_by: 'Alice', currently_with: 'Alice',
+    bgg_id: 13, image_url: 'https://cf.geekdo-images.com/catan.jpg', year_published: 1995,
   },
   {
     id: 'g2', title: 'Wingspan', player_count: '1-5', max_players: 5,
     avg_rating: null, weight: null, complexity: null,
     play_time: null, max_play_time: null, length: null,
     owned_by: 'Bob', currently_with: null,
+    bgg_id: 266192, image_url: 'https://cf.geekdo-images.com/wingspan.jpg', year_published: 2019,
   },
   {
     id: 'g3', title: 'Mystery Game', player_count: '2', max_players: 2,
     avg_rating: null, weight: null, complexity: null,
     play_time: null, max_play_time: null, length: null,
     owned_by: null, currently_with: null,
+    bgg_id: null, image_url: null, year_published: null,
   },
 ];
 
@@ -84,5 +87,13 @@ describe('GamesList', () => {
     fireEvent.click(screen.getByRole('tab', { name: /owners/i }));
     await waitFor(() => expect(screen.getAllByText('Bob').length).toBeGreaterThan(0));
     expect(screen.queryByText('Catan')).toBeNull();
+  });
+
+  it('filters to games without a BGG link via the No BGG link pill', async () => {
+    render(<MemoryRouter initialEntries={['/games']}><GamesList /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByText('Catan').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole('button', { name: /No BGG link/i }));
+    await waitFor(() => expect(screen.queryByText('Catan')).toBeNull());
+    expect(screen.getAllByText('Mystery Game').length).toBeGreaterThan(0);
   });
 });

@@ -138,7 +138,7 @@ ${ACTION_ROUTES_SECTION}
 - \`leads\`(id, event_id, name, seats, last_step ['phone_entered'|'name_entered'|'details_entered'|'checkout_started'|'payment_failed'], checkout_amount_inr, payment_error, source jsonb, waitlist_at, is_waitlist bool, converted_at, is_converted bool, registration_id, junk_at, is_junk bool, is_open_dropoff bool, created_at, created_date_ist, updated_at)
 - \`user_credits\`(id, user_id, amount_inr, reason, registration_id, guild_member_id, note, created_at, created_date_ist) -- append-only ledger; user balance = SUM(amount_inr)
 - \`user_promos\`(id, user_id, remaining_uses, max_event_price_inr, expires_at, is_active_now bool, notes, created_at)
-- \`games\`(id, title, player_count, max_players, avg_rating, weight, complexity, play_time, max_play_time, length, owned_by, currently_with, is_lent_out bool, held_since)
+- \`games\`(id, title, player_count, max_players, avg_rating, weight, complexity, play_time, max_play_time, length, owned_by, currently_with, is_lent_out bool, held_since, bgg_id, has_bgg_link bool, year_published)
 - \`corporate_events\`(id, company_name, companies jsonb, title, event_date, event_month, headcount, is_published, created_at)
 - \`payment_orders\`(id, entity_type ['registration'|'guild'|'manual'], registration_id, guild_member_id, manual_link_id, user_id, channel ['web'|'mcp'|'admin'|'pay_page'|'walk_in_qr'], amount_inr, status, expires_at, created_at, created_date_ist)
 - \`manual_payment_links\`(id, title, amount_inr, convenience_fee_inr, refunded_amount_inr, category_id, category_name, event_id, corporate_event_id, customer_name, status, payment_method, refund_status, paid_at, expires_at, created_at)

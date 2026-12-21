@@ -54,7 +54,15 @@ import { verifyAccessJwt } from './access-auth';
 import { handleMcp } from './mcp/protocol';
 import { ALL_TOOLS } from './mcp/tools';
 import { handleListEvents, handleGetEvent, handleCreateEvent, handleUpdateEvent, handleDeleteEvent } from './admin/events';
-import { handleListGames, handleGetGame, handleCreateGame, handleUpdateGame, handleOwnersSummary } from './admin/games';
+import {
+  handleListGames,
+  handleGetGame,
+  handleCreateGame,
+  handleUpdateGame,
+  handleOwnersSummary,
+  handleBggSearch,
+  handleBggLookup,
+} from './admin/games';
 import { handleListRegistrations, handleGetRegistration, handleUpdateRegistration } from './admin/registrations';
 import { handleExportRegistrations } from './admin/export-registrations';
 import { handleExportGuildMembers } from './admin/export-guild';
@@ -169,6 +177,7 @@ export interface Env {
   RAZORPAY_WEBHOOK_SECRET?: string;
   AI?: Ai;
   AI_ANALYTICS_DAILY_NEURON_LIMIT?: string;
+  BGG_API_TOKEN?: string;
 }
 
 export type AdminContext =
@@ -331,6 +340,14 @@ export default {
 
           if (!adminResponse && url.pathname === '/api/admin/games/owners-summary' && request.method === 'GET') {
             adminResponse = await handleOwnersSummary(env);
+          }
+
+          if (!adminResponse && url.pathname === '/api/admin/games/bgg-search' && request.method === 'GET') {
+            adminResponse = await handleBggSearch(request, env);
+          }
+
+          if (!adminResponse && url.pathname === '/api/admin/games/bgg-lookup' && request.method === 'POST') {
+            adminResponse = await handleBggLookup(request, env);
           }
 
           if (!adminResponse) {

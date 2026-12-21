@@ -21,7 +21,7 @@ const searchLibrary: McpTool = {
     const supabase = getSupabase(env);
     let q = supabase
       .from('games')
-      .select('id, title, player_count, max_players, avg_rating, weight, complexity, play_time, max_play_time, length')
+      .select('id, title, player_count, max_players, avg_rating, weight, complexity, play_time, max_play_time, length, bgg_id, year_published')
       .order('title')
       .limit(MAX_GAMES + 1);
 
@@ -42,6 +42,8 @@ const searchLibrary: McpTool = {
       play_time: g.play_time,
       complexity: g.complexity,
       rating: g.avg_rating,
+      ...(g.year_published ? { year_published: g.year_published } : {}),
+      ...(g.bgg_id ? { bgg_url: `https://boardgamegeek.com/boardgame/${g.bgg_id}` } : {}),
     }));
 
     return {

@@ -90,16 +90,18 @@ export async function calendarMarkdown(db: Supabase, now = new Date()): Promise<
   ].join('\n\n') + '\n';
 }
 
-type LibraryGame = Pick<Game, 'title' | 'player_count' | 'play_time' | 'complexity' | 'avg_rating'>;
+type LibraryGame = Pick<Game, 'title' | 'player_count' | 'play_time' | 'complexity' | 'avg_rating' | 'bgg_id'>;
 
 export async function libraryMarkdown(db: Supabase): Promise<string> {
   const games = dedupeGamesByTitle(
-    await select<LibraryGame>(db, 'games?select=title,player_count,play_time,complexity,avg_rating&order=title.asc'),
+    await select<LibraryGame>(db, 'games?select=title,player_count,play_time,complexity,avg_rating,bgg_id&order=title.asc'),
   );
 
-  const rows = games.map((g) =>
-    `| ${cell(g.title)} | ${cell(g.player_count)} | ${g.play_time ? `${cell(g.play_time)} min` : ''} | ${cell(g.complexity)} | ${g.avg_rating != null ? Number(g.avg_rating).toFixed(1) : ''} |`,
-  );
+  const rows = games.map((g) => {
+    const label = cell(g.title);
+    const titleCell = g.bgg_id ? `[${label}](https://boardgamegeek.com/boardgame/${g.bgg_id})` : label;
+    return `| ${titleCell} | ${cell(g.player_count)} | ${g.play_time ? `${cell(g.play_time)} min` : ''} | ${cell(g.complexity)} | ${g.avg_rating != null ? Number(g.avg_rating).toFixed(1) : ''} |`;
+  });
 
   return [
     frontmatter('Library — Board Game Company', `${games.length} board games at BGC Bangalore`, '/library'),
