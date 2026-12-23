@@ -20,7 +20,7 @@ export const MAX_LLM_CALLS = 4;
 export const MAX_RESULT_ROWS = 500;
 export const MAX_LLM_SAMPLE_ROWS = 20;
 export const MAX_HISTORY_TURNS = 4;
-export const MAX_OUTPUT_TOKENS = 2048;
+export const MAX_OUTPUT_TOKENS = 4096;
 export const MAX_QUESTION_CHARS = 1000;
 
 export interface AdminActionRoute {
