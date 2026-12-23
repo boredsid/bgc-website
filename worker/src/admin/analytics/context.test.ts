@@ -15,6 +15,12 @@ describe('Ask AI instructions', () => {
     expect(instructions).toContain("`status = 'paid' AND is_host_perk = false`");
   });
 
+  it('pins revenue, new vs returning attendees and regulars', () => {
+    expect(instructions).toContain('DEFAULT: plain "revenue"');
+    expect(instructions).toContain('**New vs returning attendees:**');
+    expect(instructions).toContain('Leave out free host seats (`r.is_community_host = false`)');
+  });
+
   it('only teaches example queries that the read-only guard accepts', () => {
     const examples = instructions
       .split('## GOLD SQL EXAMPLES')[1]
@@ -23,7 +29,7 @@ describe('Ask AI instructions', () => {
       .map((line) => line.trim())
       .filter((line) => /^(SELECT|WITH)\s/.test(line));
 
-    expect(examples).toHaveLength(7);
+    expect(examples).toHaveLength(8);
     for (const sql of examples) expect(validateReadOnlySql(sql)).toEqual({ ok: true, sql });
   });
 });
