@@ -466,7 +466,7 @@ describe('sweep and daily jobs', () => {
 
 describe('connecting', () => {
   const start = async () => {
-    const res = await handleInstagramConnect(new Request('https://api.test/api/admin/instagram/connect', { method: 'POST' }), env, 'a@example.com');
+    const res = await handleInstagramConnect(env, 'a@example.com');
     return new URL((await res.json() as any).url);
   };
   const back = async (query: string) =>
@@ -487,7 +487,7 @@ describe('connecting', () => {
   it('connects once per state, and stores the token encrypted', async () => {
     instagramSays(ACCOUNT);
     const url = await start();
-    expect(url.searchParams.get('redirect_uri')).toBe('https://api.test/api/instagram/oauth/callback');
+    expect(url.searchParams.get('redirect_uri')).toBe('https://api.boardgamecompany.in/api/instagram/oauth/callback');
     const state = url.searchParams.get('state');
     expect(await back(`code=abc&state=${state}`)).toBe('connected');
     expect((await q('select * from instagram_connection'))[0]).toMatchObject({ status: 'connected', username: 'boardgamecompany', connected_by: 'a@example.com' });
@@ -507,7 +507,7 @@ describe('connecting', () => {
   });
 
   it('says so when the server is not set up', async () => {
-    const res = await handleInstagramConnect(new Request('https://api.test/'), { ...env, INSTAGRAM_TOKEN_KEY: 'short' }, 'a@example.com');
+    const res = await handleInstagramConnect({ ...env, INSTAGRAM_TOKEN_KEY: 'short' }, 'a@example.com');
     expect(res.status).toBe(503);
   });
 });

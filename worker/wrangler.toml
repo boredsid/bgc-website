@@ -45,8 +45,8 @@ RAZORPAY_KEY_ID = "rzp_live_UCMuET5vTyUbsd"
 AI_ANALYTICS_DAILY_NEURON_LIMIT = "9500"
 # Instagram DM bot: the only account it may be connected to (@boardgamecompany).
 INSTAGRAM_ACCOUNT_ID = "17841466013280921"
-# The Instagram app ID (Meta dashboard → Instagram → API setup with Instagram login). Needed to connect:
-# INSTAGRAM_APP_ID = ""
+# The Instagram app ID (Meta dashboard → Instagram → API setup with Instagram login). Not the Meta app ID:
+INSTAGRAM_APP_ID = "912784161787685"
 
 [ai]
 binding = "AI"

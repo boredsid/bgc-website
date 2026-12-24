@@ -8,7 +8,9 @@ import { exchangeCode, fetchOwnAccount, loginUrl, subscribeToMessages } from './
 // Instagram, and Instagram sends them back to the callback below.
 
 const ADMIN_SETTINGS_URL = 'https://admin.boardgamecompany.in/people/instagram/settings';
-const CALLBACK_PATH = '/api/instagram/oauth/callback';
+// Registered in Meta, which needs an exact match. Fixed, because Admin can reach
+// this Worker through more than one hostname.
+const CALLBACK_URL = 'https://api.boardgamecompany.in/api/instagram/oauth/callback';
 
 /** Shown by the settings page as a plain sentence. */
 type ConnectResult = 'connected' | 'cancelled' | 'expired' | 'wrong_account' | 'failed';
@@ -26,7 +28,7 @@ function config(env: Env) {
   return { app: { id: appId, secret }, accountId };
 }
 
-export async function handleInstagramConnect(request: Request, env: Env, adminEmail: string): Promise<Response> {
+export async function handleInstagramConnect(env: Env, adminEmail: string): Promise<Response> {
   const cfg = config(env);
   if (!cfg) return jsonResponse({ error: 'Instagram isn\'t set up on the server yet, so it can\'t be connected.' }, 503);
 
@@ -38,7 +40,7 @@ export async function handleInstagramConnect(request: Request, env: Env, adminEm
     console.error('[instagram] could not start sign-in:', error.message);
     return jsonResponse({ error: 'Couldn\'t start the Instagram sign-in. Try again.' }, 500);
   }
-  return jsonResponse({ url: loginUrl(cfg.app.id, new URL(request.url).origin + CALLBACK_PATH, state) });
+  return jsonResponse({ url: loginUrl(cfg.app.id, CALLBACK_URL, state) });
 }
 
 export async function handleInstagramCallback(request: Request, env: Env): Promise<Response> {
@@ -80,7 +82,7 @@ async function finishSignIn(url: URL, env: Env): Promise<ConnectResult> {
   const code = url.searchParams.get('code')?.replace(/#_$/, '');
   if (!code) return url.searchParams.get('error') === 'access_denied' ? 'cancelled' : 'failed';
 
-  const token = await exchangeCode(cfg.app, url.origin + CALLBACK_PATH, code);
+  const token = await exchangeCode(cfg.app, CALLBACK_URL, code);
   if (!token.ok) {
     console.error(`[instagram] token exchange failed: ${token.message}`);
     return 'failed';

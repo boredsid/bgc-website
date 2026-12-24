@@ -37,7 +37,7 @@ export const INSTAGRAM_ROUTES: Array<[method: string, path: string, handler: Han
   ['PATCH', 'details', ({ request, env, email }) => handleUpdateDetails(request, env, email)],
   ['POST', 'try', ({ request, env }) => handleTryIt(request, env)],
   ['GET', `event-preview/${ID}`, ({ id, env }) => handleEventPreview(id, env)],
-  ['POST', 'connect', ({ request, env, email }) => handleInstagramConnect(request, env, email)],
+  ['POST', 'connect', ({ env, email }) => handleInstagramConnect(env, email)],
   ['POST', 'disconnect', ({ env, email }) => handleInstagramDisconnect(env, email)],
 ];
 
