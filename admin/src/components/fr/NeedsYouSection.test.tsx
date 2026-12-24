@@ -102,4 +102,20 @@ describe('NeedsYouSection', () => {
     );
     expect(screen.queryByText('Needs you')).toBeNull();
   });
+
+  it('shows waiting Instagram chats as one row, but not in Money', () => {
+    const instagram_chats = { count: 4, oldest_since: new Date(Date.now() - 3 * 3_600_000).toISOString(), names: ['asha', 'ravi', 'meera'] };
+    const summary = {
+      upcoming: [], past: [],
+      needs_you: { total: 1, late_payments: [], disputes: [], drop_off_groups: [], instagram_chats, rooms: { events: 0, people: 1, money: 0 } },
+    } as AdminSummaryResponse;
+    const { unmount } = render(<MemoryRouter><NeedsYouSection summary={summary} scope="people" /></MemoryRouter>);
+    expect(screen.getByText('4 Instagram chats need a reply')).toBeInTheDocument();
+    expect(screen.getByText(/@asha, @ravi, @meera \+1 · Waiting 3 hours/)).toBeInTheDocument();
+    expect(screen.getByText('1')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open Instagram chats' })).toHaveAttribute('href', '/people/instagram');
+    unmount();
+    const { container } = render(<MemoryRouter><NeedsYouSection summary={summary} scope="money" /></MemoryRouter>);
+    expect(container).toBeEmptyDOMElement();
+  });
 });

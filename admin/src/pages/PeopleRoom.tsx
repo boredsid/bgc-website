@@ -38,7 +38,8 @@ export default function PeopleRoom() {
   const counts = summary?.counts;
   const endingGuild = summary?.ending_guild_members ?? [];
   const peopleNeedsCount = (summary?.needs_you?.waitlist_groups?.length ?? 0)
-    + (summary?.needs_you?.drop_off_groups?.length ?? 0);
+    + (summary?.needs_you?.drop_off_groups?.length ?? 0)
+    + (summary?.needs_you?.instagram_chats ? 1 : 0);
 
   async function remindEnding() {
     if (endingGuild.length === 0) return;
@@ -177,6 +178,14 @@ export default function PeopleRoom() {
               {counts && <span className="sg font-bold text-[#5E574C] tabular-nums">{counts.unused_giveaways}</span>}
               <ChevronRight className="w-4 h-4 text-[#5E574C]" />
             </div>
+          </Link>
+
+          <Link to="/people/instagram" className="fr-row justify-between hover:bg-[#FBF7F1]">
+            <div className="min-w-0">
+              <div className="font-semibold text-[16px] text-[#1A1A1A]">Instagram</div>
+              <div className="text-sm text-[#5E574C]">DMs, and the bot that answers them</div>
+            </div>
+            <ChevronRight className="w-4 h-4 shrink-0 text-[#5E574C]" />
           </Link>
 
           <Link to="/money/plans" className="fr-row justify-between hover:bg-[#FBF7F1]">

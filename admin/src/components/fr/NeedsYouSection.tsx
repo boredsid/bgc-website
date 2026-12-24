@@ -6,10 +6,12 @@ import { SeatLatePayerSheet } from './SeatLatePayerSheet';
 import { RefundPaymentSheet, type RefundSheetTarget } from './RefundPaymentSheet';
 import { formatInr, formatPaise } from '@/lib/currency';
 import { formatEventDateLabel as formatEventDate } from '@/lib/eventDate';
+import { waitingFor } from '@/lib/instagram';
 import { copyWhatsAppBroadcast, formatPhoneDisplay } from '@/lib/whatsapp';
 import type {
   AdminSummaryResponse,
   NeedsYouDropOffGroup,
+  NeedsYouInstagramChats,
   NeedsYouLatePayment,
   NeedsYouWaitlistGroup,
   RazorpayDisputeSummary,
@@ -46,6 +48,7 @@ interface NeedsYouSectionProps {
   disputes?: RazorpayDisputeSummary[];
   waitlistGroups?: NeedsYouWaitlistGroup[];
   dropOffGroups?: NeedsYouDropOffGroup[];
+  instagramChats?: NeedsYouInstagramChats | null;
   /** Emphasize the first people action as orange (used on People room when people items are primary). */
   orangeDropOff?: boolean;
   /** Prefix category in small label (e.g. "Money · late payment" on Home vs "Late payment" inside Money). */
@@ -64,6 +67,7 @@ export function NeedsYouSection({
   disputes: disputesProp,
   waitlistGroups: waitlistProp,
   dropOffGroups: dropOffsProp,
+  instagramChats: instagramProp,
   orangeDropOff: orangeDropOffProp,
   showRoomPrefix: showPrefixProp,
   heading = 'Needs you',
@@ -78,11 +82,12 @@ export function NeedsYouSection({
   const disputes = disputesProp ?? (scope === 'people' ? [] : summary?.needs_you?.disputes ?? []);
   const waitlistGroups = waitlistProp ?? (scope === 'money' ? [] : summary?.needs_you?.waitlist_groups ?? []);
   const dropOffGroups = dropOffsProp ?? (scope === 'money' ? [] : summary?.needs_you?.drop_off_groups ?? []);
+  const instagramChats = instagramProp ?? (scope === 'money' ? null : summary?.needs_you?.instagram_chats ?? null);
   const orangeDropOff = orangeDropOffProp ?? scope === 'people';
   const showRoomPrefix = showPrefixProp ?? scope === 'all';
   const handleResolved = onResolved ?? onActionDone ?? (() => {});
 
-  const total = latePayments.length + disputes.length + waitlistGroups.length + dropOffGroups.length;
+  const total = latePayments.length + disputes.length + waitlistGroups.length + dropOffGroups.length + (instagramChats ? 1 : 0);
   if (total === 0) return null;
 
   function openRefundForLatePayment(p: NeedsYouLatePayment) {
@@ -201,6 +206,32 @@ export function NeedsYouSection({
               </div>
             );
           })}
+
+          {instagramChats && (
+            <div className="bg-[#FFF4EA] p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <Link to="/people/instagram" className="min-w-0 flex-1 space-y-0.5 hover:opacity-90">
+                <div className="fr-lbl">{showRoomPrefix ? 'People · ' : ''}Instagram</div>
+                <div className="text-[17px] font-semibold text-[#1A1A1A] leading-snug">
+                  {instagramChats.count} Instagram {instagramChats.count === 1 ? 'chat needs' : 'chats need'} a reply
+                </div>
+                <div className="text-[15px] text-[#5E574C] [overflow-wrap:anywhere]">
+                  {instagramChats.names.length > 0 && (
+                    <>
+                      {instagramChats.names.map((n) => `@${n}`).join(', ')}
+                      {instagramChats.count > instagramChats.names.length ? ` +${instagramChats.count - instagramChats.names.length}` : ''}
+                      {' · '}
+                    </>
+                  )}
+                  {waitingFor(instagramChats.oldest_since)}
+                </div>
+              </Link>
+              <div className="shrink-0">
+                <Button asChild variant="decision" className="w-full lg:w-auto">
+                  <Link to="/people/instagram">Open Instagram chats</Link>
+                </Button>
+              </div>
+            </div>
+          )}
 
           {waitlistGroups.map((g, idx) => {
             const first = g.entries[0];
