@@ -2,6 +2,7 @@ import type { Env } from './index';
 import { getSupabase } from './supabase';
 import { jsonResponse } from './validation';
 import { releaseExpiredPaymentHolds } from './payment-holds';
+import { countOptionSeats } from './public-events';
 
 export async function handleEventSpots(eventId: string, env: Env): Promise<Response> {
   if (!eventId) {
@@ -41,27 +42,7 @@ export async function handleEventSpots(eventId: string, env: Env): Promise<Respo
   const registered = registrations.reduce((sum, r) => sum + r.seats, 0);
   const remaining = Math.max(0, capacity - registered);
 
-  const optionCounts: Record<string, Record<string, number>> = {};
-  const customQuestions = eventResult.data.custom_questions as Array<{
-    id: string;
-    options?: Array<{ value: string; capacity?: number }>;
-  }> | null;
-
-  if (customQuestions) {
-    for (const q of customQuestions) {
-      const hasCapacity = q.options?.some((o) => o.capacity !== undefined);
-      if (!hasCapacity) continue;
-
-      optionCounts[q.id] = {};
-      for (const reg of registrations) {
-        const answers = reg.custom_answers as Record<string, string> | null;
-        if (answers && answers[q.id]) {
-          const val = answers[q.id];
-          optionCounts[q.id][val] = (optionCounts[q.id][val] || 0) + reg.seats;
-        }
-      }
-    }
-  }
+  const optionCounts = countOptionSeats(eventResult.data.custom_questions, registrations);
 
   return jsonResponse({ capacity, registered, remaining, option_counts: optionCounts });
 }

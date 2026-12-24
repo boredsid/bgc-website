@@ -148,13 +148,14 @@ export default function Dashboard() {
             disputes={needs?.disputes}
             waitlistGroups={needs?.waitlist_groups}
             dropOffGroups={needs?.drop_off_groups}
+            instagramChats={needs?.instagram_chats}
             showRoomPrefix
             onResolved={refresh}
           />
 
           {(!needs || needs.total === 0) && (
             <div className="fr-card-teal px-4 py-3.5 text-[15px] text-[#1F5048] font-medium">
-              All clear — no late payments, disputes, waitlist requests, or drop-offs waiting right now.
+              All clear — no late payments, disputes, waitlist requests, drop-offs, or Instagram chats waiting right now.
             </div>
           )}
 

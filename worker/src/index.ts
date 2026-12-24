@@ -29,6 +29,9 @@ import {
   handleVerifyPayment,
 } from './payments';
 import { handleRazorpayWebhook } from './webhooks/razorpay';
+import { handleInstagramVerify, handleInstagramWebhook } from './instagram/webhook';
+import { handleInstagramCallback } from './instagram/oauth';
+import { runInstagramDailyJobs, sweepInstagram } from './instagram/process';
 import {
   handleAdminCreatePaymentLink,
   handleAdminForceConfirmPayment,
@@ -100,6 +103,7 @@ import {
   handleUploadCorporateLogo,
 } from './admin/corporate-events';
 import { handleListCorporateEnquiries, handleUpdateCorporateEnquiry } from './admin/corporate-enquiries';
+import { handleInstagramAdmin } from './admin/instagram';
 import { handleSummary } from './admin/summary';
 import { handleSearch } from './admin/search';
 import { handleLog } from './admin/log';
@@ -183,6 +187,15 @@ export interface Env {
   AI?: Ai;
   AI_ANALYTICS_DAILY_NEURON_LIMIT?: string;
   BGG_API_TOKEN?: string;
+  // Instagram DM bot (worker/src/instagram). All optional: without them the bot stays disconnected.
+  INSTAGRAM_APP_ID?: string;
+  INSTAGRAM_ACCOUNT_ID?: string;
+  INSTAGRAM_APP_SECRET?: string;
+  // Only if Meta signs webhooks with a different secret from the sign-in one.
+  INSTAGRAM_WEBHOOK_SECRET?: string;
+  INSTAGRAM_VERIFY_TOKEN?: string;
+  INSTAGRAM_TOKEN_KEY?: string;
+  ANTHROPIC_API_KEY?: string;
 }
 
 export type AdminContext =
@@ -312,6 +325,12 @@ export default {
         response = await handleGetPaymentOrder(orderId, url, env, ctx);
       } else if (url.pathname === '/api/webhooks/razorpay' && request.method === 'POST') {
         response = await handleRazorpayWebhook(request, env, ctx);
+      } else if (url.pathname === '/api/webhooks/instagram' && request.method === 'GET') {
+        response = await handleInstagramVerify(url, env);
+      } else if (url.pathname === '/api/webhooks/instagram' && request.method === 'POST') {
+        response = await handleInstagramWebhook(request, env, ctx);
+      } else if (url.pathname === '/api/instagram/oauth/callback' && request.method === 'GET') {
+        response = await handleInstagramCallback(request, env);
       } else if (url.pathname === '/mcp') {
         response = await handleMcp(request, env, ctx, ALL_TOOLS);
       } else if (url.pathname.startsWith('/api/admin/')) {
@@ -650,6 +669,10 @@ export default {
               else if (enquiryId && request.method === 'PATCH') adminResponse = await handleUpdateCorporateEnquiry(enquiryId, request, env);
               else adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
             }
+          }
+
+          if (!adminResponse) {
+            adminResponse = await handleInstagramAdmin(url, request, env, gate.admin.email);
           }
 
           if (!adminResponse && url.pathname === '/api/admin/community-hosts') {
@@ -1006,10 +1029,15 @@ export default {
           }
         })().catch((err) => console.error('[worker] payment hold sweep failed:', err)),
       );
+      // The bot's jobs start once its secrets are set.
+      if (env.INSTAGRAM_TOKEN_KEY) {
+        ctx.waitUntil(sweepInstagram(env).catch((err) => console.error('[instagram] sweep failed', err)));
+      }
       return;
     }
 
     ctx.waitUntil(syncCfAccessGroup(env));
+    if (env.INSTAGRAM_TOKEN_KEY) ctx.waitUntil(runInstagramDailyJobs(env));
     ctx.waitUntil(
       syncRecentSettlements(env, 15)
         .then((res) => {

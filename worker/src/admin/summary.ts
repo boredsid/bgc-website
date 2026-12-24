@@ -4,6 +4,7 @@ import { jsonResponse } from '../validation';
 import { PLAN_COLUMNS } from '../guild-plans';
 import { isAbandonedCheckoutRegistration, isCheckoutLeadStep } from '../lead-steps';
 import { releaseExpiredPaymentHolds } from '../payment-holds';
+import { summariseWaitingChats } from './instagram-inbox';
 
 function shortPlanName(plan: { name?: string | null } | null | undefined, tier: string | null | undefined): string {
   if (plan?.name) return plan.name;
@@ -151,6 +152,7 @@ export async function handleSummary(env: Env): Promise<Response> {
     hostsCountRes,
     unusedPromosRes,
     gamesRes,
+    instagramChats,
   ] = await Promise.all([
     supabase
       .from('guild_path_members')
@@ -205,6 +207,11 @@ export async function handleSummary(env: Env): Promise<Response> {
     supabase.from('users').select('id', { count: 'exact', head: true }).eq('is_community_host', true),
     supabase.from('user_promos').select('id', { count: 'exact', head: true }).gt('remaining_uses', 0),
     supabase.from('games').select('id, owned_by, currently_with'),
+    // The bot is an extra: Home must load whatever state it's in.
+    summariseWaitingChats(supabase).catch((err) => {
+      console.error('[summary] Instagram chats lookup failed', err);
+      return null;
+    }),
   ]);
 
   const activeMembers = (membersRes.data || []) as Array<any>;
@@ -424,7 +431,7 @@ export async function handleSummary(env: Env): Promise<Response> {
   const activePaidGuildCount = activeMembers.filter((m) => !m.never_expires && m.source !== 'community_host').length;
 
   const moneyNeedsCount = latePayments.length + openDisputes.length;
-  const peopleNeedsCount = waitlistGroups.length + dropOffGroups.length;
+  const peopleNeedsCount = waitlistGroups.length + dropOffGroups.length + (instagramChats ? 1 : 0);
   const eventsNeedsCount = latePayments.filter((p) => Boolean(p.registration_id)).length;
 
   return jsonResponse({
@@ -438,6 +445,7 @@ export async function handleSummary(env: Env): Promise<Response> {
       disputes: openDisputes,
       waitlist_groups: waitlistGroups,
       drop_off_groups: dropOffGroups,
+      instagram_chats: instagramChats,
       rooms: {
         events: eventsNeedsCount,
         people: peopleNeedsCount,

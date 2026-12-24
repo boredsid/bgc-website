@@ -4,6 +4,8 @@ import {
   renderAdminPaymentAlertEmail,
   renderBookingSeatsCancelledEmail,
   renderCorporateEnquiryAckEmail,
+  renderInstagramAlertEmail,
+  type InstagramAlertPayload,
   renderCorporateEnquiryAlertEmail,
   renderDdSubmissionEmail,
   renderEventRegistrationEmail,
@@ -51,7 +53,8 @@ type EmailType =
   | 'manual_payment_receipt'
   | 'admin_payment_alert'
   | 'corporate_enquiry_alert'
-  | 'corporate_enquiry_ack';
+  | 'corporate_enquiry_ack'
+  | 'instagram_alert';
 
 // The Resend API key, trimmed (a pasted secret can carry a trailing newline,
 // which would make every request's Authorization header invalid).
@@ -268,4 +271,18 @@ export async function sendCorporateEnquiryAckEmail(
     () => renderCorporateEnquiryAckEmail({ to: enquiry.email, enquiry, deck_url: `${site}/bgc-corporate-deck.pdf` }),
     env,
   );
+}
+
+/** Tell the team the Instagram bot needs them. Goes to `override`, else ADMIN_EMAILS. */
+export async function sendInstagramAlertEmail(
+  alert: Omit<InstagramAlertPayload, 'to'>,
+  override: string[],
+  env: Env,
+): Promise<boolean> {
+  const recipients = override.length > 0 ? override : splitEmails(env.ADMIN_EMAILS);
+  if (recipients.length === 0) {
+    console.warn('[email] no recipients for instagram alert');
+    return false;
+  }
+  return (await deliver('instagram_alert', () => renderInstagramAlertEmail({ ...alert, to: recipients }), env)).ok;
 }

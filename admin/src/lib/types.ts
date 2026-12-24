@@ -1184,6 +1184,13 @@ export interface EndingGuildMember {
   expires_at: string;
 }
 
+export interface NeedsYouInstagramChats {
+  count: number;
+  oldest_since: string;
+  /** Up to three usernames, longest wait first. */
+  names: string[];
+}
+
 export interface AdminSummaryResponse {
   upcoming: SummaryCard[];
   past: SummaryCard[];
@@ -1195,6 +1202,8 @@ export interface AdminSummaryResponse {
     disputes: RazorpayDisputeSummary[];
     waitlist_groups?: NeedsYouWaitlistGroup[];
     drop_off_groups: NeedsYouDropOffGroup[];
+    /** Instagram chats the bot left for a person. Null when nobody is waiting. */
+    instagram_chats?: NeedsYouInstagramChats | null;
     rooms: { events: number; people: number; money: number };
   };
   latest_bookings?: LatestBookingItem[];

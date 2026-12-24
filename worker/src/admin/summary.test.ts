@@ -1,9 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('../supabase', () => ({ getSupabase: vi.fn() }));
+vi.mock('./instagram-inbox', () => ({ summariseWaitingChats: vi.fn(async () => null) }));
 vi.mock('../payment-holds', () => ({ releaseExpiredPaymentHolds: vi.fn(async () => 0) }));
 
 import { getSupabase } from '../supabase';
+import { summariseWaitingChats } from './instagram-inbox';
 import { aggregateRegistrations, handleSummary, type RegRow, type EventRow } from './summary';
 
 const event: EventRow = {
@@ -216,5 +218,28 @@ describe('handleSummary waitlist_groups and needs_you', () => {
       total_seats: 2,
       suggested_event: { id: 'ev-open', name: 'Spot Opened Night' },
     });
+  });
+});
+
+describe('handleSummary Instagram chats', () => {
+  const summary = async () => {
+    (getSupabase as any).mockReturnValue({ from: () => chainMock({}) });
+    const res = await handleSummary({} as any);
+    return { status: res.status, body: await res.json() as any };
+  };
+
+  it('counts waiting chats as one thing to do, however many there are', async () => {
+    const waiting = { count: 4, oldest_since: '2026-12-24T05:00:00+00:00', names: ['asha.plays'] };
+    vi.mocked(summariseWaitingChats).mockResolvedValueOnce(waiting);
+    const { body } = await summary();
+    expect(body.needs_you).toMatchObject({ instagram_chats: waiting, total: 1, rooms: { people: 1 } });
+  });
+
+  it('still loads Home when the chats cannot be read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(summariseWaitingChats).mockRejectedValueOnce(new Error('no such table'));
+    const { status, body } = await summary();
+    expect(status).toBe(200);
+    expect(body.needs_you).toMatchObject({ instagram_chats: null, total: 0 });
   });
 });

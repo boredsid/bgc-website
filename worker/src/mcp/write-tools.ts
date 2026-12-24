@@ -4,7 +4,7 @@ import { handleGuildPurchase } from '../guild-purchase';
 import { getSupabase } from '../supabase';
 import { currentBangaloreDate } from '../finance-date';
 import { sanitizePhone } from '../validation';
-import { CANCELLATION_NOTE } from './links';
+import { cancellationNote, getCommunityDetails } from '../community';
 import { ToolError, type McpTool } from './types';
 
 // Write tools reuse the public API handlers via a synthetic Request so
@@ -105,6 +105,8 @@ const registerForEvent: McpTool = {
       }
     }
 
+    const cancellation = async () => cancellationNote(await getCommunityDetails(getSupabase(env), env));
+
     const res = await handleRegister(
       internalPost('/api/register', {
         event_id: args.event_id,
@@ -141,7 +143,7 @@ const registerForEvent: McpTool = {
       }
       if (body.code === 'time_clash') {
         throw new ToolError(
-          `${error} ${CANCELLATION_NOTE} Otherwise, offer to find them an event at a different time with list_events.`,
+          `${error} ${await cancellation()} Otherwise, offer to find them an event at a different time with list_events.`,
         );
       }
       if (error === 'guild_path_required') {
@@ -168,7 +170,7 @@ const registerForEvent: McpTool = {
         payment: null,
         message:
           "Registration confirmed, but we couldn't retrieve the amount right now — check the confirmation email for payment details, or ask a BGC admin.",
-        cancellation: CANCELLATION_NOTE,
+        cancellation: await cancellation(),
       };
     }
 
@@ -193,7 +195,7 @@ const registerForEvent: McpTool = {
       confirmation: body.payment_mode === 'razorpay' && amount > 0
         ? 'Your spot is held while you complete payment via the link above. A confirmation email arrives automatically once payment succeeds.'
         : 'A confirmation email with these details should arrive shortly.',
-      cancellation: CANCELLATION_NOTE,
+      cancellation: await cancellation(),
     };
   },
 };

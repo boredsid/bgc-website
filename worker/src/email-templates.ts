@@ -834,6 +834,26 @@ export function renderAdminPaymentAlertEmail(payload: AdminPaymentAlertPayload):
   };
 }
 
+// --- Instagram bot ----------------------------------------------------------
+
+export interface InstagramAlertPayload {
+  to: string[];
+  subject: string;
+  body: string;
+  page: 'inbox' | 'settings';
+}
+
+const ADMIN_INSTAGRAM_URL = 'https://admin.boardgamecompany.in/people/instagram';
+
+export function renderInstagramAlertEmail(payload: InstagramAlertPayload): RenderedEmail {
+  const url = payload.page === 'settings' ? `${ADMIN_INSTAGRAM_URL}/settings` : ADMIN_INSTAGRAM_URL;
+  return {
+    to: payload.to,
+    subject: `[BGC Instagram] ${payload.subject}`,
+    text: `${payload.body}\n\nOpen in Admin: ${url}`,
+  };
+}
+
 // --- Partial seat cancellation ("Booking updated") -------------------------
 
 function formatManualMethodLabel(method: string | null | undefined): string {

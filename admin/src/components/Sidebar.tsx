@@ -182,7 +182,8 @@ export default function Sidebar({ onOpenSearch, onNavigate }: Props) {
                   !pathname.startsWith('/people/hosts') &&
                   !pathname.startsWith('/people/waitlist') &&
                   !pathname.startsWith('/people/drop-offs') &&
-                  !pathname.startsWith('/people/giveaways')),
+                  !pathname.startsWith('/people/giveaways') &&
+                  !pathname.startsWith('/people/instagram')),
             )
           }
         >
@@ -222,6 +223,13 @@ export default function Sidebar({ onOpenSearch, onNavigate }: Props) {
           className={({ isActive }) => subLinkClass(isActive)}
         >
           Giveaways
+        </NavLink>
+        <NavLink
+          to="/people/instagram"
+          onClick={onNavigate}
+          className={({ isActive }) => subLinkClass(isActive)}
+        >
+          Instagram
         </NavLink>
 
         {/* Money */}

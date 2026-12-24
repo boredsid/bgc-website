@@ -1,6 +1,6 @@
 import { getSupabase } from '../supabase';
 import { handleEventPhotos, type EventAlbum } from '../event-photos';
-import { COMMUNITY } from './links';
+import { siteUrl } from '../community';
 import { ToolError, type McpTool } from './types';
 
 const MAX_GAMES = 100;
@@ -48,9 +48,9 @@ const searchLibrary: McpTool = {
 
     return {
       count: games.length,
-      ...(truncated ? { note: `Showing the first ${MAX_GAMES} matches — narrow the search or browse ${COMMUNITY.website}/library` } : {}),
+      ...(truncated ? { note: `Showing the first ${MAX_GAMES} matches — narrow the search or browse ${siteUrl(env)}/library` } : {}),
       games,
-      library_url: `${COMMUNITY.website}/library`,
+      library_url: `${siteUrl(env)}/library`,
     };
   },
 };
@@ -70,7 +70,7 @@ const getPhotos: McpTool = {
       ctx,
     );
     if (!res.ok) {
-      throw new ToolError(`Photos are unavailable right now — browse them at ${COMMUNITY.website}/photos`);
+      throw new ToolError(`Photos are unavailable right now — browse them at ${siteUrl(env)}/photos`);
     }
     const { events } = (await res.json()) as { events: EventAlbum[] };
 
@@ -81,9 +81,9 @@ const getPhotos: McpTool = {
       albums: filtered.map((e) => ({
         title: e.title,
         date: e.date,
-        album_url: `${COMMUNITY.website}/photos?event=${e.source === 'google_photos' ? e.eventId : e.folderId}`,
+        album_url: `${siteUrl(env)}/photos?event=${e.source === 'google_photos' ? e.eventId : e.folderId}`,
       })),
-      photos_url: `${COMMUNITY.website}/photos`,
+      photos_url: `${siteUrl(env)}/photos`,
     };
   },
 };

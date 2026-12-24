@@ -1,6 +1,6 @@
 ---
 import Layout from '../layouts/Layout.astro';
-const lastUpdated = '15 December 2026';
+const lastUpdated = '24 December 2026';
 ---
 
 <Layout title="Privacy Policy" description="How Board Game Company collects, uses, and protects your data.">
@@ -27,7 +27,7 @@ const lastUpdated = '15 December 2026';
         <li><strong>Registration info:</strong> name, phone number, email when you register for an event or buy a Guild Path membership.</li>
         <li><strong>Event participation:</strong> which events you attend, payment status, any custom answers you provide during registration.</li>
         <li><strong>Payment references:</strong> payment order IDs, Razorpay payment/refund IDs, payment method (e.g., UPI, card, netbanking), and bank reference numbers (RRN) needed to verify bookings, process refunds, and keep accounting records. We never see or store your card numbers, CVV, UPI PIN, or bank passwords — all sensitive payment details are handled directly by Razorpay under PCI-DSS standards.</li>
-        <li><strong>Instagram DMs:</strong> the content of messages you send to <a href="https://instagram.com/boardgamecompany">@boardgamecompany</a>, your Instagram-scoped user ID, and the timestamps of those messages. We use an automated assistant powered by Anthropic's Claude API to draft helpful replies; the message text is sent to Anthropic for that purpose and is not used by us or by Anthropic to train models.</li>
+        <li><strong>Instagram DMs:</strong> the messages you send to <a href="https://instagram.com/boardgamecompany">@boardgamecompany</a> and our replies, your Instagram username and Instagram-scoped user ID, and when each message was sent. An automated assistant may answer you. It uses Anthropic's Claude API, so the text of your chat is sent to Anthropic to write the reply. Our team can read these chats and reply themselves.</li>
         <li><strong>Website analytics:</strong> basic page-view information (referrer, UTM source) used to understand which channels drive sign-ups. We do not use third-party advertising trackers.</li>
       </ul>
 
@@ -43,18 +43,19 @@ const lastUpdated = '15 December 2026';
       <p>We do not sell your data. We share it only with services that help us run BGC:</p>
       <ul>
         <li><strong>Razorpay</strong> — online payment processing (UPI, cards, netbanking, wallets) and refund settlement, per Razorpay's privacy policy.</li>
-        <li><strong>Supabase</strong> — database hosting for registrations, memberships, and event data.</li>
+        <li><strong>Supabase</strong> — database hosting for registrations, memberships, event data, and recent Instagram DMs.</li>
         <li><strong>Cloudflare</strong> — website and API hosting.</li>
         <li><strong>Resend &amp; Google</strong> — transactional email delivery (booking confirmations, receipts, and updates).</li>
         <li><strong>Meta (Instagram)</strong> — for DM delivery, per their platform terms.</li>
-        <li><strong>Anthropic</strong> — for generating Instagram DM replies (no training, no retention beyond the request).</li>
+        <li><strong>Anthropic</strong> — for writing Instagram DM replies. Under its API terms, Anthropic doesn't train its models on these messages and normally deletes them within 30 days.</li>
       </ul>
 
       <h2>How long we keep it</h2>
       <p>
         Registration and membership records are retained for as long as you remain part of the community, plus a
-        reasonable period afterwards for accounting. Instagram DM logs are kept only for as long as needed to
-        respond — typically a few days — and are not retained beyond that.
+        reasonable period afterwards for accounting. We delete our copy of Instagram DMs
+        after about 7 days, except chats still waiting for a reply from our team, which we keep until we've dealt with
+        them. The chat itself stays in Instagram, under Meta's terms.
       </p>
 
       <h2>Your rights</h2>
@@ -62,7 +63,7 @@ const lastUpdated = '15 December 2026';
       <ul>
         <li>See what we have on file about you.</li>
         <li>Correct anything that's wrong.</li>
-        <li>Delete your data (subject to any records we're legally required to keep).</li>
+        <li>Delete your data (subject to any records we're legally required to keep). For Instagram DMs, tell us your username.</li>
         <li>Stop sending you announcements.</li>
       </ul>
       <p>

@@ -88,6 +88,21 @@ describe('list_events', () => {
     expect(out.events[0]).not.toHaveProperty('spots_remaining');
   });
 
+  it('reports a problem instead of open seats when bookings cannot be read', async () => {
+    (getSupabase as any).mockReturnValue({
+      from: (table: string) => {
+        if (table === 'events') {
+          return { select: () => ({ eq: () => ({ gte: () => ({ order: async () => ({ data: [EVENT], error: null }) }) }) }) };
+        }
+        if (table === 'registrations') {
+          return { select: () => ({ in: () => ({ neq: async () => ({ data: null, error: { message: 'down' } }) }) }) };
+        }
+        return null;
+      },
+    });
+    await expect(tool('list_events').handler({}, env, ctx)).rejects.toThrow(/couldn't load events/i);
+  });
+
   it('filters ends_at against the exact ISO instant rather than a UTC date string', async () => {
     vi.useFakeTimers();
     try {
