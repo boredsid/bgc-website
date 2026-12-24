@@ -1,7 +1,7 @@
 # Instagram DM bot: move into this repo, fix, and make admin-configurable
 
 **Date:** 2026-12-24
-**Status:** Approved 2026-12-24. Phases 1–8 built on branch `instagram-bot`; migration not applied, nothing deployed, live quality check not run.
+**Status:** Live since 2026-12-24 (migration 045, Worker, Admin and site all shipped; Instagram connected). The Draft week was skipped and the live quality check was not run. Phase 10 (retire `bgc-instagram`) is due after a week of Live, around 2026-12-31.
 **Replaces:** `~/Projects/bgc-instagram` (one commit, `310f50d`; Worker `bgc-instagram`, last changed 2026-05-15)
 
 ## Goal
