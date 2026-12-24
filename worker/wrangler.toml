@@ -43,6 +43,10 @@ PAYMENT_MODE = "razorpay"
 RAZORPAY_KEY_ID = "rzp_live_UCMuET5vTyUbsd"
 # Daily Ask AI neuron ceiling (safety buffer below Cloudflare's 10,000 free daily neurons):
 AI_ANALYTICS_DAILY_NEURON_LIMIT = "9500"
+# Instagram DM bot: the only account it may be connected to (@boardgamecompany).
+INSTAGRAM_ACCOUNT_ID = "17841466013280921"
+# The Instagram app ID (Meta dashboard → Instagram → API setup with Instagram login). Needed to connect:
+# INSTAGRAM_APP_ID = ""
 
 [ai]
 binding = "AI"
@@ -58,3 +62,9 @@ binding = "AI"
 #   (Cloudflare Pages → site → Settings → Builds & deployments → Deploy hooks)
 # Optional BoardGameGeek XML API2 Bearer token (enables live BGG search by name in Admin):
 #   wrangler secret put BGG_API_TOKEN
+# Instagram DM bot (stays disconnected until these are set):
+#   wrangler secret put INSTAGRAM_APP_SECRET    (the Instagram app secret, next to the app ID above)
+#   wrangler secret put INSTAGRAM_VERIFY_TOKEN  (any long random text; also typed into Meta's webhook form)
+#   wrangler secret put INSTAGRAM_TOKEN_KEY     (32+ random characters; encrypts the stored sign-in)
+#   wrangler secret put ANTHROPIC_API_KEY
+#   wrangler secret put INSTAGRAM_WEBHOOK_SECRET  (only if Meta signs webhooks with the main app's secret instead)

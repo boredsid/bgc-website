@@ -1,7 +1,7 @@
 # Instagram DM bot: move into this repo, fix, and make admin-configurable
 
 **Date:** 2026-12-24
-**Status:** Approved 2026-12-24. Phases 1–2 built on branch `instagram-bot`; migration not applied, nothing deployed.
+**Status:** Approved 2026-12-24. Phases 1–5 built on branch `instagram-bot`; migration not applied, nothing deployed, live quality check not run.
 **Replaces:** `~/Projects/bgc-instagram` (one commit, `310f50d`; Worker `bgc-instagram`, last changed 2026-05-15)
 
 ## Goal
@@ -256,6 +256,8 @@ Any section that fails to load reads "UNAVAILABLE: hand off questions about this
 
 *Tests:* port the review's mock harness (`expired token`, `duplicate`, `two quick messages`, `teammate replied`, `cut-off reply`), then add bad signature, failed save returns 500, echo arriving before the send returns, teammate stepping in mid-generation, unclear send, unsent message, and each limit.
 
+*As built:* messages that arrive while the bot is off are filed as ignored, so switching it on never answers old ones. If someone on the team wrote in the chat before the bot's first contact, that counts as a teammate's reply. Tapped conversation starters count as messages. Tests run migration 045 for real in an in-memory Postgres (`@electric-sql/pglite`, a dev-only dependency); only the network is faked. The digest email from Phase 7 is already sent by the sweep.
+
 ---
 
 ## Phase 4: Writing the reply
@@ -305,7 +307,7 @@ A failed check hands off with the reason.
 | `INSTAGRAM_APP_ID`, `INSTAGRAM_ACCOUNT_ID` | var |
 | `INSTAGRAM_APP_SECRET`, `INSTAGRAM_VERIFY_TOKEN`, `INSTAGRAM_TOKEN_KEY`, `ANTHROPIC_API_KEY` | secret, entered by you |
 
-**To verify in the Meta dashboard:** Meta has both an app ID/secret and a separate *Instagram* app ID/secret. Sign-in uses the Instagram pair. The old README used the main app's secret for webhook signatures, so confirm with Meta's test event which one signs them, and add a second secret only if they differ.
+**To verify in the Meta dashboard:** Meta has both an app ID/secret and a separate *Instagram* app ID/secret. Sign-in uses the Instagram pair. The old README used the main app's secret for webhook signatures, so confirm with Meta's test event which one signs them. If they differ, set the optional secret `INSTAGRAM_WEBHOOK_SECRET`; the code already prefers it.
 
 *Tests:* expired, reused and forged state; wrong account; encryption round trip; renewal success and failure; token never present in a response or log.
 
@@ -317,6 +319,8 @@ All full-admin only. Phone-first, plain English, no IDs, following `CorporateEnq
 
 **People → Instagram** (`/people/instagram`)
 - Status strip: Off / Draft / Live, connection, spend today.
+- Chats a teammate has: show when the customer has written again since. The bot stays quiet there and sends no alert, so the inbox is where it has to be visible.
+- The sign-in returns to `/people/instagram/settings?instagram=` `connected`, `cancelled`, `expired`, `wrong_account` or `failed`; show each as a plain sentence.
 - Tabs: Needs you · Drafts · Handled.
 - Card: username, how long ago, why it was handed over, recent messages.
 - Actions: **Send** (draft, editable first), **Reply**, **Mark handled**, **Hand back to bot**, **Pause bot here**.
