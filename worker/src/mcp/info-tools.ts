@@ -1,5 +1,5 @@
 import type { McpTool } from './types';
-import { COMMUNITY, CANCELLATION_NOTE } from './links';
+import { cancellationNote, getCommunityDetails, siteUrl } from '../community';
 import { getSupabase } from '../supabase';
 import { sanitizePhone } from '../validation';
 import { getUserBalance } from '../credits';
@@ -13,10 +13,10 @@ const getCommunityLinks: McpTool = {
   description:
     "BGC's community links: WhatsApp group, Instagram, Discord, website, and the admin contact (also the route for cancellations).",
   inputSchema: { type: 'object', properties: {} },
-  handler: async () => ({
-    ...COMMUNITY,
-    cancellations: CANCELLATION_NOTE,
-  }),
+  handler: async (_args, env) => {
+    const community = await getCommunityDetails(getSupabase(env), env);
+    return { ...community, cancellations: cancellationNote(community) };
+  },
 };
 
 // The plans on sale right now, read from the same rows (and the same card
@@ -37,7 +37,7 @@ const getGuildInfo: McpTool = {
       ]);
       shown = publicPlans(plans, promo);
     } catch {
-      throw new ToolError(`Couldn't load the Guild Path plans right now — they're listed at ${COMMUNITY.website}/guild-path.`);
+      throw new ToolError(`Couldn't load the Guild Path plans right now — they're listed at ${siteUrl(env)}/guild-path.`);
     }
     return {
       ...(shown.promo
@@ -63,7 +63,7 @@ const getGuildInfo: McpTool = {
       })),
       note: shown.footnote,
       replay_note: 'REPLAY convention tickets are bought on replaycon.in; a plan\'s REPLAY discount applies there, to the member\'s first ticket.',
-      purchase_url: `${COMMUNITY.website}/guild-path`,
+      purchase_url: `${siteUrl(env)}/guild-path`,
     };
   },
 };

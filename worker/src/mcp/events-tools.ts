@@ -1,6 +1,7 @@
 import { getSupabase } from '../supabase';
 import { handleEventSpots } from '../event-spots';
-import { COMMUNITY } from './links';
+import { getCommunityDetails, siteUrl } from '../community';
+import { loadUpcomingEvents } from '../public-events';
 import { ToolError, type McpTool } from './types';
 
 interface EventOption { value: string; price?: number; capacity?: number }
@@ -13,30 +14,17 @@ const listEvents: McpTool = {
   inputSchema: { type: 'object', properties: {} },
   handler: async (_args, env) => {
     const supabase = getSupabase(env);
-    const nowIso = new Date().toISOString();
-
-    const { data: events, error } = await supabase
-      .from('events')
-      .select('id, name, description, date, end_date, is_all_day, ends_at, venue_name, venue_area, price, price_includes, capacity, guild_path_exclusive, replay_pass_free, externally_managed, external_registration_url')
-      .eq('is_published', true)
-      // ends_at is 23:59:59 IST of the event's last day, so comparing the
-      // exact instant keeps today's events listed until Bangalore midnight.
-      .gte('ends_at', nowIso)
-      .order('date', { ascending: true });
-
-    if (error) throw new Error(error.message);
-    if (!events || events.length === 0) {
-      return { events: [], note: `No upcoming events right now — check ${COMMUNITY.website} or the WhatsApp group for announcements.` };
+    const [loaded, community] = await Promise.all([
+      loadUpcomingEvents(supabase),
+      getCommunityDetails(supabase, env),
+    ]);
+    if (!loaded.ok) {
+      throw new ToolError(`Couldn't load events right now. They're listed at ${community.website}/calendar.`);
     }
-
-    const { data: regs } = await supabase
-      .from('registrations')
-      .select('event_id, seats')
-      .in('event_id', events.map((e) => e.id))
-      .neq('payment_status', 'cancelled');
-
-    const taken: Record<string, number> = {};
-    for (const r of regs || []) taken[r.event_id] = (taken[r.event_id] || 0) + r.seats;
+    const events = loaded.data;
+    if (events.length === 0) {
+      return { events: [], note: `No upcoming events right now — check ${community.website} or the WhatsApp group for announcements.` };
+    }
 
     return {
       events: events.map((e) => {
@@ -47,7 +35,7 @@ const listEvents: McpTool = {
           date: e.date,
           end_date: e.end_date,
           all_day: e.is_all_day,
-          venue: [e.venue_name, e.venue_area].filter(Boolean).join(', '),
+          venue: e.venue,
         };
         if (e.externally_managed) {
           return {
@@ -62,10 +50,10 @@ const listEvents: McpTool = {
           registration_management: 'bgc',
           price_inr: e.price,
           price_includes: e.price_includes,
-          spots_remaining: Math.max(0, e.capacity - (taken[e.id] || 0)),
+          spots_remaining: e.spots_remaining,
           guild_path_exclusive: e.guild_path_exclusive,
-      replay_pass_free: e.replay_pass_free,
-          register_url: `${COMMUNITY.website}/register?event=${e.id}`,
+          replay_pass_free: e.replay_pass_free,
+          register_url: `${community.website}/register?event=${e.id}`,
         };
       }),
     };
@@ -157,7 +145,7 @@ const getEvent: McpTool = {
       replay_pass_free: event.replay_pass_free,
       custom_questions: questions,
       notes: event.llm_notes,
-      register_url: `${COMMUNITY.website}/register?event=${event.id}`,
+      register_url: `${siteUrl(env)}/register?event=${event.id}`,
     };
   },
 };
