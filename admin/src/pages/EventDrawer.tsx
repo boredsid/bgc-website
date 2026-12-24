@@ -37,6 +37,35 @@ const empty: Partial<Event> = {
   externally_managed: false, external_registration_url: '', google_photos_url: '',
 };
 
+/** The exact text the Instagram bot is given about this event. */
+function BotEventPreview({ eventId, unsaved }: { eventId: string; unsaved: boolean }) {
+  const [text, setText] = useState<string | null | undefined>(undefined);
+  const [loading, setLoading] = useState(false);
+  async function show() {
+    setLoading(true);
+    try {
+      setText((await fetchAdmin<{ text: string | null }>(`/api/admin/instagram/event-preview/${eventId}`)).text);
+    } catch (err) {
+      showApiError(err);
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <div className="space-y-2 -mt-2">
+      <Button type="button" size="sm" variant="outline" disabled={loading} onClick={text === undefined ? show : () => setText(undefined)}>
+        {loading ? 'Loading…' : text === undefined ? 'See what the bot knows' : 'Hide'}
+      </Button>
+      {text !== undefined && (
+        <div className="fr-card p-3 text-[14px] text-[#3B362F] whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {text ?? 'Nothing yet. The bot only knows about published events that aren’t over.'}
+          {text && unsaved && <p className="mt-2 text-[#78350F] font-medium">Your unsaved changes aren’t included.</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SwitchRow({
   title,
   description,
@@ -292,6 +321,8 @@ export default function EventDrawer({ mode }: Props) {
   }
 
   const questionCount = (form.custom_questions || []).length;
+  const botKnowsLittle = !form.externally_managed && questionCount === 0
+    && !form.description?.trim() && !form.llm_notes?.trim();
   const sections: Array<{ id: SectionId; label: string }> = [
     { id: 'basics', label: 'Basics' },
     { id: 'tickets', label: 'Tickets' },
@@ -666,16 +697,20 @@ export default function EventDrawer({ mode }: Props) {
 
               {field(
                 'llm_notes',
-                'Notes for DM agent (optional)',
+                'Notes for the Instagram bot (optional)',
                 (
                   <Textarea
                     rows={3}
-                    placeholder="Anything the Instagram DM agent should know (e.g. BYOB, wheelchair access, kid-friendly until 8pm)."
+                    placeholder="Anything people ask about in DMs (e.g. BYOB, wheelchair access, kid-friendly until 8pm)."
                     value={form.llm_notes || ''}
                     onChange={(e) => set('llm_notes', e.target.value)}
                   />
                 ),
+                botKnowsLittle
+                  ? 'This event has no description, choices or notes, so the bot can only give its date, place and price.'
+                  : 'The bot and AI assistants already know the date, place, price and spots left.',
               )}
+              {mode === 'edit' && id && <BotEventPreview eventId={id} unsaved={dirty} />}
 
               {mode === 'edit' && id && tournamentsLoaded && (
                 tournaments.length === 0 ? (

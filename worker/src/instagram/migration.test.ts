@@ -57,7 +57,7 @@ t('teammate steps in mid-generation', async () => {
   const a = await inbound('a', 'hi', 'u1', ago(1)); const c = await claim(a.message_id);
   assert.equal(await echo('h1', 'a human wrote this'), 'teammate');
   assert.equal((await begin(c.reply_id)).outcome, 'already_handled'); assert.equal((await msg(c.reply_id)).status, 'discarded');
-  const s = await th(); assert.equal(s.status, 'human'); assert.ok(s.paused_until > new Date(Date.now() + 23 * 3600e3));
+  const s = await th(); assert.equal(s.status, 'human'); assert.ok(new Date(s.paused_until) > new Date(Date.now() + 23 * 3600e3));
   assert.equal((await claim((await inbound('b')).message_id)).outcome, 'paused');
 });
 t('pause expires', async () => {

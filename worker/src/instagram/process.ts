@@ -2,11 +2,10 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { raiseAlert, sendWaitingDigest } from './alerts';
-import { splitForInstagram } from './checks';
-import { getConnection, markNeedsReconnect, renewTokenIfDue, type Connection } from './connection';
-import { sendText } from './graph';
+import { getConnection, renewTokenIfDue, type Connection } from './connection';
 import { loadKnowledge } from './knowledge';
 import { decideReply } from './reply';
+import { FAILED_SEND, replyStatus, sendReply } from './send';
 import { loadSettings, rpc } from './settings';
 import { closeMessages, getMessage, loadChat, loadPast, type OpenMessage } from './threads';
 
@@ -106,7 +105,8 @@ async function answer(supabase: SupabaseClient, env: Env, messageId: string, wai
     p_reply_id: claim.reply_id, p_text: decision.text,
   });
   if (send.outcome !== 'send') return send.outcome;
-  return deliver(supabase, env, connection, { id: claim.reply_id!, igUserId: send.ig_user_id!, text: decision.text }, handOff);
+  const sent = await sendReply(supabase, env, connection, { id: claim.reply_id!, igUserId: send.ig_user_id!, text: decision.text });
+  return sent === 'sent' ? 'sent' : handOff(FAILED_SEND[sent].code, FAILED_SEND[sent].reason);
 }
 
 async function connectAndLoadPast(supabase: SupabaseClient, env: Env, message: OpenMessage): Promise<Connection | null> {
@@ -117,45 +117,6 @@ async function connectAndLoadPast(supabase: SupabaseClient, env: Env, message: O
       .catch((err) => console.warn(`[instagram] message=${message.id} past not loaded`, err));
   }
   return connection;
-}
-
-async function deliver(
-  supabase: SupabaseClient,
-  env: Env,
-  connection: Connection,
-  reply: { id: string; igUserId: string; text: string },
-  handOff: (code: string, reason: string) => Promise<string>,
-): Promise<string> {
-  const finish = (status: string, mids: string[]) =>
-    rpc(supabase, 'instagram_finish_send', { p_reply_id: reply.id, p_status: status, p_mids: mids });
-
-  const mids: string[] = [];
-  const parts = splitForInstagram(reply.text) ?? [reply.text];
-  for (const [i, part] of parts.entries()) {
-    const res = await sendText(connection.token, connection.accountId, reply.igUserId, part);
-    if (res.ok) {
-      if (res.data.message_id) mids.push(res.data.message_id);
-      continue;
-    }
-    console.error(`[instagram] reply=${reply.id} part=${i + 1}/${parts.length} not sent: ${res.message}`);
-    // Never sent again: a repeated message is worse than a person checking.
-    await finish(i === 0 && res.kind !== 'unclear' ? 'failed' : 'unclear', mids);
-    if (res.kind === 'token') await markNeedsReconnect(supabase, env, 'Instagram no longer accepts the sign-in.');
-    // Not 'send_failed': the first half's echo would clear that.
-    if (i > 0) return handOff('system_error', 'Only the first part of the bot\'s reply went out.');
-    if (res.kind === 'unclear' && (await replyStatus(supabase, reply.id)) === 'sent') return 'sent';
-    return handOff('send_failed', res.kind === 'unclear'
-      ? 'The bot\'s reply may not have gone out.'
-      : 'Instagram didn\'t accept the bot\'s reply.');
-  }
-  await finish('sent', mids);
-  return 'sent';
-}
-
-/** An echo can prove a reply arrived even when our own request timed out. */
-async function replyStatus(supabase: SupabaseClient, replyId: string): Promise<string | undefined> {
-  const { data } = await supabase.from('instagram_messages').select('status').eq('id', replyId).maybeSingle();
-  return data?.status;
 }
 
 /** Every 10 minutes: finish what a stopped worker left behind, then tell the team who is waiting. */
@@ -176,7 +137,7 @@ async function settleStuckSends(supabase: SupabaseClient): Promise<void> {
     if (reply.author !== 'bot' || !reply.answers_message_id) continue;
     if ((await replyStatus(supabase, reply.id)) === 'sent') continue;
     await rpc(supabase, 'instagram_hand_off', {
-      p_message_id: reply.answers_message_id, p_reason_code: 'send_failed', p_reason: 'The bot\'s reply may not have gone out.',
+      p_message_id: reply.answers_message_id, p_reason_code: FAILED_SEND.unclear.code, p_reason: FAILED_SEND.unclear.reason,
     });
   }
 }

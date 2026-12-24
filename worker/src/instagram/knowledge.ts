@@ -209,9 +209,12 @@ function renderLibrary(k: Knowledge): string {
     .join('; ')}`;
 }
 
+/** What an admin can put in an answer. The Admin page's Insert menu lists the same names. */
+export const PLACEHOLDERS = ['whatsapp_group', 'contact_whatsapp', 'website', 'player_count', 'game_count'] as const;
+
 /** Fill in {whatsapp_group} and friends. An unknown name is left as typed. */
 export function fillPlaceholders(text: string, k: Pick<Knowledge, 'community' | 'library'>): string {
-  const values: Record<string, string> = {
+  const values: Record<string, string> & Record<(typeof PLACEHOLDERS)[number], string> = {
     whatsapp_group: k.community.whatsapp_group,
     contact_whatsapp: k.community.admin_contact_whatsapp,
     website: k.community.website,

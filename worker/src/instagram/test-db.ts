@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 // Supabase client for the bot's own queries.
 
 export async function openTestDb(): Promise<PGlite> {
-  const db = new PGlite();
+  // Timestamps as PostgREST writes them, to the microsecond.
+  const db = new PGlite({ parsers: { 1184: (v: string) => v.replace(' ', 'T').replace(/([+-]\d\d)$/, '$1:00') } });
   await db.exec(`create role anon; create role authenticated; create role service_role; create role analytics_ro;
     create schema analytics; alter default privileges in schema public grant all on tables to anon;
     grant usage on schema public to anon, authenticated, service_role;`);
@@ -47,6 +48,7 @@ class Query implements PromiseLike<Result> {
   lt(c: string, v: unknown) { return this.filter(`${c} < ${this.param(v)}`); }
   lte(c: string, v: unknown) { return this.filter(`${c} <= ${this.param(v)}`); }
   gt(c: string, v: unknown) { return this.filter(`${c} > ${this.param(v)}`); }
+  ilike(c: string, v: string) { return this.filter(`${c} ilike ${this.param(v)}`); }
   is(c: string, _v: null) { return this.filter(`${c} is null`); }
   in(c: string, v: unknown[]) { return this.filter(v.length ? `${c}::text in (${v.map((x) => this.param(x)).join(', ')})` : 'false'); }
   order(c: string, o?: { ascending: boolean }) { this.tail += `${this.tail ? ',' : ' order by'} ${c}${o?.ascending === false ? ' desc' : ''}`; return this; }

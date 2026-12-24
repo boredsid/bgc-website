@@ -17,6 +17,11 @@ import CreateTournamentDrawer from './pages/CreateTournamentDrawer';
 import TournamentDetail from './pages/TournamentDetail';
 import Corporate from './pages/Corporate';
 import CorporateEnquiries from './pages/CorporateEnquiries';
+import InstagramInbox from './pages/InstagramInbox';
+import InstagramAnswers from './pages/InstagramAnswers';
+import InstagramSettings from './pages/InstagramSettings';
+import InstagramDetails from './pages/InstagramDetails';
+import InstagramTry from './pages/InstagramTry';
 // People room
 import PeopleRoom from './pages/PeopleRoom';
 import UsersList from './pages/UsersList';
@@ -106,6 +111,11 @@ function AdminRoutes() {
         <Route path="/people/waitlist" element={<Waitlist />} />
         <Route path="/people/drop-offs" element={<Leads />} />
         <Route path="/people/giveaways" element={<Giveaways />} />
+        <Route path="/people/instagram" element={<InstagramInbox />} />
+        <Route path="/people/instagram/answers" element={<InstagramAnswers />} />
+        <Route path="/people/instagram/settings" element={<InstagramSettings />} />
+        <Route path="/people/instagram/details" element={<InstagramDetails />} />
+        <Route path="/people/instagram/try" element={<InstagramTry />} />
         <Route path="/people/:id" element={<PersonDetail />} />
 
         {/* Room 3: Money */}

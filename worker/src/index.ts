@@ -30,7 +30,7 @@ import {
 } from './payments';
 import { handleRazorpayWebhook } from './webhooks/razorpay';
 import { handleInstagramVerify, handleInstagramWebhook } from './instagram/webhook';
-import { handleInstagramCallback, handleInstagramConnect, handleInstagramDisconnect } from './instagram/oauth';
+import { handleInstagramCallback } from './instagram/oauth';
 import { runInstagramDailyJobs, sweepInstagram } from './instagram/process';
 import {
   handleAdminCreatePaymentLink,
@@ -103,6 +103,7 @@ import {
   handleUploadCorporateLogo,
 } from './admin/corporate-events';
 import { handleListCorporateEnquiries, handleUpdateCorporateEnquiry } from './admin/corporate-enquiries';
+import { handleInstagramAdmin } from './admin/instagram';
 import { handleSummary } from './admin/summary';
 import { handleSearch } from './admin/search';
 import { handleLog } from './admin/log';
@@ -670,11 +671,8 @@ export default {
             }
           }
 
-          if (!adminResponse && url.pathname === '/api/admin/instagram/connect' && request.method === 'POST') {
-            adminResponse = await handleInstagramConnect(request, env, gate.admin.email);
-          }
-          if (!adminResponse && url.pathname === '/api/admin/instagram/disconnect' && request.method === 'POST') {
-            adminResponse = await handleInstagramDisconnect(env, gate.admin.email);
+          if (!adminResponse) {
+            adminResponse = await handleInstagramAdmin(url, request, env, gate.admin.email);
           }
 
           if (!adminResponse && url.pathname === '/api/admin/community-hosts') {
