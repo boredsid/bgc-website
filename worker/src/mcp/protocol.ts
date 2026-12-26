@@ -10,6 +10,8 @@ const INSTRUCTIONS = `Board Game Company (BGC) is Bangalore's tabletop board-gam
 
 Payments: BGC accepts online payments via Razorpay (UPI, Cards, Netbanking). No tool takes payment — when a registration or purchase is created, relay the returned payment link (or UPI details if fallback mode is active) to the user exactly as given; the user completes payment themselves. Never state or imply that payment has been made.
 
+Online events: when is_online is true, the event has no physical venue. The joining link is sent as a Google Calendar invite to the email on the booking once it is confirmed, so make sure that email is right. No tool returns the link.
+
 Personal data: only pass a phone number when the user has explicitly asked you to act on their behalf.
 
 Duplicate bookings: if register_for_event returns requires_confirmation, the person already has a spot for that event — tell them so explicitly, and only retry with confirm_additional: true after they clearly say they want an additional spot.

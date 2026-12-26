@@ -148,6 +148,11 @@ import {
 import { resolveRole } from './guest/auth';
 import { handleGuestRequest } from './guest';
 import { syncCfAccessGroup } from './guest/cf-access';
+import { handleCalendarConnection, handleCalendarDisconnect, handleEventInvite, handleEventInviteSync } from './google-calendar/admin';
+import { checkConnection } from './google-calendar/connection';
+import { handleCalendarCallback, handleCalendarConnect } from './google-calendar/oauth';
+import { mayChangeBookings, syncWaitingEvents } from './google-calendar/sync';
+import { sendDueReminders } from './online-reminders';
 import {
   handleAnalyticsAsk,
   handleAnalyticsBudget,
@@ -196,12 +201,22 @@ export interface Env {
   INSTAGRAM_VERIFY_TOKEN?: string;
   INSTAGRAM_TOKEN_KEY?: string;
   ANTHROPIC_API_KEY?: string;
+  // Google Calendar invites for online events (worker/src/google-calendar).
+  // All optional: without them online events work, but nobody gets an invite.
+  GOOGLE_CALENDAR_CLIENT_ID?: string;
+  GOOGLE_CALENDAR_CLIENT_SECRET?: string;
+  GOOGLE_CALENDAR_TOKEN_KEY?: string;
 }
 
 export type AdminContext =
   | { email: string; role: 'admin' }
   | { email: string; role: 'guest'; eventIds: string[] }
   | { email: string; role: 'none' };
+
+function syncInvitesInBackground(env: Env, ctx: ExecutionContext): void {
+  if (!env.GOOGLE_CALENDAR_TOKEN_KEY) return;
+  ctx.waitUntil(syncWaitingEvents(env).catch((err) => console.error('[google-calendar] sync failed', err)));
+}
 
 function corsHeaders(origin: string | null): Record<string, string> {
   return {
@@ -331,6 +346,8 @@ export default {
         response = await handleInstagramWebhook(request, env, ctx);
       } else if (url.pathname === '/api/instagram/oauth/callback' && request.method === 'GET') {
         response = await handleInstagramCallback(request, env);
+      } else if (url.pathname === '/api/google/oauth/callback' && request.method === 'GET') {
+        response = await handleCalendarCallback(request, env, () => syncInvitesInBackground(env, ctx));
       } else if (url.pathname === '/mcp') {
         response = await handleMcp(request, env, ctx, ALL_TOOLS);
       } else if (url.pathname.startsWith('/api/admin/')) {
@@ -358,6 +375,24 @@ export default {
               else if (eventId && request.method === 'DELETE') adminResponse = await handleDeleteEvent(eventId, env, ctx);
               else adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
             }
+          }
+
+          if (!adminResponse) {
+            const inviteMatch = url.pathname.match(/^\/api\/admin\/events\/([^/]+)\/invite(\/sync)?$/);
+            if (inviteMatch && !inviteMatch[2] && request.method === 'GET') adminResponse = await handleEventInvite(inviteMatch[1], env);
+            else if (inviteMatch?.[2] && request.method === 'POST') adminResponse = await handleEventInviteSync(inviteMatch[1], env);
+          }
+
+          if (!adminResponse && url.pathname === '/api/admin/google-calendar' && request.method === 'GET') {
+            adminResponse = await handleCalendarConnection(env);
+          }
+
+          if (!adminResponse && url.pathname === '/api/admin/google-calendar/connect' && request.method === 'POST') {
+            adminResponse = await handleCalendarConnect(env, gate.admin.email);
+          }
+
+          if (!adminResponse && url.pathname === '/api/admin/google-calendar/disconnect' && request.method === 'POST') {
+            adminResponse = await handleCalendarDisconnect(env);
           }
 
           if (!adminResponse && url.pathname === '/api/admin/games/export' && request.method === 'GET') {
@@ -1003,6 +1038,8 @@ export default {
         response = new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
       }
 
+      if (mayChangeBookings(request.method, url.pathname)) syncInvitesInBackground(env, ctx);
+
       const newHeaders = new Headers(response.headers);
       for (const [key, value] of Object.entries(headers)) {
         newHeaders.set(key, value);
@@ -1029,7 +1066,8 @@ export default {
           }
         })().catch((err) => console.error('[worker] payment hold sweep failed:', err)),
       );
-      // The bot's jobs start once its secrets are set.
+      syncInvitesInBackground(env, ctx);
+      ctx.waitUntil(sendDueReminders(env).catch((err) => console.error('[online-reminders] failed', err)));
       if (env.INSTAGRAM_TOKEN_KEY) {
         ctx.waitUntil(sweepInstagram(env).catch((err) => console.error('[instagram] sweep failed', err)));
       }
@@ -1038,6 +1076,9 @@ export default {
 
     ctx.waitUntil(syncCfAccessGroup(env));
     if (env.INSTAGRAM_TOKEN_KEY) ctx.waitUntil(runInstagramDailyJobs(env));
+    if (env.GOOGLE_CALENDAR_TOKEN_KEY) {
+      ctx.waitUntil(checkConnection(getSupabase(env), env).catch((err) => console.error('[google-calendar] daily check failed', err)));
+    }
     ctx.waitUntil(
       syncRecentSettlements(env, 15)
         .then((res) => {

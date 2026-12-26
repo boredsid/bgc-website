@@ -12,7 +12,12 @@ import {
   renderGuildPurchaseEmail,
   renderManualPaymentReceiptEmail,
   renderRefundEmail,
+  renderCalendarAlertEmail,
+  renderJoinReminderEmail,
+  renderOnlineCancelledEmail,
   renderWaitlistEmail,
+  type JoinReminderPayload,
+  type OnlineCancelledPayload,
   type AdminPaymentAlertPayload,
   type BookingSeatsCancelledEmailPayload,
   type CorporateEnquiryEmailInfo,
@@ -54,7 +59,10 @@ type EmailType =
   | 'admin_payment_alert'
   | 'corporate_enquiry_alert'
   | 'corporate_enquiry_ack'
-  | 'instagram_alert';
+  | 'instagram_alert'
+  | 'online_booking_cancelled'
+  | 'online_join_reminder'
+  | 'calendar_alert';
 
 // The Resend API key, trimmed (a pasted secret can carry a trailing newline,
 // which would make every request's Authorization header invalid).
@@ -285,4 +293,18 @@ export async function sendInstagramAlertEmail(
     return false;
   }
   return (await deliver('instagram_alert', () => renderInstagramAlertEmail({ ...alert, to: recipients }), env)).ok;
+}
+
+export async function sendOnlineCancelledEmail(payload: OnlineCancelledPayload, env: Env): Promise<void> {
+  await deliver('online_booking_cancelled', () => renderOnlineCancelledEmail(payload), env);
+}
+
+export async function sendJoinReminderEmail(payload: JoinReminderPayload, env: Env): Promise<boolean> {
+  return (await deliver('online_join_reminder', () => renderJoinReminderEmail(payload), env)).ok;
+}
+
+/** Tell the team that calendar invites have stopped. */
+export async function sendCalendarAlertEmail(env: Env): Promise<void> {
+  const recipients = splitEmails(env.ADMIN_EMAILS);
+  if (recipients.length) await deliver('calendar_alert', () => renderCalendarAlertEmail(recipients), env);
 }

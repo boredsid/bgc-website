@@ -41,17 +41,20 @@ class Query implements PromiseLike<Result> {
   private filter(sql: string) { this.where.push(sql); return this; }
   select(columns = '*') { this.columns = columns; this.returning = true; return this; }
   insert(rows: any) { this.verb = 'insert'; this.rows = [rows].flat(); return this; }
-  upsert(rows: any, o: { onConflict: string }) { this.conflict = ` on conflict (${o.onConflict}) do nothing`; return this.insert(rows); }
+  upsert(rows: any, o: { onConflict: string; ignoreDuplicates?: boolean }) { this.conflict = ` on conflict (${o.onConflict}) do nothing`; return this.insert(rows); }
   update(row: any) { this.verb = 'update'; this.rows = [row]; return this; }
   delete() { this.verb = 'delete'; return this; }
   eq(c: string, v: unknown) { return this.filter(`${c} = ${this.param(v)}`); }
+  neq(c: string, v: unknown) { return this.filter(`${c} <> ${this.param(v)}`); }
   lt(c: string, v: unknown) { return this.filter(`${c} < ${this.param(v)}`); }
   lte(c: string, v: unknown) { return this.filter(`${c} <= ${this.param(v)}`); }
   gt(c: string, v: unknown) { return this.filter(`${c} > ${this.param(v)}`); }
   ilike(c: string, v: string) { return this.filter(`${c} ilike ${this.param(v)}`); }
   is(c: string, _v: null) { return this.filter(`${c} is null`); }
+  not(c: string, _op: 'is', _v: null) { return this.filter(`${c} is not null`); }
+  gte(c: string, v: unknown) { return this.filter(`${c} >= ${this.param(v)}`); }
   in(c: string, v: unknown[]) { return this.filter(v.length ? `${c}::text in (${v.map((x) => this.param(x)).join(', ')})` : 'false'); }
-  order(c: string, o?: { ascending: boolean }) { this.tail += `${this.tail ? ',' : ' order by'} ${c}${o?.ascending === false ? ' desc' : ''}`; return this; }
+  order(c: string, o?: { ascending?: boolean; nullsFirst?: boolean }) { this.tail += `${this.tail ? ',' : ' order by'} ${c}${o?.ascending === false ? ' desc' : ''}${o?.nullsFirst ? ' nulls first' : ''}`; return this; }
   limit(n: number) { this.tail += ` limit ${n}`; return this; }
   single() { this.one = 'single'; return this; }
   maybeSingle() { this.one = 'maybe'; return this; }

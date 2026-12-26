@@ -45,6 +45,7 @@ import {
 } from '@/lib/tournaments';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
+import { eventPlace } from '@/lib/onlineEvent';
 import type {
   TournamentConfig,
   TournamentDetailPayload,
@@ -314,7 +315,7 @@ export default function TournamentDetail() {
               {event && (
                 <span>
                   {event.name} · <EventWhen event={event} />
-                  {event.venue_name ? ` · ${event.venue_name}` : ''}
+                  {eventPlace(event) ? ` · ${eventPlace(event)}` : ''}
                 </span>
               )}
             </div>

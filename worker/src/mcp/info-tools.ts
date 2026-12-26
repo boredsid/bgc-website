@@ -1,5 +1,6 @@
 import type { McpTool } from './types';
 import { cancellationNote, getCommunityDetails, siteUrl } from '../community';
+import { eventPlace } from '../event-place';
 import { getSupabase } from '../supabase';
 import { sanitizePhone } from '../validation';
 import { getUserBalance } from '../credits';
@@ -96,7 +97,7 @@ const myStatus: McpTool = {
 
     const { data: regs } = await supabase
       .from('registrations')
-      .select('seats, total_amount, payment_status, events(name, date, end_date, is_all_day, ends_at, venue_name)')
+      .select('seats, total_amount, payment_status, events(name, date, end_date, is_all_day, ends_at, is_online, venue_name)')
       .eq('user_id', user.id)
       .neq('payment_status', 'cancelled');
 
@@ -107,7 +108,8 @@ const myStatus: McpTool = {
         date: r.events.date,
         end_date: r.events.end_date,
         all_day: r.events.is_all_day,
-        venue: r.events.venue_name,
+        is_online: !!r.events.is_online,
+        venue: r.events.is_online ? eventPlace(r.events) : r.events.venue_name,
         seats: r.seats,
         amount_inr: r.total_amount,
         payment_status: r.payment_status,

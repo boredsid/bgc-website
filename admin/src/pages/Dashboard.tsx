@@ -11,6 +11,7 @@ import { NeedsYouSection } from '@/components/fr/NeedsYouSection';
 import { ManualPaymentLinkDialog } from '@/components/ManualPaymentLinkDialog';
 import { formatINR } from '@/lib/currency';
 import { formatEventDateLabel as formatEventDate } from '@/lib/eventDate';
+import { eventPlace } from '@/lib/onlineEvent';
 import type { FinanceCategory, LatestBookingItem, SummaryCard } from '@/lib/types';
 import { fetchAdmin } from '@/lib/api';
 
@@ -149,6 +150,7 @@ export default function Dashboard() {
             waitlistGroups={needs?.waitlist_groups}
             dropOffGroups={needs?.drop_off_groups}
             instagramChats={needs?.instagram_chats}
+            onlineEvents={needs?.online_events}
             showRoomPrefix
             onResolved={refresh}
           />
@@ -188,7 +190,7 @@ export default function Dashboard() {
                         </div>
                         <div className="text-[15px] text-[#5E574C] truncate">
                           {formatEventDate(nextEvent.event)}
-                          {nextEvent.event.venue_name ? ` · ${nextEvent.event.venue_name}` : ''}
+                          {eventPlace(nextEvent.event) ? ` · ${eventPlace(nextEvent.event)}` : ''}
                         </div>
                       </div>
                       <ChevronRight className="h-5 w-5 text-[#5E574C] shrink-0" />
@@ -244,7 +246,7 @@ export default function Dashboard() {
                                   </div>
                                   <div className="text-[14px] text-[#5E574C] truncate">
                                     {formatEventDate(c.event)}
-                                    {c.event.venue_name ? ` · ${c.event.venue_name}` : ''}
+                                    {eventPlace(c.event) ? ` · ${eventPlace(c.event)}` : ''}
                                   </div>
                                 </div>
                               </div>

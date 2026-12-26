@@ -5,6 +5,7 @@
 // is converted from its built HTML (src/integrations/markdown-pages.ts).
 
 import { formatEventWhen } from './event-date';
+import { eventPlace } from './event-place';
 import { dedupeGamesByTitle } from './games';
 import type { Event, Game } from './types';
 
@@ -43,18 +44,21 @@ function cell(value: unknown): string {
 
 type CalendarEvent = Pick<
   Event,
-  | 'id' | 'name' | 'description' | 'date' | 'end_date' | 'is_all_day' | 'venue_name' | 'venue_area'
+  | 'id' | 'name' | 'description' | 'date' | 'end_date' | 'is_all_day' | 'is_online' | 'venue_name' | 'venue_area'
   | 'price' | 'price_includes' | 'guild_path_exclusive' | 'replay_pass_free'
   | 'externally_managed' | 'external_registration_url'
 >;
 
 function eventMarkdown(e: CalendarEvent): string {
-  const lines = [`### ${e.name}`, '', `- **When:** ${formatEventWhen(e)} (IST)`, `- **Where:** ${e.venue_name}, ${e.venue_area}`];
+  const lines = [`### ${e.name}`, '', `- **When:** ${formatEventWhen(e)} (IST)`, `- **Where:** ${eventPlace(e)}`];
   if (e.externally_managed) {
     lines.push(`- **Register:** ${e.external_registration_url ?? 'on the partner’s site (link not published yet)'}`);
   } else {
     lines.push(`- **Price:** ₹${e.price} per seat${e.price_includes ? ` — ${e.price_includes}` : ''}`);
     lines.push(`- **Register:** ${SITE}/register?event=${e.id}`);
+  }
+  if (e.is_online && !e.externally_managed) {
+    lines.push('- **Joining:** the link comes in a Google Calendar invite, sent to the email on the booking once it is confirmed');
   }
   if (e.guild_path_exclusive) lines.push(`- Open to active Guild Path members only (${SITE}/guild-path)`);
   if (e.replay_pass_free) lines.push('- Free for REPLAY pass holders');
@@ -65,7 +69,7 @@ function eventMarkdown(e: CalendarEvent): string {
 export async function calendarMarkdown(db: Supabase, now = new Date()): Promise<string> {
   const events = await select<CalendarEvent>(
     db,
-    'events?select=id,name,description,date,end_date,is_all_day,venue_name,venue_area,price,price_includes,' +
+    'events?select=id,name,description,date,end_date,is_all_day,is_online,venue_name,venue_area,price,price_includes,' +
       'guild_path_exclusive,replay_pass_free,externally_managed,external_registration_url' +
       // ends_at, not date: a multi-day event stays listed until its last day.
       `&is_published=eq.true&ends_at=gte.${encodeURIComponent(now.toISOString())}&order=date.asc`,

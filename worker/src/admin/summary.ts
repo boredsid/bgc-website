@@ -5,6 +5,7 @@ import { PLAN_COLUMNS } from '../guild-plans';
 import { isAbandonedCheckoutRegistration, isCheckoutLeadStep } from '../lead-steps';
 import { releaseExpiredPaymentHolds } from '../payment-holds';
 import { summariseWaitingChats } from './instagram-inbox';
+import { loadOnlineEventNeeds } from './online-needs';
 
 function shortPlanName(plan: { name?: string | null } | null | undefined, tier: string | null | undefined): string {
   if (plan?.name) return plan.name;
@@ -16,7 +17,7 @@ export interface EventRow {
   id: string; name: string; date: string; end_date: string | null; is_all_day: boolean;
   ends_at: string; venue_name: string | null; venue_area: string | null;
   capacity: number; price: number; description: string | null; price_includes: string | null;
-  is_published: boolean; created_at: string;
+  is_published: boolean; created_at: string; is_online?: boolean;
   externally_managed: boolean; external_registration_url: string | null;
   custom_questions: Array<{ id: string; label: string; type: string; required: boolean; options?: Array<{ value: string }> }> | null;
 }
@@ -430,9 +431,15 @@ export async function handleSummary(env: Env): Promise<Response> {
 
   const activePaidGuildCount = activeMembers.filter((m) => !m.never_expires && m.source !== 'community_host').length;
 
+  const onlineNeeds = await loadOnlineEventNeeds(supabase, upcomingCards, nowMs).catch((err) => {
+    console.error('[summary] online event checks failed', err);
+    return null;
+  });
+  const onlineNeedsCount = onlineNeeds ? onlineNeeds.events.length + (onlineNeeds.calendar_disconnected ? 1 : 0) : 0;
+
   const moneyNeedsCount = latePayments.length + openDisputes.length;
   const peopleNeedsCount = waitlistGroups.length + dropOffGroups.length + (instagramChats ? 1 : 0);
-  const eventsNeedsCount = latePayments.filter((p) => Boolean(p.registration_id)).length;
+  const eventsNeedsCount = latePayments.filter((p) => Boolean(p.registration_id)).length + onlineNeedsCount;
 
   return jsonResponse({
     upcoming: upcomingCards,
@@ -440,12 +447,13 @@ export async function handleSummary(env: Env): Promise<Response> {
     pending_guild_count: pendingGuildRes.count ?? 0,
     pending_registration_count: pendingRegRes.count ?? 0,
     needs_you: {
-      total: moneyNeedsCount + peopleNeedsCount,
+      total: moneyNeedsCount + peopleNeedsCount + onlineNeedsCount,
       late_payments: latePayments,
       disputes: openDisputes,
       waitlist_groups: waitlistGroups,
       drop_off_groups: dropOffGroups,
       instagram_chats: instagramChats,
+      online_events: onlineNeeds,
       rooms: {
         events: eventsNeedsCount,
         people: peopleNeedsCount,

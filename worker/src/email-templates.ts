@@ -9,6 +9,7 @@ import {
   type BudgetBand,
   type Venue,
 } from './corporate-enquiry-options';
+import { eventPlace, type EventPlace } from './event-place';
 import { currentBangaloreDate } from './finance-date';
 
 export interface PaymentReceiptInfo {
@@ -33,6 +34,7 @@ export interface EventEmailPayload {
     // date carries no meaningful clock time.
     end_date: string | null;
     is_all_day: boolean;
+    is_online?: boolean;
     venue_name: string;
     venue_area: string | null;
     price_includes: string | null;
@@ -48,6 +50,8 @@ export interface EventEmailPayload {
   payment_url: string;
   payment_receipt?: PaymentReceiptInfo | null;
   payment_link?: PaymentLinkEmailInfo | null;
+  /** Online events: whether the calendar invite is on its way yet. A payment receipt implies it. */
+  booking_confirmed?: boolean;
 }
 
 export interface GuildPurchaseEmailPayload {
@@ -88,6 +92,7 @@ export interface BookingSeatsCancelledEmailPayload {
     date: string;
     end_date: string | null;
     is_all_day: boolean;
+    is_online?: boolean;
     venue_name: string;
     venue_area: string | null;
   };
@@ -127,6 +132,7 @@ export interface WaitlistEmailPayload {
     date: string;
     end_date: string | null;
     is_all_day: boolean;
+    is_online?: boolean;
     venue_name: string;
     venue_area: string | null;
   };
@@ -390,10 +396,24 @@ function paymentBlockHtml(
   );
 }
 
-function venueHtml(event: { venue_name: string; venue_area: string | null }): string {
-  return event.venue_area
-    ? escapeHtml(event.venue_name) + ' · ' + escapeHtml(event.venue_area)
-    : escapeHtml(event.venue_name);
+function venueHtml(event: EventPlace): string {
+  return escapeHtml(eventPlace(event, ' · '));
+}
+
+/** Online guests may not be in India, so their time says which one it is. */
+function timeLabel(event: { is_online?: boolean; is_all_day: boolean }, timeStr: string): string {
+  return event.is_online && !event.is_all_day ? timeStr + ' IST' : timeStr;
+}
+
+const INVITE_SENDER = 'hello@boardgamecompany.in';
+
+function onlineInviteHtml(confirmed: boolean, seats: number): string {
+  const text = confirmed
+    ? '<strong>Look for a calendar invite from ' + INVITE_SENDER + '.</strong> It has your joining link, and any changes will show up there. Can\'t find it? Check your spam folder.'
+    : '<strong>Your joining link comes by calendar invite.</strong> We\'ll send it to this address from ' + INVITE_SENDER + ' once your payment is confirmed.';
+  const group = seats > 1 ? ' Please share the link with the other people on your booking.' : '';
+  return '<div style="background:#E8F4F2;border-radius:8px;padding:16px;margin-top:16px;color:#1A1A1A;font-size:15px;line-height:1.5;">' +
+    text + group + '</div>';
 }
 
 function whatsappLine(): string {
@@ -411,7 +431,7 @@ export function buildEventEmailHtml(payload: EventEmailPayload): string {
   const upi = payload.upi;
   const when = formatEventWhen(event);
   const dateStr = when.dateStr;
-  const timeStr = when.timeStr;
+  const timeStr = timeLabel(event, when.timeStr);
   const venue = venueHtml(event);
   const totalLine = totalAmount === 0 ? 'Free (Guild Path)' : '₹' + totalAmount;
   let priceIncludesLine = '';
@@ -463,6 +483,7 @@ export function buildEventEmailHtml(payload: EventEmailPayload): string {
                   priceIncludesLine +
                 '</td></tr>' +
               '</table>' +
+              (event.is_online ? onlineInviteHtml(payload.booking_confirmed ?? Boolean(payload.payment_receipt), seats) : '') +
               selectionsBlock +
               '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:22px;color:#F47B20;margin:24px 0 0 0;">Total: ' + totalLine + '</div>' +
               paymentBlock +
@@ -556,7 +577,7 @@ export function buildWaitlistEmailHtml(payload: WaitlistEmailPayload): string {
   const seats = payload.seats || 1;
   const when = formatEventWhen(event);
   const dateStr = when.dateStr;
-  const timeStr = when.timeStr;
+  const timeStr = timeLabel(event, when.timeStr);
   const venue = venueHtml(event);
   return '<!DOCTYPE html>' +
     '<html><head><meta charset="utf-8"><title>You are on the waitlist</title></head>' +
@@ -934,7 +955,7 @@ export function renderBookingSeatsCancelledEmail(payload: BookingSeatsCancelledE
               '<table style="width:100%;border-collapse:collapse;background:#FFF8F0;border:2px solid #1A1A1A;border-radius:8px;">' +
                 '<tr><td style="padding:20px;">' +
                   '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:20px;color:#1A1A1A;margin-bottom:8px;">' + escapeHtml(payload.event.name) + '</div>' +
-                  '<div style="color:#1A1A1A;font-size:15px;margin-bottom:4px;">' + when.dateStr + ' · ' + when.timeStr + '</div>' +
+                  '<div style="color:#1A1A1A;font-size:15px;margin-bottom:4px;">' + when.dateStr + ' · ' + timeLabel(payload.event, when.timeStr) + '</div>' +
                   '<div style="color:#1A1A1A;font-size:15px;margin-bottom:8px;">' + venue + '</div>' +
                   '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:15px;color:#166534;">Confirmed seats: ' + remainingLabel + '</div>' +
                 '</td></tr>' +
@@ -955,5 +976,113 @@ export function renderBookingSeatsCancelledEmail(payload: BookingSeatsCancelledE
     to: [payload.to],
     subject: '[BGC] Booking updated — ' + payload.event.name + ' (' + remainingLabel + ' confirmed)',
     html,
+  };
+}
+
+// --- Online events ----------------------------------------------------------
+
+type OnlineEmailEvent = {
+  name: string;
+  date: string;
+  end_date: string | null;
+  is_all_day: boolean;
+  venue_name: string | null;
+};
+
+export interface OnlineCancelledPayload {
+  to: string;
+  name: string;
+  event: OnlineEmailEvent;
+  credit_inr: number;
+}
+
+export interface JoinReminderPayload {
+  to: string;
+  name: string;
+  event: OnlineEmailEvent;
+  join_url: string;
+  instructions: string | null;
+  seats: number;
+}
+
+function onlineEmailHtml(title: string, bodyHtml: string): string {
+  return '<!DOCTYPE html>' +
+    '<html><head><meta charset="utf-8"><title>' + title + '</title></head>' +
+    '<body style="margin:0;padding:0;background:#f5f5f5;font-family:Verdana,Geneva,sans-serif;color:#1A1A1A;">' +
+      '<table style="width:100%;border-collapse:collapse;background:#f5f5f5;padding:24px 0;">' +
+        '<tr><td align="center">' +
+          '<table style="width:100%;max-width:600px;border-collapse:collapse;background:#fff;border-radius:8px;overflow:hidden;">' +
+            '<tr><td style="background:#F47B20;padding:20px 24px;">' +
+              '<div style="color:#fff;font-weight:900;font-size:20px;letter-spacing:1px;">Board Game Company</div>' +
+            '</td></tr>' +
+            '<tr><td style="padding:32px 24px;">' +
+              bodyHtml +
+              '<div style="color:#666;font-size:14px;margin-top:28px;border-top:1px solid #eee;padding-top:16px;">' + whatsappLine() + '</div>' +
+            '</td></tr>' +
+          '</table>' +
+        '</td></tr>' +
+      '</table>' +
+    '</body></html>';
+}
+
+function onlineEventBox(event: OnlineEmailEvent): string {
+  const when = formatEventWhen(event);
+  return '<div style="background:#FFF8F0;border:2px solid #1A1A1A;border-radius:8px;padding:20px;">' +
+    '<div style="font-weight:900;font-size:20px;margin-bottom:8px;">' + escapeHtml(event.name) + '</div>' +
+    '<div style="font-size:15px;margin-bottom:4px;">' + when.dateStr + ' · ' +
+      timeLabel({ is_online: true, is_all_day: event.is_all_day }, when.timeStr) + '</div>' +
+    '<div style="font-size:15px;">' + venueHtml({ ...event, is_online: true }) + '</div>' +
+  '</div>';
+}
+
+const onlineHeading = (text: string) =>
+  '<div style="font-weight:900;font-size:26px;line-height:1.2;margin-bottom:16px;">' + text + '</div>';
+
+/** Google's own email says "This event has been canceled", which isn't what happened. */
+export function renderOnlineCancelledEmail(payload: OnlineCancelledPayload): RenderedEmail {
+  const credit = payload.credit_inr > 0
+    ? '<div style="font-size:15px;line-height:1.5;margin-top:16px;">₹' + payload.credit_inr.toLocaleString('en-IN') +
+      ' has been added to your BGC Store Credit. It comes off your next booking automatically.</div>'
+    : '';
+  return {
+    to: [payload.to],
+    subject: '[BGC] Your booking for ' + payload.event.name + ' is cancelled',
+    html: onlineEmailHtml('Booking cancelled',
+      onlineHeading('Your booking is cancelled, ' + escapeHtml(payload.name)) +
+      '<div style="font-size:15px;line-height:1.5;margin-bottom:20px;">You may also get an email from Google saying the event has been cancelled. ' +
+        'That only means your invite was removed.</div>' +
+      onlineEventBox(payload.event) + credit),
+  };
+}
+
+export function renderJoinReminderEmail(payload: JoinReminderPayload): RenderedEmail {
+  const link = escapeHtml(payload.join_url);
+  const instructions = payload.instructions?.trim()
+    ? '<div style="font-size:15px;line-height:1.5;margin-top:20px;"><strong>How to join</strong><br>' +
+      escapeHtml(payload.instructions.trim()).replace(/\n/g, '<br>') + '</div>'
+    : '';
+  const share = payload.seats > 1 ? ' and share it with the other people on your booking' : '';
+  return {
+    to: [payload.to],
+    subject: '[BGC] Your joining link for ' + payload.event.name,
+    html: onlineEmailHtml('Your joining link',
+      onlineHeading('See you online, ' + escapeHtml(payload.name) + '!') +
+      onlineEventBox(payload.event) +
+      '<div style="margin-top:24px;">' +
+        '<a href="' + link + '" style="display:inline-block;background:#F47B20;color:#1A1A1A;text-decoration:none;padding:12px 24px;border-radius:6px;font-weight:bold;font-size:15px;">Join the event</a>' +
+      '</div>' +
+      '<div style="font-size:14px;line-height:1.5;margin-top:12px;word-break:break-all;">Or open: <a href="' + link + '" style="color:#1A1A1A;">' + link + '</a></div>' +
+      instructions +
+      '<div style="color:#666;font-size:14px;line-height:1.5;margin-top:20px;">Please keep this link to yourself' + share + '.</div>'),
+  };
+}
+
+export function renderCalendarAlertEmail(to: string[]): RenderedEmail {
+  return {
+    to,
+    subject: '[BGC] Google Calendar needs reconnecting',
+    text: 'Invites for online events have stopped, because Google no longer accepts our sign-in. ' +
+      'Bookings still work, and anyone who books in the meantime gets their invite once it is reconnected.\n\n' +
+      'Open this page, tap Reconnect, and sign in as hello@boardgamecompany.in:\nhttps://admin.boardgamecompany.in/events/calendar',
   };
 }

@@ -3,7 +3,7 @@ import { getCommunityProfile, type CommunityProfile } from '../community';
 import { formatEventWhen } from '../email-templates';
 import { fetchPlansOnSale, formatInr, publicPlans } from '../guild-plans';
 import { fetchActiveGuildPromo } from '../guild-promos';
-import { loadUpcomingEvents, type Loaded, type PublicEvent } from '../public-events';
+import { loadUpcomingEvents, ONLINE_JOINING_NOTE, type Loaded, type PublicEvent } from '../public-events';
 
 // Everything the Instagram bot knows, read live on each reply and written out
 // as plain text. No BGC fact belongs in this file: if a sentence here would go
@@ -140,6 +140,7 @@ export function renderEvent(event: PublicEvent, website: string, now: Date): str
     `### ${oneLine(event.name)}`,
     `When: ${dateStr}, ${timeStr} (${describeTiming(event, now)})`,
     `Where: ${event.venue}`,
+    ...(event.is_online && !event.externally_managed ? [`Joining: ${ONLINE_JOINING_NOTE}`] : []),
   ];
 
   if (event.externally_managed) {

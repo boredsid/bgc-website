@@ -13,6 +13,9 @@ import { TournamentStatusBadge } from '@/components/tournaments/TournamentStatus
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { fetchAdmin, showApiError } from '@/lib/api';
+import {
+  INVITE_FIELDS, leaksJoinLink, ONLINE_MAX_SEATS, ONLINE_PLATFORMS, peopleCount, type EventInvite,
+} from '@/lib/onlineEvent';
 import { validateEvent, type ValidationErrors } from '@/lib/validation';
 import { addIstDays, addIstHours, istMidnight } from '@/lib/ist';
 import { TOURNAMENT_FORMAT_META } from '@/lib/tournaments';
@@ -31,7 +34,7 @@ function defaultEnd(startIso: string | null | undefined, allDay: boolean): strin
 
 const empty: Partial<Event> = {
   name: '', description: '', date: '', end_date: null, is_all_day: false,
-  venue_name: '', venue_area: '',
+  venue_name: '', venue_area: '', is_online: false, join_url: '', join_instructions: '',
   price: 0, capacity: 0, custom_questions: [], price_includes: '', llm_notes: '',
   is_published: false, guild_path_exclusive: false, replay_pass_free: false, is_collaboration: false,
   externally_managed: false, external_registration_url: '', google_photos_url: '',
@@ -116,6 +119,7 @@ export default function EventDrawer({ mode }: Props) {
   const [tournamentsLoaded, setTournamentsLoaded] = useState(false);
   const [askDelete, setAskDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [askInvites, setAskInvites] = useState<{ invite: EventInvite; publishOverride?: boolean } | null>(null);
   const [activeSection, setActiveSection] = useState<SectionId>('basics');
 
   useEffect(() => {
@@ -162,6 +166,7 @@ export default function EventDrawer({ mode }: Props) {
           const latest = (copyFromId ? r.events.find((e) => e.id === copyFromId) : null)
             || sorted.find((e) => e.is_published)
             || sorted[0];
+          const lastInPerson = sorted.find((e) => e.is_published && !e.is_online);
           if (latest) {
             const nextDate = new Date();
             nextDate.setDate(nextDate.getDate() + 14);
@@ -170,8 +175,11 @@ export default function EventDrawer({ mode }: Props) {
               name: copyFromId ? latest.name : '',
               description: copyFromId ? (latest.description || '') : '',
               date: nextDate.toISOString(),
-              venue_name: latest.venue_name || '',
-              venue_area: latest.venue_area || '',
+              // A copy of an online event stays online but needs its own link. A
+              // plain new event always starts in person.
+              is_online: copyFromId ? !!latest.is_online : false,
+              venue_name: (copyFromId || !latest.is_online ? latest : lastInPerson)?.venue_name || '',
+              venue_area: (copyFromId || !latest.is_online ? latest : lastInPerson)?.venue_area || '',
               price: latest.price,
               capacity: latest.capacity,
               custom_questions: latest.custom_questions || [],
@@ -184,7 +192,7 @@ export default function EventDrawer({ mode }: Props) {
           const seen = new Set<string>();
           const suggestions: string[] = [];
           for (const e of r.events) {
-            if (e.venue_name && !seen.has(e.venue_name)) {
+            if (e.venue_name && !e.is_online && !seen.has(e.venue_name)) {
               seen.add(e.venue_name);
               suggestions.push(e.venue_name);
             }
@@ -221,7 +229,22 @@ export default function EventDrawer({ mode }: Props) {
     setGuestInput('');
   }
 
-  async function save(publishOverride?: boolean) {
+  /** Turning online on or off swaps the place, and puts back what was there if undone. */
+  function setOnline(next: boolean) {
+    setForm((f) => {
+      const undo = !!initial.is_online === next;
+      return {
+        ...f,
+        is_online: next,
+        venue_name: undo ? initial.venue_name ?? '' : '',
+        venue_area: undo ? initial.venue_area ?? '' : '',
+        // Usually a cover charge or food, neither of which applies online.
+        price_includes: undo ? initial.price_includes ?? '' : next ? '' : f.price_includes,
+      };
+    });
+  }
+
+  async function save(publishOverride?: boolean, invitesConfirmed = false) {
     const nextPublished = publishOverride ?? !!form.is_published;
     const candidateForm = publishOverride === undefined ? form : { ...form, is_published: nextPublished };
     const candidateErrors = validateEvent(candidateForm);
@@ -237,6 +260,17 @@ export default function EventDrawer({ mode }: Props) {
     setServerError(null);
     try {
       const external = candidateForm.externally_managed === true;
+      const online = !!candidateForm.is_online;
+      // Google emails everyone who is booked, so say who before it happens.
+      const invitesChange = mode === 'edit' && online && !external && Date.parse(initial.ends_at ?? '') > Date.now()
+        && (!initial.is_online || INVITE_FIELDS.some((k) => (candidateForm[k] || null) !== (initial[k] || null)));
+      if (invitesChange && !invitesConfirmed) {
+        const invite = await fetchAdmin<EventInvite>(`/api/admin/events/${id}/invite`);
+        if (invite.people > 0 || invite.missing_email.length > 0) {
+          setAskInvites({ invite, publishOverride });
+          return;
+        }
+      }
       const payload = {
         ...candidateForm,
         is_published: nextPublished,
@@ -244,6 +278,10 @@ export default function EventDrawer({ mode }: Props) {
         end_date: candidateForm.end_date ? new Date(candidateForm.end_date).toISOString() : null,
         is_all_day: !!candidateForm.is_all_day,
         google_photos_url: candidateForm.google_photos_url?.trim() || null,
+        is_online: online,
+        venue_area: online ? null : candidateForm.venue_area,
+        join_url: online && !external ? candidateForm.join_url?.trim() || null : null,
+        join_instructions: online && !external ? candidateForm.join_instructions?.trim() || null : null,
         ...(external
           ? {
               capacity: 0,
@@ -264,15 +302,17 @@ export default function EventDrawer({ mode }: Props) {
           : {}),
       };
       if (mode === 'create') {
-        const res = await fetchAdmin<{ event?: Event }>('/api/admin/events', {
+        const res = await fetchAdmin<{ event?: Event; warning?: string }>('/api/admin/events', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
         toast.success(nextPublished ? 'Event published' : 'Event draft saved');
+        if (res.warning) toast.warning(res.warning);
         if (res.event?.id) navigate(`/events/${res.event.id}`);
         else navigate('/events');
       } else {
-        await fetchAdmin(`/api/admin/events/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+        const res = await fetchAdmin<{ warning?: string } | undefined>(`/api/admin/events/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+        if (res?.warning) toast.warning(res.warning);
         toast.success(publishOverride === true ? 'Event published' : 'Event updated');
         navigate(id ? `/events/${id}` : '/events');
       }
@@ -319,6 +359,12 @@ export default function EventDrawer({ mode }: Props) {
       </div>
     );
   }
+
+  const linkWarning = (text: string | null | undefined, who: string) => (
+    form.is_online && leaksJoinLink(text, form.join_url)
+      ? <p role="alert" className="text-[13px] text-[#78350F] font-medium -mt-2">This looks like a joining link. {who} can see this box, so put the link under Joining link instead.</p>
+      : null
+  );
 
   const questionCount = (form.custom_questions || []).length;
   const botKnowsLittle = !form.externally_managed && questionCount === 0
@@ -446,6 +492,7 @@ export default function EventDrawer({ mode }: Props) {
                 ),
                 'Shown on the website and in the confirmation email',
               )}
+              {linkWarning(form.description, 'Anyone on the website')}
 
               {field('date', form.end_date ? 'Starts' : 'When', (
                 <DateTimePicker
@@ -483,7 +530,73 @@ export default function EventDrawer({ mode }: Props) {
                 />
               ))}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="fr-card px-4">
+                <SwitchRow
+                  title="Online event"
+                  description={form.is_online && !form.externally_managed
+                    ? 'Everyone confirmed gets a Google Calendar invite with the joining link.'
+                    : 'People join from home, over Discord or a video call'}
+                  checked={!!form.is_online}
+                  onCheckedChange={setOnline}
+                />
+              </div>
+
+              {form.is_online && (
+                <>
+                  {field('venue_name', 'Where online', (
+                    <>
+                      <Input
+                        value={form.venue_name || ''}
+                        onChange={(e) => set('venue_name', e.target.value)}
+                        placeholder="e.g. Discord"
+                        aria-label="Where online"
+                        className="h-11"
+                      />
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {ONLINE_PLATFORMS.map((p) => (
+                          <button
+                            key={p}
+                            type="button"
+                            aria-pressed={form.venue_name === p}
+                            onClick={() => set('venue_name', p)}
+                            className={`min-h-[40px] rounded-full border px-3.5 text-[14px] font-semibold cursor-pointer ${
+                              form.venue_name === p ? 'border-[#1A1A1A] bg-[#1A1A1A] text-white' : 'border-[#CDBFA9] bg-white text-[#1A1A1A]'
+                            }`}
+                          >
+                            {p}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  ), 'Shown on the website, so people know what they need')}
+                  {!form.externally_managed && (
+                    <>
+                      {field('join_url', 'Joining link', (
+                        <Input
+                          type="url"
+                          inputMode="url"
+                          value={form.join_url || ''}
+                          onChange={(e) => set('join_url', e.target.value)}
+                          placeholder="https://discord.gg/…"
+                          aria-label="Joining link"
+                          className="h-11"
+                        />
+                      ), 'Never shown on the website. You can add it later, and everyone booked gets an updated invite.')}
+                      {field('join_instructions', 'How to join (optional)', (
+                        <Textarea
+                          rows={3}
+                          value={form.join_instructions || ''}
+                          onChange={(e) => set('join_instructions', e.target.value)}
+                          placeholder="e.g. Join the voice channel called Townsquare. You’ll need a mic."
+                          aria-label="How to join"
+                        />
+                      ), 'Goes in the invite, under the link')}
+                    </>
+                  )}
+                </>
+              )}
+
+              {!form.is_online && <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {field('venue_name', 'Venue', (
                   <>
                     <Input
@@ -506,7 +619,7 @@ export default function EventDrawer({ mode }: Props) {
                     className="h-11"
                   />
                 ))}
-              </div>
+              </div>}
             </section>
 
             {/* TICKETS */}
@@ -523,7 +636,7 @@ export default function EventDrawer({ mode }: Props) {
                         aria-label="Capacity"
                         className="h-11"
                       />
-                    ))}
+                    ), form.is_online ? `Up to ${ONLINE_MAX_SEATS} online` : undefined)}
                     {field('price', 'Price per seat (₹)', (
                       <NumberInput
                         value={form.price ?? null}
@@ -710,6 +823,7 @@ export default function EventDrawer({ mode }: Props) {
                   ? 'This event has no description, choices or notes, so the bot can only give its date, place and price.'
                   : 'The bot and AI assistants already know the date, place, price and spots left.',
               )}
+              {linkWarning(form.llm_notes, 'Anyone who messages the bot')}
               {mode === 'edit' && id && <BotEventPreview eventId={id} unsaved={dirty} />}
 
               {mode === 'edit' && id && tournamentsLoaded && (
@@ -809,6 +923,45 @@ export default function EventDrawer({ mode }: Props) {
           </div>
         )}
       </FormDrawer>
+
+      <Dialog open={!!askInvites} onOpenChange={(o) => { if (!o) setAskInvites(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {askInvites?.invite.people
+                ? `Email ${peopleCount(askInvites.invite.people)}?`
+                : 'Some people can’t be invited'}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="text-[14px] text-[#5E574C] space-y-2 leading-relaxed">
+            {!!askInvites?.invite.people && (
+              <p>
+                {initial.is_online
+                  ? 'Everyone confirmed gets an updated calendar invite from Google with these changes.'
+                  : 'This event is moving online. Everyone confirmed gets a calendar invite from Google.'}
+                {!form.join_url?.trim() && ' There’s no joining link yet, so the invite will say it’s coming.'}
+              </p>
+            )}
+            {!!askInvites?.invite.missing_email.length && (
+              <p className="text-[#78350F] font-medium">
+                No email saved for {askInvites.invite.missing_email.map((b) => b.name).join(', ')}. Add one on their booking, or they won’t get the link.
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAskInvites(null)}>Go back</Button>
+            <Button
+              onClick={() => {
+                const publishOverride = askInvites?.publishOverride;
+                setAskInvites(null);
+                save(publishOverride, true);
+              }}
+            >
+              {askInvites?.invite.people ? 'Save and send' : 'Save anyway'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={askDelete} onOpenChange={(o) => { if (!o && !deleting) setAskDelete(false); }}>
         <DialogContent>

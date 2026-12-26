@@ -698,7 +698,7 @@ export async function loadTournamentDetail(
 ): Promise<TournamentDetailPayload | null> {
   const { data: rawTournament, error: tournamentError } = await supabase
     .from('tournaments')
-    .select('*, event:events(id, name, date, end_date, is_all_day, ends_at, venue_name, venue_area, is_published)')
+    .select('*, event:events(id, name, date, end_date, is_all_day, ends_at, is_online, venue_name, venue_area, is_published)')
     .eq('id', tournamentId)
     .maybeSingle();
 
@@ -981,7 +981,7 @@ export async function handleListTournaments(url: URL, env: Env): Promise<Respons
 
   let query = supabase
     .from('tournaments')
-    .select('*, event:events(id, name, date, end_date, is_all_day, ends_at, venue_name, venue_area, is_published)')
+    .select('*, event:events(id, name, date, end_date, is_all_day, ends_at, is_online, venue_name, venue_area, is_published)')
     .order('created_at', { ascending: false });
 
   if (eventId) query = query.eq('event_id', eventId);

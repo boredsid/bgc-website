@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { bangaloreDayKey, formatEventDateLabel, formatEventTimeLabel, isHappeningNow, isMultiDay } from '../lib/event-date';
+import { eventPlace } from '../lib/event-place';
 import type { Event, EventSpots } from '../lib/types';
 
 const WORKER_URL = import.meta.env.PUBLIC_WORKER_URL;
@@ -139,7 +140,7 @@ export default function UpcomingEventBanner() {
           {event.name}
         </h2>
         <p className="mt-3 text-[#1A1A1A]/80 text-base md:text-lg">
-          {event.venue_area} · {time}
+          {event.is_online ? eventPlace(event) : event.venue_area} · {time}
           {event.externally_managed ? ' · Registration managed by partner' : ` · ₹${event.price}`}
         </p>
 

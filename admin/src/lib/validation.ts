@@ -1,3 +1,5 @@
+import { ONLINE_MAX_SEATS } from './onlineEvent';
+
 export type ValidationErrors = Record<string, string | undefined>;
 
 const PHONE_REGEX = /^\d{10}$/;
@@ -27,6 +29,19 @@ interface EventInput {
   externally_managed?: boolean | null;
   external_registration_url?: string | null;
   google_photos_url?: string | null;
+  is_online?: boolean | null;
+  join_url?: string | null;
+}
+
+// The worker has the final say (readOnlineFields in worker/src/admin/events.ts).
+function joinUrlError(raw: string): string | null {
+  const value = raw.trim();
+  if (/^http:\/\//i.test(value)) return 'Use a link that starts with https://.';
+  try {
+    const url = new URL(/^https:\/\//i.test(value) ? value : `https://${value}`);
+    if (!/\s/.test(value) && url.protocol === 'https:' && url.hostname.includes('.')) return null;
+  } catch { /* explained below */ }
+  return 'Paste the whole link, like https://discord.gg/abc123.';
 }
 
 // Mirrors normalizeGooglePhotosUrl in worker/src/google-photos.ts, which has the
@@ -80,7 +95,14 @@ export function validateEvent(e: EventInput): ValidationErrors {
     }
   } else {
     if (e.capacity == null || e.capacity < 1) errs.capacity = 'Capacity must be at least 1.';
+    else if (e.is_online && e.capacity > ONLINE_MAX_SEATS) {
+      errs.capacity = `Online events can have up to ${ONLINE_MAX_SEATS} seats, because Google Calendar allows ${ONLINE_MAX_SEATS} guests.`;
+    }
     if (e.price != null && e.price < 0) errs.price = 'Price cannot be negative.';
+  }
+  if (e.is_online && !e.externally_managed && e.join_url?.trim()) {
+    const linkError = joinUrlError(e.join_url);
+    if (linkError) errs.join_url = linkError;
   }
   if (e.google_photos_url?.trim()) {
     const photosError = googlePhotosUrlError(e.google_photos_url);
@@ -151,6 +173,8 @@ interface RegistrationInput {
   seats?: number;
   total_amount?: number;
   payment_status?: 'pending' | 'confirmed' | 'cancelled';
+  /** Online events send the joining link by email. */
+  email_required?: boolean;
 }
 export function validateRegistration(r: RegistrationInput): ValidationErrors {
   const errs: ValidationErrors = {};
@@ -158,6 +182,9 @@ export function validateRegistration(r: RegistrationInput): ValidationErrors {
   const phoneDigits = parsePhone(r.phone || '');
   if (!PHONE_REGEX.test(phoneDigits)) errs.phone = 'Phone must be 10 digits.';
   if (r.email && !EMAIL_REGEX.test(r.email)) errs.email = 'Please enter a valid email.';
+  if (r.email_required && !r.email?.trim() && r.payment_status !== 'cancelled') {
+    errs.email = 'Add an email. This is an online event, and the joining link is sent by email.';
+  }
   if (r.seats == null || r.seats < 1) errs.seats = 'Seats must be at least 1.';
   if (r.total_amount != null && r.total_amount < 0) errs.total_amount = 'Total cannot be negative.';
   return errs;

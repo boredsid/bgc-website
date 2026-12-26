@@ -1,3 +1,4 @@
+import { emailEvent } from '../event-place';
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { sanitizePhone, sanitizeEmail, sanitizeName, jsonResponse, missingRequiredAnswers } from '../validation';
@@ -60,7 +61,7 @@ export async function handleManualRegister(
   if (!phone) return jsonResponse({ error: 'Invalid phone number' }, 400);
   const name = sanitizeName(body.name || '');
   if (!name) return jsonResponse({ error: 'Invalid name' }, 400);
-  const email = body.email ? sanitizeEmail(body.email) : null;
+  let email = body.email ? sanitizeEmail(body.email) : null;
   if (body.email && !email) return jsonResponse({ error: 'Invalid email' }, 400);
   const seats = Math.floor(body.seats);
   if (seats < 1 || seats > 20) return jsonResponse({ error: 'Invalid seat count' }, 400);
@@ -95,6 +96,15 @@ export async function handleManualRegister(
       code: 'external_registration',
       external_registration_url: event.external_registration_url,
     }, 409);
+  }
+
+  // A host seat can use the address on the host's own profile.
+  if (event.is_online && !email && hostUser?.email) email = sanitizeEmail(hostUser.email);
+  if (event.is_online && !email) {
+    return jsonResponse({
+      error: 'Add an email address. This is an online event, and the joining link is sent by email.',
+      code: 'email_required',
+    }, 400);
   }
 
   const customQuestions = (event.custom_questions || []) as PricingQuestion[];
@@ -449,16 +459,12 @@ export async function handleManualRegister(
         reg.id,
         {
           to: email, name,
-          event: {
-            name: event.name, date: event.date,
-            end_date: event.end_date ?? null, is_all_day: !!event.is_all_day,
-            venue_name: event.venue_name,
-            venue_area: event.venue_area ?? null, price_includes: event.price_includes ?? null,
-          },
+          event: emailEvent(event),
           seats, total_amount: totalAmount, discount_applied: discountApplied,
           custom_questions: customForEmail as any,
           upi: { id: env.UPI_ID, payee_name: 'Board Game Company' },
           payment_url,
+          booking_confirmed: body.payment_status === 'confirmed',
         },
         env,
       )

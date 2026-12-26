@@ -1,4 +1,5 @@
 import type { Env } from '../index';
+import { randomHex, sha256Hex } from '../secret-box';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
 import { clearConnection, saveConnection } from './connection';
@@ -15,11 +16,6 @@ const CALLBACK_URL = 'https://api.boardgamecompany.in/api/instagram/oauth/callba
 /** Shown by the settings page as a plain sentence. */
 type ConnectResult = 'connected' | 'cancelled' | 'expired' | 'wrong_account' | 'failed';
 
-async function sha256Hex(text: string): Promise<string> {
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
 function config(env: Env) {
   const appId = env.INSTAGRAM_APP_ID?.trim();
   const secret = env.INSTAGRAM_APP_SECRET?.trim();
@@ -32,7 +28,7 @@ export async function handleInstagramConnect(env: Env, adminEmail: string): Prom
   const cfg = config(env);
   if (!cfg) return jsonResponse({ error: 'Instagram isn\'t set up on the server yet, so it can\'t be connected.' }, 503);
 
-  const state = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('');
+  const state = randomHex(32);
   const { error } = await getSupabase(env)
     .from('instagram_oauth_states')
     .insert({ state_hash: await sha256Hex(state), created_by: adminEmail });

@@ -22,6 +22,10 @@ export interface Event {
   ends_at: string;
   venue_name: string | null;
   venue_area: string | null;
+  is_online?: boolean;
+  /** Online events only, and only sent to full admins. */
+  join_url?: string | null;
+  join_instructions?: string | null;
   price: number;
   capacity: number;
   custom_questions: CustomQuestion[] | null;
@@ -507,6 +511,7 @@ export interface UserDetail {
       end_date: string | null;
       is_all_day: boolean;
       ends_at: string;
+      is_online?: boolean;
       venue_name: string | null;
     } | null;
   }>;
@@ -1184,6 +1189,19 @@ export interface EndingGuildMember {
   expires_at: string;
 }
 
+export interface NeedsYouOnlineEvents {
+  /** Invites have stopped while an online event is coming up. */
+  calendar_disconnected: boolean;
+  events: Array<{
+    event_id: string;
+    event_name: string;
+    event_date: string;
+    problem: 'no_link' | 'invites_failing';
+    seats: number;
+    detail: string | null;
+  }>;
+}
+
 export interface NeedsYouInstagramChats {
   count: number;
   oldest_since: string;
@@ -1204,6 +1222,8 @@ export interface AdminSummaryResponse {
     drop_off_groups: NeedsYouDropOffGroup[];
     /** Instagram chats the bot left for a person. Null when nobody is waiting. */
     instagram_chats?: NeedsYouInstagramChats | null;
+    /** Online events people couldn't join as things stand. Null when all is well. */
+    online_events?: NeedsYouOnlineEvents | null;
     rooms: { events: number; people: number; money: number };
   };
   latest_bookings?: LatestBookingItem[];

@@ -255,7 +255,7 @@ export async function handleGetUser(id: string, env: Env): Promise<Response> {
       .limit(100),
     supabase
       .from('registrations')
-      .select('id, event_id, seats, total_amount, discount_applied, payment_status, payment_provider, cancellation_reason, razorpay_payment_id, source, is_community_host, created_at, events(id, name, date, end_date, is_all_day, ends_at, venue_name)')
+      .select('id, event_id, seats, total_amount, discount_applied, payment_status, payment_provider, cancellation_reason, razorpay_payment_id, source, is_community_host, created_at, events(id, name, date, end_date, is_all_day, ends_at, is_online, venue_name)')
       .eq('user_id', id)
       .order('created_at', { ascending: false })
       .limit(100),

@@ -65,9 +65,10 @@ const eventSchema = upcomingEvents.map((event) => {
     startDate,
     endDate,
     eventStatus: 'https://schema.org/EventScheduled',
-    eventAttendanceMode: 'https://schema.org/OfflineEventAttendanceMode',
+    eventAttendanceMode: `https://schema.org/${event.is_online ? 'Online' : 'Offline'}EventAttendanceMode`,
     url: registrationUrl,
-    location: {
+    // The joining link stays private, so the booking page stands in for it.
+    location: event.is_online ? { '@type': 'VirtualLocation', url: registrationUrl } : {
       '@type': 'Place',
       name: event.venue_name,
       address: {

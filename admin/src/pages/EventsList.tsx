@@ -9,6 +9,7 @@ import { formatEventDateLabel as formatEventDate } from '@/lib/eventDate';
 import { DateStub, FilterPills, PageHeader, SeatTrack, StatusChip } from '@/components/fr';
 import { SeatLatePayerSheet } from '@/components/fr/SeatLatePayerSheet';
 import { RefundPaymentSheet, type RefundSheetTarget } from '@/components/fr/RefundPaymentSheet';
+import { eventPlace } from '@/lib/onlineEvent';
 import type { NeedsYouLatePayment, SummaryCard } from '@/lib/types';
 import { toast } from 'sonner';
 
@@ -175,7 +176,7 @@ export default function EventsList() {
                         </div>
                         <div className="text-[15px] text-[#5E574C] truncate">
                           {formatEventDate(c.event)}
-                          {c.event.venue_name ? ` · ${c.event.venue_name}` : ''}
+                          {eventPlace(c.event) ? ` · ${eventPlace(c.event)}` : ''}
                         </div>
                       </div>
                       <ChevronRight className="h-5 w-5 text-[#5E574C] shrink-0" />
@@ -282,6 +283,13 @@ export default function EventsList() {
               </div>
               <ChevronRight className="h-5 w-5 text-[#5E574C] shrink-0" />
             </Link>
+            <Link to="/events/calendar" className="fr-row fr-row-interactive">
+              <div className="flex-1 min-w-0">
+                <div className="text-[17px] font-semibold">Calendar invites</div>
+                <div className="text-[14px] text-[#5E574C]">Google Calendar for online events</div>
+              </div>
+              <ChevronRight className="h-5 w-5 text-[#5E574C] shrink-0" />
+            </Link>
           </nav>
         </section>
       </div>
@@ -371,7 +379,7 @@ export default function EventsList() {
                               </Link>
                               <div className="text-[14px] text-[#5E574C] truncate">
                                 {formatEventDate(c.event)}
-                                {c.event.venue_name ? ` · ${c.event.venue_name}` : ''}
+                                {eventPlace(c.event) ? ` · ${eventPlace(c.event)}` : ''}
                               </div>
                             </div>
                           </div>
@@ -427,7 +435,7 @@ export default function EventsList() {
                   <h2 className="sg text-[22px] font-bold leading-snug">{selectedCard.event.name}</h2>
                   <p className="text-[14px] text-[#5E574C] mt-0.5">
                     {formatEventDate(selectedCard.event)}
-                    {selectedCard.event.venue_name ? ` · ${selectedCard.event.venue_name}` : ''}
+                    {eventPlace(selectedCard.event) ? ` · ${eventPlace(selectedCard.event)}` : ''}
                   </p>
                 </div>
                 <Link

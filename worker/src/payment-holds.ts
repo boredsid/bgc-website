@@ -1,3 +1,4 @@
+import { emailEvent } from './event-place';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Env } from './index';
 import { getSupabase } from './supabase';
@@ -144,7 +145,7 @@ export async function sendConfirmationAfterPayment(
 
     const { data: event } = await supabase
       .from('events')
-      .select('name, date, end_date, is_all_day, venue_name, venue_area, price_includes, custom_questions')
+      .select('name, date, end_date, is_all_day, is_online, venue_name, venue_area, price_includes, custom_questions')
       .eq('id', reg.event_id)
       .maybeSingle();
 
@@ -165,15 +166,7 @@ export async function sendConfirmationAfterPayment(
       {
         to: reg.email,
         name: reg.name,
-        event: {
-          name: event.name,
-          date: event.date,
-          end_date: event.end_date ?? null,
-          is_all_day: !!event.is_all_day,
-          venue_name: event.venue_name,
-          venue_area: event.venue_area ?? null,
-          price_includes: event.price_includes ?? null,
-        },
+        event: emailEvent(event),
         seats: reg.seats,
         total_amount: reg.total_amount,
         discount_applied: reg.discount_applied,
