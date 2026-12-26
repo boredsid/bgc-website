@@ -24,6 +24,8 @@ interface Details {
   instructions: string | null;
   calendar_event_id: string | null;
   content_hash: string | null;
+  /** The invite an admin chose to save without emailing (see quiet.ts). */
+  quiet_hash: string | null;
 }
 
 interface Guest { email: string; invited_at: string | null; last_error: string | null }
@@ -72,7 +74,7 @@ async function reconcile(supabase: SupabaseClient, env: Env, token: string, even
   );
   const details = await rows<Details | null>(
     supabase.from('event_online_details')
-      .select('join_url, instructions, calendar_event_id, content_hash')
+      .select('join_url, instructions, calendar_event_id, content_hash, quiet_hash')
       .eq('event_id', eventId).maybeSingle(),
     'load online details',
   );
@@ -122,7 +124,8 @@ async function reconcile(supabase: SupabaseClient, env: Env, token: string, even
     return startOver || !guest?.invited_at;
   });
   const remove = new Set(guests.map((g) => g.email).filter((email) => !wanted.has(email)));
-  const contentChanged = startOver || details.content_hash !== hash;
+  const quiet = !startOver && details.content_hash !== hash && details.quiet_hash === hash;
+  const contentChanged = startOver || (details.content_hash !== hash && !quiet);
 
   // Noted before Google is told, so a crash in between can't leave a guest we
   // don't recognise as ours. Someone already there was added by hand: not ours.
@@ -156,6 +159,9 @@ async function reconcile(supabase: SupabaseClient, env: Env, token: string, even
       attendees: attendeesWith(emails),
     }, current.etag)
     : insertEvent(token, { ...withoutNulls(body), id: calendarId, attendees: emails.map((email) => ({ email })) }));
+
+  // On its own, so anyone joining or leaving in the same pass is still emailed.
+  if (quiet) current = must(await patchEvent(token, calendarId, body, current!.etag, false));
 
   let note: string | null = null;
   const removing = [...remove].some((email) => present.has(email));
@@ -191,6 +197,13 @@ async function reconcile(supabase: SupabaseClient, env: Env, token: string, even
     supabase.from('event_online_details').update({ calendar_event_id: calendarId, content_hash: hash }).eq('event_id', eventId),
     'save calendar event',
   );
+  // Used up, unless another quiet save has replaced it meanwhile.
+  if (details.quiet_hash) {
+    await rows(
+      supabase.from('event_online_details').update({ quiet_hash: null }).eq('event_id', eventId).eq('quiet_hash', hash),
+      'clear quiet save',
+    );
+  }
 
   if (remove.size) {
     await rows(supabase.from('event_calendar_guests').delete().eq('event_id', eventId).in('email', [...remove]), 'remove guests');

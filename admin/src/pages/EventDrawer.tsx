@@ -244,7 +244,14 @@ export default function EventDrawer({ mode }: Props) {
     });
   }
 
-  async function save(publishOverride?: boolean, invitesConfirmed = false) {
+  const offerQuiet = !!askInvites?.invite.people && askInvites.invite.can_save_quietly;
+  function answerInvites(answer: 'email' | 'quiet') {
+    const publishOverride = askInvites?.publishOverride;
+    setAskInvites(null);
+    save(publishOverride, answer);
+  }
+
+  async function save(publishOverride?: boolean, invites: 'ask' | 'email' | 'quiet' = 'ask') {
     const nextPublished = publishOverride ?? !!form.is_published;
     const candidateForm = publishOverride === undefined ? form : { ...form, is_published: nextPublished };
     const candidateErrors = validateEvent(candidateForm);
@@ -264,7 +271,7 @@ export default function EventDrawer({ mode }: Props) {
       // Google emails everyone who is booked, so say who before it happens.
       const invitesChange = mode === 'edit' && online && !external && Date.parse(initial.ends_at ?? '') > Date.now()
         && (!initial.is_online || INVITE_FIELDS.some((k) => (candidateForm[k] || null) !== (initial[k] || null)));
-      if (invitesChange && !invitesConfirmed) {
+      if (invitesChange && invites === 'ask') {
         const invite = await fetchAdmin<EventInvite>(`/api/admin/events/${id}/invite`);
         if (invite.people > 0 || invite.missing_email.length > 0) {
           setAskInvites({ invite, publishOverride });
@@ -300,6 +307,7 @@ export default function EventDrawer({ mode }: Props) {
         ...(mode === 'edit'
           ? { guest_admins: !external && candidateForm.is_collaboration ? guestAdmins : [] }
           : {}),
+        ...(invites === 'quiet' ? { notify_guests: false } : {}),
       };
       if (mode === 'create') {
         const res = await fetchAdmin<{ event?: Event; warning?: string }>('/api/admin/events', {
@@ -313,7 +321,7 @@ export default function EventDrawer({ mode }: Props) {
       } else {
         const res = await fetchAdmin<{ warning?: string } | undefined>(`/api/admin/events/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
         if (res?.warning) toast.warning(res.warning);
-        toast.success(publishOverride === true ? 'Event published' : 'Event updated');
+        toast.success(invites === 'quiet' ? 'Event updated without emailing anyone' : publishOverride === true ? 'Event published' : 'Event updated');
         navigate(id ? `/events/${id}` : '/events');
       }
     } catch (err) {
@@ -942,6 +950,11 @@ export default function EventDrawer({ mode }: Props) {
                 {!form.join_url?.trim() && ' There’s no joining link yet, so the invite will say it’s coming.'}
               </p>
             )}
+            {offerQuiet && (
+              <p>
+                If you save without emailing, Google Calendar still updates for them. People who use Outlook or another calendar won’t see the change.
+              </p>
+            )}
             {!!askInvites?.invite.missing_email.length && (
               <p className="text-[#78350F] font-medium">
                 No email saved for {askInvites.invite.missing_email.map((b) => b.name).join(', ')}. Add one on their booking, or they won’t get the link.
@@ -950,13 +963,8 @@ export default function EventDrawer({ mode }: Props) {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setAskInvites(null)}>Go back</Button>
-            <Button
-              onClick={() => {
-                const publishOverride = askInvites?.publishOverride;
-                setAskInvites(null);
-                save(publishOverride, true);
-              }}
-            >
+            {offerQuiet && <Button variant="outline" onClick={() => answerInvites('quiet')}>Save without emailing</Button>}
+            <Button onClick={() => answerInvites('email')}>
               {askInvites?.invite.people ? 'Save and send' : 'Save anyway'}
             </Button>
           </DialogFooter>

@@ -2,7 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// Tests only: migration 046 in an in-memory Postgres, over just the columns of
+// Tests only: migrations 046 and 047 in an in-memory Postgres, over just the columns of
 // `events` and `registrations` that online events use.
 
 export async function openOnlineEventsDb(): Promise<PGlite> {
@@ -21,8 +21,10 @@ export async function openOnlineEventsDb(): Promise<PGlite> {
       id uuid primary key default gen_random_uuid(), event_id uuid references events(id), name text not null, email text,
       seats integer not null default 1, payment_status text not null default 'confirmed', credited_amount_inr integer default 0, custom_answers jsonb,
       created_at timestamptz default clock_timestamp());`);
-  const sql = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/046_online_events.sql', import.meta.url).href), 'utf8');
-  await db.exec(sql);
-  await db.exec(sql); // must be safe to run twice
+  for (const file of ['046_online_events.sql', '047_quiet_invite_updates.sql']) {
+    const sql = readFileSync(fileURLToPath(new URL(`../../../supabase/migrations/${file}`, import.meta.url).href), 'utf8');
+    await db.exec(sql);
+    await db.exec(sql); // must be safe to run twice
+  }
   return db;
 }

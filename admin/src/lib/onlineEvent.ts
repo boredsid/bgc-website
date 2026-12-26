@@ -4,6 +4,8 @@ export interface EventInvite {
   join_url: string | null;
   instructions: string | null;
   needs_sync: boolean;
+  /** Whether a change can be saved without Google emailing everyone. */
+  can_save_quietly: boolean;
   last_synced_at: string | null;
   last_error: string | null;
   /** One invite per address, however many bookings share it. */
