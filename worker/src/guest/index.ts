@@ -29,7 +29,7 @@ async function leadEventId(id: string, env: Env): Promise<string | null> {
 
 async function guestWhoami(env: Env, guest: GuestCtx): Promise<Response> {
   const supabase = getSupabase(env);
-  const { data } = await supabase.from('events').select('id, name, date').in('id', guest.eventIds);
+  const { data } = await supabase.from('events').select('id, name, date, is_online').in('id', guest.eventIds);
   return jsonResponse({ email: guest.email, role: 'guest', events: data || [] });
 }
 

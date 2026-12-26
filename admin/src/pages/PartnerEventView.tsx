@@ -15,6 +15,7 @@ import { fetchAdmin, showApiError } from '@/lib/api';
 import { useRevalidate } from '@/lib/revalidate';
 import { useWhoAmI } from '@/lib/whoami';
 import { formatEventDateLabel } from '@/lib/eventDate';
+import { eventPlace } from '@/lib/onlineEvent';
 import type { Event, Registration } from '@/lib/types';
 
 export default function PartnerEventView() {
@@ -124,7 +125,7 @@ export default function PartnerEventView() {
           </h1>
           <p className="text-sm text-[#5E574C] mt-0.5">
             {formatEventDateLabel(event)}
-            {event.venue_name ? ` · ${event.venue_name}` : ''}
+            {eventPlace(event) ? ` · ${eventPlace(event)}` : ''}
           </p>
         </div>
       </div>

@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { getSource } from '../lib/source';
 import { formatEventDateLabel, formatEventWhen } from '../lib/event-date';
+import { eventPlace } from '../lib/event-place';
 import type {
   Event,
   PhoneLookupResponse,
@@ -394,7 +395,7 @@ export default function RegistrationForm() {
         <div className="mb-6 pb-6" style={{ borderBottom: '3px solid #1A1A1A' }}>
           <h1 className="font-heading text-2xl font-bold">{event.name}</h1>
           <p className="text-[#1A1A1A]/70 text-sm mt-1">
-            {formatEventWhen(event)} · {event.venue_name}, {event.venue_area}
+            {formatEventWhen(event)} · {eventPlace(event)}
           </p>
         </div>
         <div className="card-brutal p-6 text-center" style={{ background: '#A8E6CF' }}>
@@ -932,7 +933,7 @@ export default function RegistrationForm() {
           {formatEventDateLabel(event, 'long')}.
         </p>
         <p className="text-sm text-[#1A1A1A]/70">
-          {event.venue_name}, {event.venue_area}
+          {eventPlace(event)}
         </p>
         {receipt && (
           <div
@@ -953,6 +954,12 @@ export default function RegistrationForm() {
         {registrationId && !receipt && (
           <p className="text-xs text-[#1A1A1A]/60 mt-3">
             A confirmation email is on its way to <strong>{email}</strong>.
+          </p>
+        )}
+        {event.is_online && (
+          <p className="text-sm text-[#1A1A1A]/85 mt-4 max-w-sm mx-auto">
+            Your joining link comes in a Google Calendar invite from <strong>hello@boardgamecompany.in</strong>, sent
+            to <strong className="break-words">{email}</strong> once your booking is confirmed. Check spam if you don't see it.
           </p>
         )}
         <a
@@ -985,7 +992,7 @@ export default function RegistrationForm() {
       <div className="mb-6 pb-6" style={{ borderBottom: '3px solid #1A1A1A' }}>
         <h1 className="font-heading text-2xl font-bold">{event.name}</h1>
         <p className="text-[#1A1A1A]/70 text-sm mt-1">
-          {formatEventWhen(event)} · {event.venue_name}, {event.venue_area}
+          {formatEventWhen(event)} · {eventPlace(event)}
         </p>
         <div className="flex items-center gap-3 mt-3">
           <span className="font-heading font-bold text-lg">₹{seatPrice} / person</span>
@@ -1287,7 +1294,13 @@ export default function RegistrationForm() {
                   placeholder="your@email.com"
                   required
                   className="input-brutal"
+                  aria-describedby={event.is_online ? 'online-email-note' : undefined}
                 />
+                {event.is_online && (
+                  <p id="online-email-note" className="text-xs text-[#1A1A1A]/70 mt-2">
+                    We'll send the joining link here as a Google Calendar invite, so please check it's right. Coming with others? Share the link with them.
+                  </p>
+                )}
               </div>
 
               <div className="mb-5">

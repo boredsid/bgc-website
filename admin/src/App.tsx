@@ -16,6 +16,7 @@ import TournamentsList from './pages/TournamentsList';
 import CreateTournamentDrawer from './pages/CreateTournamentDrawer';
 import TournamentDetail from './pages/TournamentDetail';
 import Corporate from './pages/Corporate';
+import CalendarSettings from './pages/CalendarSettings';
 import CorporateEnquiries from './pages/CorporateEnquiries';
 import InstagramInbox from './pages/InstagramInbox';
 import InstagramAnswers from './pages/InstagramAnswers';
@@ -88,6 +89,7 @@ function AdminRoutes() {
         <Route path="/events/past" element={<PastEventsList />} />
         <Route path="/events/corporate" element={<Corporate />} />
         <Route path="/events/corporate/enquiries" element={<CorporateEnquiries />} />
+        <Route path="/events/calendar" element={<CalendarSettings />} />
         <Route path="/events/tournaments" element={<TournamentsList />} />
         <Route path="/events/tournaments/new" element={<><TournamentsList /><CreateTournamentDrawer /></>} />
         <Route path="/events/tournaments/:id" element={<TournamentDetail />} />

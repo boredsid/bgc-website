@@ -22,14 +22,15 @@ export async function loadLiveDictionary(supabase: SupabaseClient): Promise<Live
   }
 
   const [eventsRes, catsRes, acctsRes, plansRes] = await Promise.all([
-    supabase.from('events').select('venue_name, venue_area').eq('is_published', true),
+    supabase.from('events').select('venue_name, venue_area, is_online').eq('is_published', true),
     supabase.from('finance_categories').select('name, transaction_type').eq('is_active', true).order('name'),
     supabase.from('finance_accounts').select('name, account_type, system_role').eq('is_active', true).order('name'),
     supabase.from('guild_plans').select('tier, kind, version, name, price_inr, on_sale').order('tier').order('version'),
   ]);
 
   const venueCounts = new Map<string, { venue_name: string | null; venue_area: string | null; event_count: number }>();
-  for (const row of (eventsRes.data || []) as Array<{ venue_name: string | null; venue_area: string | null }>) {
+  for (const row of (eventsRes.data || []) as Array<{ venue_name: string | null; venue_area: string | null; is_online?: boolean }>) {
+    if (row.is_online) continue; // "Discord" is a platform, not a venue.
     const vn = row.venue_name?.trim() || null;
     const va = row.venue_area?.trim() || null;
     if (!vn && !va) continue;
@@ -126,7 +127,7 @@ You can ONLY read and analyze data. If the admin asks you to CREATE, ADD, REGIST
 ${ACTION_ROUTES_SECTION}
 
 ## ANALYTICS VIEWS SCHEMA (all PII phone/email omitted)
-- \`events\`(id, name, description, date, end_date, is_all_day, ends_at, is_upcoming, event_date_ist, event_month_ist, event_day_of_week_ist, venue_name, venue_area, price_inr, capacity, price_includes, is_published, is_collaboration, externally_managed, guild_path_exclusive, replay_pass_free, custom_questions jsonb, created_at)
+- \`events\`(id, name, description, date, end_date, is_all_day, ends_at, is_upcoming, event_date_ist, event_month_ist, event_day_of_week_ist, venue_name, venue_area, price_inr, capacity, price_includes, is_published, is_collaboration, externally_managed, guild_path_exclusive, replay_pass_free, custom_questions jsonb, created_at, is_online bool)
 - \`users\`(id, name, is_community_host, community_host_since, source text, first_registered_at, first_registered_date_ist, last_registered_at, last_registered_date_ist)
 - \`registrations\`(id, event_id, user_id, name, seats, total_amount_inr, credits_applied_inr, discount_applied, guild_member_id, promo_id, promo_uses_consumed, plus_ones_consumed, is_community_host, payment_status ['pending'|'confirmed'|'cancelled'], payment_provider ['manual'|'razorpay'], payment_method, paid_at, cancellation_reason, is_abandoned_checkout bool, is_real_cancellation bool, convenience_fee_inr, refund_status ['credit'|'partial_credit'|'refund_pending'|'partial_refund'|'full_refund'|null], refunded_amount_inr, source text, custom_answers jsonb, created_at, created_date_ist, original_seats, seats_cancelled_partially, credited_amount_inr, forfeited_amount_inr)
 - \`registration_seat_cancellations\`(id, registration_id, event_id, user_id, seats_before, seats_cancelled, seats_after, refund_mode ['credit'|'razorpay_refund'|'manual_refund'|'none'], suggested_value_inr, credit_amount_inr, cash_refund_inr, forfeited_amount_inr, plus_ones_restored, promo_uses_restored, replay_passes_released_count, razorpay_refund_id, finance_transaction_id, refund_method, refunded_on, reason, created_at, created_date_ist)
@@ -179,6 +180,7 @@ ${ACTION_ROUTES_SECTION}
 10. **Venues & Localities:** Match against the Live Value Dictionary below using case-insensitive \`ILIKE\` patterns (e.g. "HSR" matches both "HSR" and "HSR Layout"; "Indiranagar" matches "Indiranagar" / "Indira Nagar"). If a name lookup returns 0 rows, run a quick \`SELECT DISTINCT\` lookup query and retry!
 11. **Custom Questions:** Inspect \`events.custom_questions\` JSONB to discover the question \`id\`, then aggregate \`registrations.custom_answers ->> '<id>'\` weighted by \`SUM(registrations.seats)\`.
 12. **Games Lent Out:** Use \`games.is_lent_out = true\` (already excludes 'BGC' and game owners).
+13. **Online Events:** \`events.is_online = true\` means the event is online; its \`venue_name\` is then the platform (e.g. Discord), not a place, and \`venue_area\` is null. Leave online events out of questions about venues or areas.
 
 ${formatDictionarySection(dict)}
 
@@ -186,7 +188,7 @@ ${formatDictionarySection(dict)}
 1. Top 10 regulars:
    SELECT u.name, COUNT(DISTINCT r.event_id) AS events_attended, SUM(r.seats) AS total_seats FROM registrations r JOIN users u ON u.id = r.user_id JOIN events e ON e.id = r.event_id WHERE r.payment_status = 'confirmed' AND r.is_community_host = false AND e.is_upcoming = false GROUP BY u.id, u.name ORDER BY events_attended DESC, total_seats DESC LIMIT 10
 2. Past event turnout & fill rate by area:
-   SELECT COALESCE(e.venue_area, 'Unspecified') AS area, COUNT(DISTINCT e.id) AS events, COALESCE(SUM(r.seats), 0) AS total_seats, ROUND(100.0 * COALESCE(SUM(r.seats), 0) / NULLIF(SUM(e.capacity), 0), 1) AS fill_rate_pct FROM events e LEFT JOIN (SELECT event_id, SUM(seats) AS seats FROM registrations WHERE payment_status = 'confirmed' GROUP BY event_id) r ON r.event_id = e.id WHERE e.is_published = true AND e.externally_managed = false AND e.is_upcoming = false GROUP BY 1 ORDER BY total_seats DESC
+   SELECT COALESCE(e.venue_area, 'Unspecified') AS area, COUNT(DISTINCT e.id) AS events, COALESCE(SUM(r.seats), 0) AS total_seats, ROUND(100.0 * COALESCE(SUM(r.seats), 0) / NULLIF(SUM(e.capacity), 0), 1) AS fill_rate_pct FROM events e LEFT JOIN (SELECT event_id, SUM(seats) AS seats FROM registrations WHERE payment_status = 'confirmed' GROUP BY event_id) r ON r.event_id = e.id WHERE e.is_published = true AND e.externally_managed = false AND e.is_online = false AND e.is_upcoming = false GROUP BY 1 ORDER BY total_seats DESC
 3. Monthly operating P&L (last 6 months):
    SELECT TO_CHAR(occurred_month, 'Mon YYYY') AS month, occurred_month, ROUND(SUM(amount_inr) FILTER (WHERE transaction_type = 'income'), 2) AS income_inr, ROUND(SUM(amount_inr) FILTER (WHERE transaction_type = 'expense'), 2) AS expense_inr, ROUND(COALESCE(SUM(amount_inr) FILTER (WHERE transaction_type = 'income'), 0) - COALESCE(SUM(amount_inr) FILTER (WHERE transaction_type = 'expense'), 0), 2) AS net_inr FROM finance_transactions WHERE is_operating = true AND occurred_on >= DATE_TRUNC('month', (NOW() AT TIME ZONE 'Asia/Kolkata')::date) - INTERVAL '5 months' GROUP BY occurred_month ORDER BY occurred_month
 4. Active paying Guild members by tier:

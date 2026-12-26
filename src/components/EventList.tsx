@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { formatEventDateLabel, formatEventTimeLabel } from '../lib/event-date';
+import { eventPlace } from '../lib/event-place';
 import type { Event } from '../lib/types';
 
 const WORKER_URL = import.meta.env.PUBLIC_WORKER_URL;
@@ -224,6 +225,11 @@ function EventCard({ event, past = false }: { event: EventWithSpots; past?: bool
               🎟️ Free with REPLAY Pass
             </span>
           )}
+          {event.is_online && (
+            <span className="pill" style={{ fontSize: '0.7rem', padding: '6px 12px', textTransform: 'uppercase', letterSpacing: '0.08em', background: '#A8E6CF', color: '#1A1A1A', border: '2px solid #1A1A1A' }}>
+              Online
+            </span>
+          )}
           {featured && (
             <span
               className="pill pill-black"
@@ -253,7 +259,7 @@ function EventCard({ event, past = false }: { event: EventWithSpots; past?: bool
       <div className="flex-1 flex flex-col gap-2.5 px-5 pt-5 pb-5">
         <h3 className="font-heading font-bold text-lg leading-tight">{event.name}</h3>
         <p className="text-sm text-[#1A1A1A]/70 leading-snug">
-          📍 {event.venue_name}, {event.venue_area}
+          {event.is_online ? '💻' : '📍'} {eventPlace(event)}
         </p>
         <p className="text-sm text-[#1A1A1A]/70">🕐 {time}</p>
         {event.description && (

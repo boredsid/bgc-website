@@ -299,11 +299,12 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
   ).length;
 
   const errors: ValidationErrors = useMemo(() => {
-    const base = validateManualRegistration({ event_id: eventId, name, phone, email, seats });
+    const base = validateManualRegistration({ event_id: eventId, name, phone, email, seats, email_required: !!event?.is_online });
     if (!isHostMode) return base;
 
     const out: ValidationErrors = { event_id: base.event_id, seats: base.seats };
     if (!hostId) out.host_id = 'Please pick a community host.';
+    else if (event?.is_online && base.email) out.host_id = 'This host has no email. Add one on their People page first, because the joining link is sent by email.';
     for (const q of customQuestions) {
       if (!q.required) continue;
       const a = customAnswers[q.id];
@@ -312,7 +313,7 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
     }
     for (const k of Object.keys(out)) if (!out[k]) delete out[k];
     return out;
-  }, [eventId, name, phone, email, seats, isHostMode, hostId, customQuestions, customAnswers]);
+  }, [eventId, event?.is_online, name, phone, email, seats, isHostMode, hostId, customQuestions, customAnswers]);
   const errorCount = Object.keys(errors).length;
 
   const dirty =
@@ -575,7 +576,7 @@ export default function ManualRegistrationDrawer({ mode = 'manual' }: Props) {
             {field('name', 'Name', (
               <Input value={name} onChange={(e) => setName(e.target.value)} className="h-11" />
             ))}
-            {field('email', 'Email (optional)', (
+            {field('email', event?.is_online ? 'Email' : 'Email (optional)', (
               <Input value={email} onChange={(e) => setEmail(e.target.value)} className="h-11" />
             ))}
           </div>

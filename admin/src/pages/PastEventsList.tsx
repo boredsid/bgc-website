@@ -5,6 +5,7 @@ import { fetchAdmin, showApiError } from '@/lib/api';
 import { useRevalidate } from '@/lib/revalidate';
 import { formatEventDateLabel as formatEventDate } from '@/lib/eventDate';
 import { DateStub, PageHeader, StatusChip } from '@/components/fr';
+import { eventPlace } from '@/lib/onlineEvent';
 import type { Event } from '@/lib/types';
 
 export default function PastEventsList() {
@@ -72,7 +73,7 @@ export default function PastEventsList() {
                 <div className="text-[16px] font-semibold truncate">{ev.name}</div>
                 <div className="text-[14px] text-[#5E574C] truncate">
                   {formatEventDate(ev)}
-                  {ev.venue_name ? ` · ${ev.venue_name}` : ''}
+                  {eventPlace(ev) ? ` · ${eventPlace(ev)}` : ''}
                 </div>
               </div>
               {ev.google_photos_url && (

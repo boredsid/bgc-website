@@ -16,7 +16,9 @@ import {
 } from '@/lib/leadSteps';
 import { DateStub, FilterPills, LeadDetailSheet, PageHeader, SeatTrack, StatusChip, type MatchedLeadUser } from '@/components/fr';
 import { NeedsYouSection } from '@/components/fr/NeedsYouSection';
+import { OnlineInviteCard } from '@/components/OnlineInviteCard';
 import { RelativeDate } from '@/components/RelativeDate';
+import { eventPlace } from '@/lib/onlineEvent';
 import type {
   Event,
   FinanceTransaction,
@@ -255,7 +257,7 @@ export default function EventDetail() {
           subtitle={
             <>
               {formatEventDate(event)}
-              {event.venue_name ? ` · ${event.venue_name}` : ''}
+              {eventPlace(event) ? ` · ${eventPlace(event)}` : ''}
               {!event.externally_managed ? ` · ${event.price > 0 ? formatINR(event.price) : 'Free'}` : ''}
             </>
           }
@@ -267,6 +269,7 @@ export default function EventDetail() {
           </StatusChip>
           {primaryTournament && <StatusChip tone="teal">Tournament</StatusChip>}
           {event.guild_path_exclusive && <StatusChip tone="neutral">Guild only</StatusChip>}
+          {event.is_online && <StatusChip tone="teal">Online</StatusChip>}
         </div>
 
         {/* Seat track + Paid so far */}
@@ -287,6 +290,8 @@ export default function EventDetail() {
             <span className="sg text-[20px] font-bold">{formatINR(paidSoFar)}</span>
           </div>
         </div>
+
+        {event.is_online && !event.externally_managed && <OnlineInviteCard eventId={event.id} isPast={isPastEvent} />}
 
         {/* Needs you on this event */}
         {eventLatePayments.length > 0 && (
@@ -406,12 +411,13 @@ export default function EventDetail() {
               <StatusChip tone={event.is_published ? 'confirmed' : 'draft'}>
                 {event.is_published ? 'On the website' : 'Draft'}
               </StatusChip>
+              {event.is_online && <StatusChip tone="teal">Online</StatusChip>}
             </>
           }
           subtitle={
             <>
               {formatEventDate(event)}
-              {event.venue_name ? ` · ${event.venue_name}` : ''}
+              {eventPlace(event) ? ` · ${eventPlace(event)}` : ''}
               {!event.externally_managed ? ` · ${event.price > 0 ? `${formatINR(event.price)} a seat` : 'Free'} · ${event.capacity} seats` : ' · Partner managed'}
             </>
           }
@@ -494,6 +500,8 @@ export default function EventDetail() {
                   )}
                 </div>
               )}
+
+              {event.is_online && !event.externally_managed && <OnlineInviteCard eventId={event.id} isPast={isPastEvent} />}
 
               {eventLatePayments.length > 0 && (
                 <NeedsYouSection

@@ -1,3 +1,4 @@
+import { emailEvent } from '../event-place';
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
@@ -86,7 +87,7 @@ export async function createPaymentLinkForEntity(
 
     const { data: event } = await supabase
       .from('events')
-      .select('id, name, date, end_date, is_all_day, venue_name, venue_area, price_includes, custom_questions')
+      .select('id, name, date, end_date, is_all_day, is_online, venue_name, venue_area, price_includes, custom_questions')
       .eq('id', reg.event_id)
       .single();
 
@@ -154,15 +155,7 @@ export async function createPaymentLinkForEntity(
           {
             to: reg.email,
             name: reg.name,
-            event: {
-              name: event.name,
-              date: event.date,
-              end_date: event.end_date ?? null,
-              is_all_day: !!event.is_all_day,
-              venue_name: event.venue_name,
-              venue_area: event.venue_area ?? null,
-              price_includes: event.price_includes ?? null,
-            },
+            event: emailEvent(event),
             seats: reg.seats,
             total_amount: reg.total_amount,
             discount_applied: reg.discount_applied,

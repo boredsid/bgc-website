@@ -1,6 +1,6 @@
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
-import { jsonResponse } from '../validation';
+import { jsonResponse, sanitizeEmail } from '../validation';
 import { getUserBalance, recordCreditEvent } from '../credits';
 import { consumePromoUses, type ActivePromo } from '../promos';
 import { currentBangaloreDate } from '../finance-date';
@@ -163,7 +163,7 @@ export async function handleUpdateRegistration(
 
   const { data: prior, error: priorError } = await supabase
     .from('registrations')
-    .select('id, user_id, seats, payment_status, payment_provider, razorpay_payment_id, total_amount, credits_applied, credited_amount_inr, forfeited_amount_paise, refunded_amount_paise, refund_status, promo_id, promo_uses_consumed, payment_account_id, paid_at, payment_method')
+    .select('id, event_id, email, user_id, seats, payment_status, payment_provider, razorpay_payment_id, total_amount, credits_applied, credited_amount_inr, forfeited_amount_paise, refunded_amount_paise, refund_status, promo_id, promo_uses_consumed, payment_account_id, paid_at, payment_method, events(is_online)')
     .eq('id', id)
     .maybeSingle();
   if (priorError) return jsonResponse({ error: 'Failed to load registration' }, 500);
@@ -206,6 +206,22 @@ export async function handleUpdateRegistration(
     }
   }
 
+  // An online event's joining link goes out by email, so a live booking needs one.
+  if ((newStatus ?? prior.payment_status) !== 'cancelled' && ('email' in payload || 'event_id' in payload || newStatus)) {
+    let isOnline = (prior.events as { is_online?: boolean } | null | undefined)?.is_online === true;
+    if (typeof payload.event_id === 'string' && payload.event_id !== prior.event_id) {
+      const { data: event } = await supabase.from('events').select('is_online').eq('id', payload.event_id).maybeSingle();
+      isOnline = event?.is_online === true;
+    }
+    const nextEmail = 'email' in payload ? payload.email : prior.email;
+    if (isOnline && (typeof nextEmail !== 'string' || !sanitizeEmail(nextEmail))) {
+      return jsonResponse({
+        error: 'Add a valid email address. This is an online event, and the joining link is sent by email.',
+        code: 'email_required',
+      }, 400);
+    }
+  }
+
   // Unified cancellation path: if transitioning to cancelled from pending or confirmed,
   // apply any non-status edits first and delegate cancellation side effects to cancelRegistrationCore.
   if (newStatus === 'cancelled' && prior.payment_status !== 'cancelled') {
@@ -221,7 +237,7 @@ export async function handleUpdateRegistration(
     });
     if (!cancelRes.ok) return jsonResponse(cancelRes.body, cancelRes.status);
     const { data: refreshed } = await supabase.from('registrations').select('*').eq('id', id).maybeSingle();
-    return jsonResponse({ registration: refreshed ?? { ...prior, ...payload, payment_status: 'cancelled' } });
+    return jsonResponse({ registration: refreshed ?? { ...prior, events: undefined, ...payload, payment_status: 'cancelled' } });
   }
 
   const transitioningToConfirmed = newStatus === 'confirmed' && prior.payment_status === 'cancelled';

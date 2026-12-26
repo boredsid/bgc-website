@@ -1,3 +1,4 @@
+import { emailEvent } from './event-place';
 import type { Env } from './index';
 import { getSupabase } from './supabase';
 import { sanitizePhone, sanitizeEmail, sanitizeName, sanitizeSource, jsonResponse } from './validation';
@@ -483,15 +484,7 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
             {
               to: email,
               name,
-              event: {
-                name: event.name,
-                date: event.date,
-                end_date: event.end_date ?? null,
-                is_all_day: !!event.is_all_day,
-                venue_name: event.venue_name,
-                venue_area: event.venue_area ?? null,
-                price_includes: event.price_includes ?? null,
-              },
+              event: emailEvent(event),
               seats,
               total_amount: totalAmount,
               discount_applied: discountApplied,
@@ -626,15 +619,7 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
       {
         to: email,
         name,
-        event: {
-          name: event.name,
-          date: event.date,
-          end_date: event.end_date ?? null,
-          is_all_day: !!event.is_all_day,
-          venue_name: event.venue_name,
-          venue_area: event.venue_area ?? null,
-          price_includes: event.price_includes ?? null,
-        },
+        event: emailEvent(event),
         seats,
         total_amount: totalAmount,
         discount_applied: discountApplied,
@@ -644,6 +629,7 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
           payee_name: 'Board Game Company',
         },
         payment_url,
+        booking_confirmed: paymentStatus === 'confirmed',
       },
       env
     )

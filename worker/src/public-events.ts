@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { eventPlace } from './event-place';
 
 // Upcoming published events as anyone may see them, with live spots. Shared by
 // MCP's list_events and the Instagram bot.
@@ -20,6 +21,10 @@ export interface PublicEventChoice {
   options: PublicEventOption[];
 }
 
+/** For anything that answers questions about events. The link itself is never public. */
+export const ONLINE_JOINING_NOTE =
+  'This event is online. The joining link comes in a Google Calendar invite from hello@boardgamecompany.in, sent to the email on the booking once it is confirmed. The link cannot be shared any other way.';
+
 export interface PublicEvent {
   id: string;
   name: string;
@@ -27,6 +32,8 @@ export interface PublicEvent {
   date: string;
   end_date: string | null;
   is_all_day: boolean;
+  is_online: boolean;
+  /** "Zolives, Indiranagar", or "Online · Discord". */
   venue: string;
   price: number;
   price_includes: string | null;
@@ -68,7 +75,7 @@ export async function loadUpcomingEvents(
 ): Promise<Loaded<PublicEvent[]>> {
   const { data: events, error } = await supabase
     .from('events')
-    .select('id, name, description, date, end_date, is_all_day, ends_at, venue_name, venue_area, price, price_includes, capacity, guild_path_exclusive, replay_pass_free, custom_questions, llm_notes, externally_managed, external_registration_url')
+    .select('id, name, description, date, end_date, is_all_day, ends_at, is_online, venue_name, venue_area, price, price_includes, capacity, guild_path_exclusive, replay_pass_free, custom_questions, llm_notes, externally_managed, external_registration_url')
     .eq('is_published', true)
     // ends_at is 23:59:59 IST of the event's last day, so comparing the
     // exact instant keeps today's events listed until Bangalore midnight.
@@ -105,7 +112,8 @@ export async function loadUpcomingEvents(
         date: e.date,
         end_date: e.end_date,
         is_all_day: e.is_all_day,
-        venue: [e.venue_name, e.venue_area].filter(Boolean).join(', '),
+        is_online: !!e.is_online,
+        venue: eventPlace(e),
         price: e.price,
         price_includes: e.price_includes,
         spots_remaining: Math.max(0, e.capacity - taken),

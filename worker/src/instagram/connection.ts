@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Env } from '../index';
+import { seal, unseal } from '../secret-box';
 import { raiseAlert } from './alerts';
 import { refreshToken, type LongLivedToken } from './graph';
 
@@ -12,26 +13,10 @@ const DAY_MS = 86_400_000;
 const REFRESH_AFTER_DAYS = 7;
 const WARN_UNDER_DAYS = 14;
 
-const toBase64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
-const fromBase64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+export const encryptToken = (token: string, env: Env) => seal(token, env.INSTAGRAM_TOKEN_KEY, 'INSTAGRAM_TOKEN_KEY');
 
-async function tokenKey(env: Env): Promise<CryptoKey> {
-  const secret = (env.INSTAGRAM_TOKEN_KEY ?? '').trim();
-  if (secret.length < 32) throw new Error('INSTAGRAM_TOKEN_KEY is missing or shorter than 32 characters');
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));
-  return crypto.subtle.importKey('raw', hash, 'AES-GCM', false, ['encrypt', 'decrypt']);
-}
-
-export async function encryptToken(token: string, env: Env): Promise<{ ciphertext: string; iv: string }> {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await tokenKey(env), new TextEncoder().encode(token));
-  return { ciphertext: toBase64(new Uint8Array(data)), iv: toBase64(iv) };
-}
-
-export async function decryptToken(ciphertext: string, iv: string, env: Env): Promise<string> {
-  const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64(iv) }, await tokenKey(env), fromBase64(ciphertext));
-  return new TextDecoder().decode(data);
-}
+const decryptToken = (ciphertext: string, iv: string, env: Env) =>
+  unseal({ ciphertext, iv }, env.INSTAGRAM_TOKEN_KEY, 'INSTAGRAM_TOKEN_KEY');
 
 interface ConnectionRow {
   account_id: string | null;

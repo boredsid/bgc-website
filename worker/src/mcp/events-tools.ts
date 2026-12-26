@@ -1,7 +1,8 @@
 import { getSupabase } from '../supabase';
 import { handleEventSpots } from '../event-spots';
 import { getCommunityDetails, siteUrl } from '../community';
-import { loadUpcomingEvents } from '../public-events';
+import { eventPlace } from '../event-place';
+import { loadUpcomingEvents, ONLINE_JOINING_NOTE } from '../public-events';
 import { ToolError, type McpTool } from './types';
 
 interface EventOption { value: string; price?: number; capacity?: number }
@@ -10,7 +11,7 @@ interface EventQuestion { id: string; label: string; type: string; required: boo
 const listEvents: McpTool = {
   name: 'list_events',
   description:
-    "List upcoming published BGC events in Bangalore with date, venue, and registration method. Events may be all day (all_day) or span several days (end_date). BGC-managed events include price and spots; partner-managed events include the external registration URL.",
+    "List upcoming published BGC events, in Bangalore or online (is_online), with date, venue, and registration method. Events may be all day (all_day) or span several days (end_date). BGC-managed events include price and spots; partner-managed events include the external registration URL.",
   inputSchema: { type: 'object', properties: {} },
   handler: async (_args, env) => {
     const supabase = getSupabase(env);
@@ -35,6 +36,7 @@ const listEvents: McpTool = {
           date: e.date,
           end_date: e.end_date,
           all_day: e.is_all_day,
+          is_online: e.is_online,
           venue: e.venue,
         };
         if (e.externally_managed) {
@@ -75,7 +77,7 @@ const getEvent: McpTool = {
 
     const { data: event, error } = await supabase
       .from('events')
-      .select('id, name, description, date, end_date, is_all_day, ends_at, venue_name, venue_area, price, price_includes, capacity, guild_path_exclusive, replay_pass_free, custom_questions, llm_notes, externally_managed, external_registration_url')
+      .select('id, name, description, date, end_date, is_all_day, ends_at, is_online, venue_name, venue_area, price, price_includes, capacity, guild_path_exclusive, replay_pass_free, custom_questions, llm_notes, externally_managed, external_registration_url')
       .eq('id', eventId)
       .eq('is_published', true)
       .maybeSingle();
@@ -91,7 +93,8 @@ const getEvent: McpTool = {
         date: event.date,
         end_date: event.end_date,
         all_day: event.is_all_day,
-        venue: [event.venue_name, event.venue_area].filter(Boolean).join(', '),
+        is_online: !!event.is_online,
+        venue: eventPlace(event),
         registration_management: 'external',
         external_registration_url: event.external_registration_url,
         register_url: event.external_registration_url,
@@ -134,7 +137,9 @@ const getEvent: McpTool = {
       date: event.date,
       end_date: event.end_date,
       all_day: event.is_all_day,
-      venue: [event.venue_name, event.venue_area].filter(Boolean).join(', '),
+      is_online: !!event.is_online,
+      venue: eventPlace(event),
+      ...(event.is_online ? { joining_note: ONLINE_JOINING_NOTE } : {}),
       registration_management: 'bgc',
       price_inr: event.price,
       price_includes: event.price_includes,

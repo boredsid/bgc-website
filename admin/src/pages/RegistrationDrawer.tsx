@@ -137,6 +137,7 @@ export default function RegistrationDrawer({
       seats: reg.seats,
       total_amount: reg.total_amount,
       payment_status: reg.payment_status,
+      email_required: !!event?.is_online,
     });
     if (
       initial?.payment_status === 'confirmed'
@@ -148,7 +149,7 @@ export default function RegistrationDrawer({
         : 'Ask a full BGC admin to cancel partial seats on a confirmed booking.';
     }
     return base;
-  }, [reg, initial, isGuest]);
+  }, [reg, initial, isGuest, event?.is_online]);
   const errorCount = Object.keys(errors).length;
   const dirty = useMemo(() => JSON.stringify(reg) !== JSON.stringify(initial), [reg, initial]);
 

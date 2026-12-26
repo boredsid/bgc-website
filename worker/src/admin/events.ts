@@ -37,8 +37,21 @@ export async function handleGetEvent(id: string, env: Env, includeGuestAdmins = 
   // it, and what would go with the event if it did.
   const deletable = await getEventDeletability(supabase, data as { id: string; is_published: boolean; ends_at: string });
 
+  // The joining link lives apart from the event, which anyone can read.
+  let online: OnlineFields = { join_url: null, join_instructions: null };
+  if (data.is_online) {
+    const { data: details, error: detailsError } = await supabase
+      .from('event_online_details')
+      .select('join_url, instructions')
+      .eq('event_id', id)
+      .maybeSingle();
+    // An editor showing a blank link would wipe the real one on save.
+    if (detailsError) return jsonResponse({ error: 'Failed to load the joining link' }, 500);
+    online = { join_url: details?.join_url ?? null, join_instructions: details?.instructions ?? null };
+  }
+
   return jsonResponse({
-    event: { ...data, guest_admins: (guests || []).map((g: { email: string }) => g.email) },
+    event: { ...data, ...online, guest_admins: (guests || []).map((g: { email: string }) => g.email) },
     deletable,
   });
 }
@@ -85,7 +98,7 @@ const EVENT_FIELDS = [
   'name', 'description', 'date', 'end_date', 'is_all_day', 'venue_name', 'venue_area',
   'price', 'capacity', 'custom_questions', 'price_includes', 'llm_notes', 'is_published',
   'guild_path_exclusive', 'replay_pass_free', 'is_collaboration', 'externally_managed', 'external_registration_url',
-  'google_photos_url',
+  'google_photos_url', 'is_online',
 ] as const;
 
 type EventField = (typeof EVENT_FIELDS)[number];
@@ -127,6 +140,68 @@ function normalizePhotosField(payload: Partial<Record<EventField, unknown>>): vo
   payload.google_photos_url = trimmed === '' ? null : normalizeGooglePhotosUrl(trimmed) ?? trimmed;
 }
 
+// ---------------------------------------------------------------------------
+// Online events
+//
+// The joining link and instructions are kept in event_online_details, never in
+// `events`: the website reads that table with the public key.
+// ---------------------------------------------------------------------------
+
+/** Google allows 200 guests on one calendar event. */
+const MAX_ONLINE_SEATS = 200;
+
+interface OnlineFields { join_url: string | null; join_instructions: string | null }
+
+function readOnlineFields(body: Record<string, unknown>): { fields: Partial<OnlineFields> } | { error: string } {
+  const fields: Partial<OnlineFields> = {};
+  if ('join_url' in body) {
+    const raw = typeof body.join_url === 'string' ? body.join_url.trim() : '';
+    // People paste "discord.gg/abc" as often as the full address.
+    const link = raw && !/^[a-z][a-z0-9+.-]*:/i.test(raw) ? `https://${raw}` : raw;
+    if (link && (!link.startsWith('https://') || /\s/.test(link) || !isHttpUrl(link) || !new URL(link).hostname.includes('.'))) {
+      return { error: 'The joining link must be a full web address starting with https://' };
+    }
+    if (link.length > 1000) return { error: 'That joining link is too long. Use the short share link instead.' };
+    fields.join_url = link || null;
+  }
+  if ('join_instructions' in body) {
+    const text = typeof body.join_instructions === 'string' ? body.join_instructions.trim() : '';
+    if (text.length > 2000) return { error: 'Keep "How to join" under 2,000 characters.' };
+    fields.join_instructions = text || null;
+  }
+  return { fields };
+}
+
+/** The event row must be saved first: a database trigger creates the details row. */
+async function saveOnlineFields(
+  supabase: ReturnType<typeof getSupabase>,
+  eventId: string,
+  fields: Partial<OnlineFields>,
+): Promise<boolean> {
+  const update: Record<string, unknown> = {};
+  if ('join_url' in fields) update.join_url = fields.join_url;
+  if ('join_instructions' in fields) update.instructions = fields.join_instructions;
+  if (Object.keys(update).length === 0) return true;
+  const { data, error } = await supabase
+    .from('event_online_details')
+    .update(update)
+    .eq('event_id', eventId)
+    .select('event_id');
+  if (error || !data?.length) {
+    console.error('[events] joining link not saved:', error?.message ?? 'no details row');
+    return false;
+  }
+  return true;
+}
+
+const LINK_NOT_SAVED = 'The event was saved, but the joining link wasn\'t. Open the event and save it again.';
+
+function normalizeOnlineFields(payload: Partial<Record<EventField, unknown>>): void {
+  if (payload.is_online !== true) return;
+  payload.venue_area = null;
+  if (typeof payload.venue_name === 'string') payload.venue_name = payload.venue_name.trim() || null;
+}
+
 function isHttpUrl(value: string): boolean {
   try {
     const url = new URL(value);
@@ -166,6 +241,10 @@ function validateEventPayload(
   }
   if ('price' in payload && (typeof payload.price !== 'number' || payload.price < 0)) return 'Price must be a non-negative number';
   if ('capacity' in payload && (typeof payload.capacity !== 'number' || payload.capacity < 0)) return 'Capacity must be a non-negative number';
+  if ('is_online' in payload && typeof payload.is_online !== 'boolean') return 'Online event must be true or false';
+  if (payload.is_online === true && typeof payload.capacity === 'number' && payload.capacity > MAX_ONLINE_SEATS) {
+    return `Online events can have up to ${MAX_ONLINE_SEATS} seats, because that is the most guests Google allows on one invite.`;
+  }
   if ('custom_questions' in payload && payload.custom_questions !== null && !Array.isArray(payload.custom_questions)) return 'Custom questions must be a list';
   if ('externally_managed' in payload && typeof payload.externally_managed !== 'boolean') {
     return 'Externally managed must be true or false';
@@ -198,8 +277,11 @@ export async function handleCreateEvent(
   normalizeTimingFields(payload);
   normalizeExternalFields(payload);
   normalizePhotosField(payload);
+  normalizeOnlineFields(payload);
   const err = validateEventPayload(payload, true);
   if (err) return jsonResponse({ error: err }, 400);
+  const online = readOnlineFields(body);
+  if ('error' in online) return jsonResponse({ error: online.error }, 400);
 
   const supabase = getSupabase(env);
   const { data, error } = await supabase
@@ -208,6 +290,8 @@ export async function handleCreateEvent(
     .select('*')
     .single();
   if (error || !data) return jsonResponse({ error: 'Failed to create event' }, 500);
+  const linkSaved = payload.is_online !== true
+    || await saveOnlineFields(supabase, (data as { id: string }).id, online.fields);
 
   if (Array.isArray(body.guest_admins) && body.guest_admins.length > 0 && payload.externally_managed !== true) {
     const emails = normalizeEmails(body.guest_admins);
@@ -217,7 +301,7 @@ export async function handleCreateEvent(
     }
   }
 
-  return jsonResponse({ event: data }, 201);
+  return jsonResponse({ event: data, ...(linkSaved ? {} : { warning: LINK_NOT_SAVED }) }, 201);
 }
 
 export async function handleUpdateEvent(
@@ -233,8 +317,12 @@ export async function handleUpdateEvent(
   normalizeTimingFields(payload);
   normalizeExternalFields(payload);
   normalizePhotosField(payload);
+  normalizeOnlineFields(payload);
+  const online = readOnlineFields(body);
+  if ('error' in online) return jsonResponse({ error: online.error }, 400);
+  const hasOnline = Object.keys(online.fields).length > 0;
   const hasGuests = 'guest_admins' in body || payload.externally_managed === true;
-  if (Object.keys(payload).length === 0 && !hasGuests) return jsonResponse({ error: 'No fields to update' }, 400);
+  if (Object.keys(payload).length === 0 && !hasGuests && !hasOnline) return jsonResponse({ error: 'No fields to update' }, 400);
 
   const supabase = getSupabase(env);
 
@@ -251,6 +339,11 @@ export async function handleUpdateEvent(
   const err = validateEventPayload(payload, false, existingTiming);
   if (err) return jsonResponse({ error: err }, 400);
 
+  if (payload.is_online === false) {
+    const blocked = await inPersonBlocker(supabase, id);
+    if (blocked) return jsonResponse({ error: blocked, code: 'online_event_has_bookings' }, 409);
+  }
+
   let data: Record<string, unknown> | null = null;
   if (Object.keys(payload).length > 0) {
     const result = await supabase.from('events').update(payload).eq('id', id).select('*').maybeSingle();
@@ -263,12 +356,32 @@ export async function handleUpdateEvent(
     data = result.data;
   }
 
+  const linkSaved = data?.is_online !== true || await saveOnlineFields(supabase, id, online.fields);
+
   if (hasGuests) {
     await syncEventGuests(supabase, id, normalizeEmails(body.guest_admins), adminEmail);
     ctx.waitUntil(syncCfAccessGroup(env));
   }
 
-  return jsonResponse({ event: data });
+  return jsonResponse({ event: data, ...(linkSaved ? {} : { warning: LINK_NOT_SAVED }) });
+}
+
+/**
+ * Switching an online event to in person deletes its calendar event, and Google
+ * would tell everyone booked that the event is cancelled.
+ */
+async function inPersonBlocker(supabase: ReturnType<typeof getSupabase>, id: string): Promise<string | null> {
+  const { data: current } = await supabase.from('events').select('is_online').eq('id', id).maybeSingle();
+  if (!current?.is_online) return null;
+  const { data: confirmed, error } = await supabase
+    .from('registrations')
+    .select('id')
+    .eq('event_id', id)
+    .eq('payment_status', 'confirmed');
+  const count = confirmed?.length ?? 0;
+  if (error) return 'Couldn\'t check this event\'s bookings. Try again.';
+  if (!count) return null;
+  return `${plural(count, 'booking is', 'bookings are')} confirmed for this online event, and Google would tell those people it's cancelled. Make a new in-person event instead.`;
 }
 
 // ---------------------------------------------------------------------------

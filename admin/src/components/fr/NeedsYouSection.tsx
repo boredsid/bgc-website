@@ -13,6 +13,7 @@ import type {
   NeedsYouDropOffGroup,
   NeedsYouInstagramChats,
   NeedsYouLatePayment,
+  NeedsYouOnlineEvents,
   NeedsYouWaitlistGroup,
   RazorpayDisputeSummary,
 } from '@/lib/types';
@@ -49,6 +50,7 @@ interface NeedsYouSectionProps {
   waitlistGroups?: NeedsYouWaitlistGroup[];
   dropOffGroups?: NeedsYouDropOffGroup[];
   instagramChats?: NeedsYouInstagramChats | null;
+  onlineEvents?: NeedsYouOnlineEvents | null;
   /** Emphasize the first people action as orange (used on People room when people items are primary). */
   orangeDropOff?: boolean;
   /** Prefix category in small label (e.g. "Money · late payment" on Home vs "Late payment" inside Money). */
@@ -68,6 +70,7 @@ export function NeedsYouSection({
   waitlistGroups: waitlistProp,
   dropOffGroups: dropOffsProp,
   instagramChats: instagramProp,
+  onlineEvents: onlineProp,
   orangeDropOff: orangeDropOffProp,
   showRoomPrefix: showPrefixProp,
   heading = 'Needs you',
@@ -83,11 +86,13 @@ export function NeedsYouSection({
   const waitlistGroups = waitlistProp ?? (scope === 'money' ? [] : summary?.needs_you?.waitlist_groups ?? []);
   const dropOffGroups = dropOffsProp ?? (scope === 'money' ? [] : summary?.needs_you?.drop_off_groups ?? []);
   const instagramChats = instagramProp ?? (scope === 'money' ? null : summary?.needs_you?.instagram_chats ?? null);
+  const onlineEvents = onlineProp ?? (scope === 'all' ? summary?.needs_you?.online_events ?? null : null);
   const orangeDropOff = orangeDropOffProp ?? scope === 'people';
   const showRoomPrefix = showPrefixProp ?? scope === 'all';
   const handleResolved = onResolved ?? onActionDone ?? (() => {});
 
-  const total = latePayments.length + disputes.length + waitlistGroups.length + dropOffGroups.length + (instagramChats ? 1 : 0);
+  const total = latePayments.length + disputes.length + waitlistGroups.length + dropOffGroups.length + (instagramChats ? 1 : 0)
+    + (onlineEvents ? onlineEvents.events.length + (onlineEvents.calendar_disconnected ? 1 : 0) : 0);
   if (total === 0) return null;
 
   function openRefundForLatePayment(p: NeedsYouLatePayment) {
@@ -206,6 +211,43 @@ export function NeedsYouSection({
               </div>
             );
           })}
+
+          {[
+            ...(onlineEvents?.calendar_disconnected ? [{
+              key: 'calendar',
+              label: 'Calendar invites',
+              title: 'Google Calendar isn’t connected',
+              text: 'People booking online events aren’t getting their invite.',
+              to: '/events/calendar',
+              action: 'Connect Google Calendar',
+            }] : []),
+            ...(onlineEvents?.events ?? []).map((e) => (e.problem === 'no_link' ? {
+              key: `link-${e.event_id}`,
+              label: `Online event · ${formatShortDate(e.event_date)}`,
+              title: `${e.event_name} has no joining link`,
+              text: `${e.seats} ${e.seats === 1 ? 'seat is' : 'seats are'} booked and nobody can get in yet.`,
+              to: `/events/${e.event_id}/edit`,
+              action: 'Add joining link',
+            } : {
+              key: `invites-${e.event_id}`,
+              label: `Online event · ${formatShortDate(e.event_date)}`,
+              title: `Some invites for ${e.event_name} aren’t going out`,
+              text: e.detail ?? 'Open the event to see who is affected.',
+              to: `/events/${e.event_id}`,
+              action: 'See who',
+            })),
+          ].map((row) => (
+            <div key={row.key} className="bg-[#FFF4EA] p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <Link to={row.to} className="min-w-0 flex-1 space-y-0.5 hover:opacity-90">
+                <div className="fr-lbl">{showRoomPrefix ? 'Events · ' : ''}{row.label}</div>
+                <div className="text-[17px] font-semibold text-[#1A1A1A] leading-snug">{row.title}</div>
+                <div className="text-[15px] text-[#5E574C]">{row.text}</div>
+              </Link>
+              <div className="shrink-0">
+                <Button asChild variant="decision" className="w-full lg:w-auto"><Link to={row.to}>{row.action}</Link></Button>
+              </div>
+            </div>
+          ))}
 
           {instagramChats && (
             <div className="bg-[#FFF4EA] p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">

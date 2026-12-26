@@ -1,3 +1,4 @@
+import { emailEvent } from './event-place';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Env } from './index';
 import { getSupabase } from './supabase';
@@ -579,7 +580,7 @@ export async function loadRegistrationRefundContext(
     const [evRes, ordersRes, paymentsRes, refundsRes, cancelsRes, claimsRes] = await Promise.all([
       supabase
         .from('events')
-        .select('id, name, date, end_date, is_all_day, venue_name, venue_area, price, custom_questions')
+        .select('id, name, date, end_date, is_all_day, is_online, venue_name, venue_area, price, custom_questions')
         .eq('id', reg.event_id)
         .maybeSingle(),
       supabase
@@ -977,14 +978,7 @@ export async function handlePartialCancelSeats(
         {
           to: reg.email,
           name: reg.name,
-          event: {
-            name: event.name,
-            date: event.date,
-            end_date: event.end_date ?? null,
-            is_all_day: !!event.is_all_day,
-            venue_name: event.venue_name,
-            venue_area: event.venue_area ?? null,
-          },
+          event: emailEvent(event as Parameters<typeof emailEvent>[0]),
           seats_cancelled: seatsToCancel,
           seats_remaining: preview.seats_after,
           refund_mode: refundMode,

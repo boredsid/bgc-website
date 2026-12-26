@@ -23,7 +23,9 @@ export interface Event {
   is_all_day: boolean;
   ends_at: string;
   venue_name: string;
-  venue_area: string;
+  venue_area: string | null;
+  /** Missing until migration 046 is applied. */
+  is_online?: boolean;
   price: number;
   capacity: number;
   custom_questions: CustomQuestion[] | null;

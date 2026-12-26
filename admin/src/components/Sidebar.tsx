@@ -37,7 +37,7 @@ export default function Sidebar({ onOpenSearch, onNavigate }: Props) {
   const isEventsUpcoming =
     pathname === '/events' ||
     pathname === '/events/new' ||
-    (/^\/events\/[^/]+/.test(pathname) && !pathname.startsWith('/events/past') && !pathname.startsWith('/events/corporate'));
+    (/^\/events\/[^/]+/.test(pathname) && !pathname.startsWith('/events/past') && !pathname.startsWith('/events/corporate') && pathname !== '/events/calendar');
 
   const subLinkClass = (active: boolean) =>
     cn(
@@ -163,6 +163,13 @@ export default function Sidebar({ onOpenSearch, onNavigate }: Props) {
           className={({ isActive }) => subLinkClass(isActive)}
         >
           Corporate enquiries
+        </NavLink>
+        <NavLink
+          to="/events/calendar"
+          onClick={onNavigate}
+          className={({ isActive }) => subLinkClass(isActive)}
+        >
+          Calendar invites
         </NavLink>
 
         {/* People */}

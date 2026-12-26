@@ -13,6 +13,7 @@ import { useRevalidate } from '@/lib/revalidate';
 import { formatPhoneDisplay, telHref, whatsappDirectUrl } from '@/lib/whatsapp';
 import { formatEventDateLabel } from '@/lib/eventDate';
 import { toast } from 'sonner';
+import { eventPlace } from '@/lib/onlineEvent';
 import type { UserDetail } from '@/lib/types';
 
 function monthYear(iso?: string | null): string {
@@ -286,7 +287,7 @@ export default function PersonDetail() {
             </div>
             <div className="text-sm text-[#5E574C] truncate">
               {formatEventDateLabel(nextBooking.events)}
-              {nextBooking.events.venue_name ? ` · ${nextBooking.events.venue_name}` : ''}
+              {eventPlace(nextBooking.events) ? ` · ${eventPlace(nextBooking.events)}` : ''}
               {nextBooking.payment_status === 'confirmed' ? ' · paid' : ' · pending'}
             </div>
           </div>
