@@ -201,10 +201,13 @@ export default function RegistrationForm() {
             // ends_at, not date: a multi-day event that is running is still the
             // one someone landing on /register means to sign up for.
             .gte('ends_at', new Date().toISOString())
+            // In-person events first (false sorts before true); an online event
+            // is only the default when nothing in person is coming up.
+            .order('is_online', { ascending: true })
             .order('date', { ascending: true })
             .limit(1)
             .maybeSingle();
-          id = data?.id ?? null;
+          id =data?.id ?? null;
         }
 
         if (!id) return;
