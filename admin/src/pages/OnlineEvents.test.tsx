@@ -31,7 +31,7 @@ const event = {
   external_registration_url: null, google_photos_url: null, created_at: '2030-12-01T00:00:00Z',
 };
 const invite: EventInvite = {
-  connection: 'connected', join_url: 'https://discord.gg/abc', instructions: null, needs_sync: false,
+  connection: 'connected', join_url: 'https://discord.gg/abc', instructions: null, needs_sync: false, can_save_quietly: true,
   last_synced_at: new Date().toISOString(), last_error: null, people: 3, invited: 3,
   replies: { yes: 2, no: 0, maybe: 1 }, missing_email: [], refused: [],
 };
@@ -56,6 +56,24 @@ describe('event editor', () => {
     expect(saved('PATCH')).toBeUndefined();
     fireEvent.click(screen.getByRole('button', { name: 'Save and send' }));
     await waitFor(() => expect(saved('PATCH')).toMatchObject({ is_online: true, join_url: 'https://discord.gg/new', venue_area: null }));
+    expect(saved('PATCH')).not.toHaveProperty('notify_guests');
+  });
+
+  it('can save a change without emailing anyone', async () => {
+    show('/events/:id/edit', <EventDrawer mode="edit" />, '/events/e1/edit');
+    fireEvent.change(await screen.findByLabelText('Joining link'), { target: { value: 'https://discord.gg/new' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save changes' })[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Save without emailing' }));
+    await waitFor(() => expect(saved('PATCH')).toMatchObject({ join_url: 'https://discord.gg/new', notify_guests: false }));
+  });
+
+  it('does not offer a quiet save it cannot keep', async () => {
+    routes['GET events/e1/invite'] = { ...invite, can_save_quietly: false };
+    show('/events/:id/edit', <EventDrawer mode="edit" />, '/events/e1/edit');
+    fireEvent.change(await screen.findByLabelText('Joining link'), { target: { value: 'https://discord.gg/new' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save changes' })[0]);
+    expect(await screen.findByRole('button', { name: 'Save and send' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save without emailing' })).toBeNull();
   });
 
   it('saves a price change without asking, since nobody is emailed', async () => {

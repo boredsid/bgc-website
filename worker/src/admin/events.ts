@@ -1,4 +1,5 @@
 import type { Env } from '../index';
+import { noteInviteChange } from '../google-calendar/quiet';
 import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
 import { syncCfAccessGroup } from '../guest/cf-access';
@@ -343,6 +344,13 @@ export async function handleUpdateEvent(
     const blocked = await inPersonBlocker(supabase, id);
     if (blocked) return jsonResponse({ error: blocked, code: 'online_event_has_bookings' }, 409);
   }
+
+  const { join_url, join_instructions } = online.fields;
+  const notNoted = await noteInviteChange(supabase, id, payload, {
+    ...(join_url !== undefined ? { join_url } : {}),
+    ...(join_instructions !== undefined ? { instructions: join_instructions } : {}),
+  }, body.notify_guests === false);
+  if (notNoted) return jsonResponse({ error: notNoted.error }, notNoted.status);
 
   let data: Record<string, unknown> | null = null;
   if (Object.keys(payload).length > 0) {

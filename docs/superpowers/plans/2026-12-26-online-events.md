@@ -1,7 +1,7 @@
 # Online events
 
 **Date:** 2026-12-26
-**Status:** Built and tested on the local branch `online-events` (2026-12-26). Not committed, migration 046 not applied, nothing deployed, Google setup (section 4) not done. Release order: migration 046, Worker, site and Admin, connect Google, private test event with real bookings (include an Outlook address), first public online event.
+**Status:** Live since 2026-12-26 (PR 22): migration 046, Worker, site and Admin are deployed, and hello@ is connected to Google Calendar. First real bookings on two public online events were invited without errors. Not yet seen working live: cancelling a booking, the 2-hour reminder, and invites to an Outlook address.
 **Changed since draft 1:** people get the joining link through a Google Calendar invite from BGC. The private page per booking is gone.
 
 ## Goal

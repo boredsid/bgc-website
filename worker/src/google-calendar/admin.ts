@@ -4,6 +4,7 @@ import { jsonResponse } from '../validation';
 import { getEvent } from './api';
 import { connectionSummary, disconnect, getAccessToken, googleClient } from './connection';
 import { calendarEventId } from './invite';
+import { canSaveQuietly } from './quiet';
 import { syncOnlineEvent } from './sync';
 
 // What Admin shows about calendar invites. Never returns the Google sign-in.
@@ -30,13 +31,14 @@ interface BookingRow { id: string; name: string; email: string | null }
  */
 export async function handleEventInvite(eventId: string, env: Env): Promise<Response> {
   const supabase = getSupabase(env);
-  const [bookings, details, guests, connection] = await Promise.all([
+  const [bookings, details, guests, connection, canBeQuiet] = await Promise.all([
     supabase.from('registrations').select('id, name, email').eq('event_id', eventId).eq('payment_status', 'confirmed'),
     supabase.from('event_online_details')
       .select('join_url, instructions, calendar_event_id, needs_sync, last_synced_at, last_error')
       .eq('event_id', eventId).maybeSingle(),
     supabase.from('event_calendar_guests').select('email, invited_at, last_error').eq('event_id', eventId),
     connectionSummary(supabase),
+    canSaveQuietly(supabase, eventId).catch(() => false),
   ]);
   const failed = bookings.error ?? details.error ?? guests.error;
   if (failed) {
@@ -53,6 +55,8 @@ export async function handleEventInvite(eventId: string, env: Env): Promise<Resp
     join_url: details.data?.join_url ?? null,
     instructions: details.data?.instructions ?? null,
     needs_sync: details.data?.needs_sync ?? false,
+    /** Whether a change can be saved without Google emailing everyone. */
+    can_save_quietly: canBeQuiet,
     last_synced_at: details.data?.last_synced_at ?? null,
     last_error: details.data?.last_error ?? null,
     /** One invite per address, however many bookings share it. */

@@ -12,6 +12,7 @@ let db: PGlite;
 vi.mock('../supabase', () => ({ getSupabase: () => supabaseOver(db) }));
 
 import { handleEventInvite, handleEventInviteSync } from './admin';
+import { handleUpdateEvent } from '../admin/events';
 import { saveConnection } from './connection';
 import { handleCalendarCallback, handleCalendarConnect } from './oauth';
 import { mayChangeBookings, syncWaitingEvents } from './sync';
@@ -75,10 +76,11 @@ async function fakeFetch(input: any, init: RequestInit = {}): Promise<Response> 
   const match = (init.headers as Record<string, string>)['If-Match'];
   if (match && match !== event.etag) return error(412, 'conditionNotMet');
   writes++;
+  const silent = url.searchParams.get('sendUpdates') !== 'all';
   const before = new Set(event.status === 'cancelled' ? [] : event.attendees.map((a) => a.email));
   const after = new Set((body.attendees ?? event.attendees).map((a: any) => a.email));
   const { attendees: _guests, status: _status, ...content } = body;
-  for (const email of new Set([...before, ...after])) {
+  for (const email of silent ? [] : new Set([...before, ...after])) {
     if (!before.has(email)) notified.push(`invite ${email}`);
     else if (!after.has(email)) notified.push(`cancel ${email}`);
     else if (Object.keys(content).length) notified.push(`update ${email}`);
@@ -245,6 +247,95 @@ describe('details', () => {
     await sync();
     expect(onGoogle(id)!.start).toEqual({ date: '2031-01-15' });
     expect(onGoogle(id)!.end).toEqual({ date: '2031-01-17' });
+  });
+});
+
+describe('saving without emailing', () => {
+  const ctx = { waitUntil: () => {} } as unknown as ExecutionContext;
+  const save = (id: string, body: object) =>
+    handleUpdateEvent(id, new Request('https://x', { method: 'PATCH', body: JSON.stringify(body) }), env, ctx, 'admin@example.com');
+  const quietly = (id: string, body: object) => save(id, { ...body, notify_guests: false });
+  const invited = async () => {
+    const id = await newEvent();
+    await book(id, 'asha@example.com');
+    await sync(); take();
+    return id;
+  };
+
+  it('updates the calendar and keeps replies, but emails nobody', async () => {
+    const id = await invited();
+    onGoogle(id)!.attendees[0].responseStatus = 'accepted';
+    const res = await quietly(id, {
+      is_online: true, name: 'New name', description: ' Bring snacks ', date: '2031-01-15T14:30:00.000Z', end_date: '', venue_name: ' Zoom ',
+      join_url: 'zoom.us/j/1', join_instructions: ' Mute ',
+    });
+    expect(res.status).toBe(200);
+    await q(`update events set ends_at = '2031-01-15T18:29:59Z' where id = $1`, [id]);
+    await sync();
+    expect(take()).toEqual([]);
+    expect(onGoogle(id)).toMatchObject({ summary: 'New name', location: 'Online · Zoom', attendees: [{ email: 'asha@example.com', responseStatus: 'accepted' }] });
+    expect(onGoogle(id)!.description).toContain('https://zoom.us/j/1');
+    expect(await details(id)).toMatchObject({ needs_sync: false, quiet_hash: null, last_error: null });
+  });
+
+  it('still emails people who join or leave at the same time', async () => {
+    const id = await invited();
+    const leaving = await book(id, 'ravi@example.com');
+    await sync(); take();
+    await quietly(id, { name: 'New name' });
+    await book(id, 'new@example.com');
+    await q(`update registrations set payment_status = 'cancelled' where id = $1`, [leaving]);
+    await sync();
+    expect(take()).toEqual(['cancel ravi@example.com', 'invite new@example.com']);
+    expect(onGoogle(id)!.summary).toBe('New name');
+  });
+
+  it('emails about a later change, even one that lands before the quiet one is synced', async () => {
+    const id = await invited();
+    await quietly(id, { name: 'Quiet' });
+    await save(id, { name: 'Loud' });
+    await sync();
+    expect(take()).toEqual(['update asha@example.com']);
+    await quietly(id, { name: 'Quiet' });
+    await sync();
+    await save(id, { name: 'Loud' });
+    await sync();
+    await save(id, { name: 'Quiet' });
+    await sync();
+    expect(take()).toEqual(['update asha@example.com', 'update asha@example.com']);
+  });
+
+  it('allows several quiet saves in a row, and price changes in between', async () => {
+    const id = await invited();
+    await quietly(id, { name: 'One' });
+    await save(id, { price: 500 });
+    expect((await quietly(id, { name: 'Two' })).status).toBe(200);
+    await sync();
+    expect(take()).toEqual([]);
+    expect(onGoogle(id)!.summary).toBe('Two');
+  });
+
+  it('refuses, saving nothing, while an emailed change is still waiting', async () => {
+    const id = await invited();
+    await save(id, { join_url: 'https://meet.example/new' });
+    expect(await (await handleEventInvite(id, env)).json()).toMatchObject({ can_save_quietly: false });
+    expect((await quietly(id, { name: 'Quiet' })).status).toBe(409);
+    expect((await q('select name from events where id = $1', [id]))[0].name).toBe('Online Clocktower');
+    await sync();
+    expect(take()).toEqual(['update asha@example.com']);
+    expect(await (await handleEventInvite(id, env)).json()).toMatchObject({ can_save_quietly: true });
+  });
+
+  it('stays quiet when Google fails first', async () => {
+    const id = await invited();
+    await quietly(id, { name: 'Quiet' });
+    intercept = (method) => (method === 'PATCH' ? error(503, 'backendError') : undefined);
+    await sync();
+    expect((await details(id)).needs_sync).toBe(true);
+    intercept = () => {};
+    await sync();
+    expect(take()).toEqual([]);
+    expect(onGoogle(id)!.summary).toBe('Quiet');
   });
 });
 

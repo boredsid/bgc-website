@@ -149,9 +149,12 @@ export const getEvent = (token: string, id: string) => calendar<CalendarEvent>(t
 export const insertEvent = (token: string, body: object) =>
   calendar<CalendarEvent>(token, 'POST', '?sendUpdates=all', body);
 
-/** With an etag, Google refuses the change if a guest has answered since we read the event. */
-export const patchEvent = (token: string, id: string, body: object, etag?: string) =>
-  calendar<CalendarEvent>(token, 'PATCH', `/${id}?sendUpdates=all`, body, etag);
+/**
+ * With an etag, Google refuses the change if a guest has answered since we read the event.
+ * Without `email`, only guests on Google Calendar get the change: others hear about it by email.
+ */
+export const patchEvent = (token: string, id: string, body: object, etag?: string, email = true) =>
+  calendar<CalendarEvent>(token, 'PATCH', `/${id}?sendUpdates=${email ? 'all' : 'none'}`, body, etag);
 
 export const deleteEvent = (token: string, id: string) =>
   calendar<null>(token, 'DELETE', `/${id}?sendUpdates=all`);
