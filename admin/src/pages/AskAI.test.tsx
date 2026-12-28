@@ -310,4 +310,65 @@ describe('AskAI page', () => {
     fireEvent.change(textarea, { target: { value: multiLine } });
     expect(mirror.textContent).toBe(`${multiLine}\u200b`);
   });
+
+  it('shares an answer as text or as an admin link, and opens a shared link at that answer', async () => {
+    const threadId = '22222222-2222-4222-8222-222222222222';
+    const message = (id: string, turn: number, answer: string) => ({
+      id,
+      thread_id: threadId,
+      turn_index: turn,
+      admin_email: 'admin@boardgamecompany.in',
+      question: `Question ${turn}`,
+      kind: 'answer',
+      answer,
+      assumptions: [],
+      suggested_actions: [],
+      sql_queries: [],
+      columns: [],
+      rows: [],
+      row_count: 0,
+      truncated: false,
+      chart: null,
+      input_tokens: 0,
+      output_tokens: 0,
+      neurons_used: 0,
+      duration_ms: 0,
+      created_at: '2026-12-17T10:00:00Z',
+    });
+    mockFetchAdmin.mockImplementation(async (path: string) => {
+      if (path === '/api/admin/analytics/budget') return { budget: DEFAULT_BUDGET, ai_configured: true };
+      if (path === `/api/admin/analytics/threads/${threadId}`) {
+        return {
+          thread: { id: threadId, title: 'Question 1', message_count: 2 },
+          messages: [message('m1', 1, 'First answer.'), message('m2', 2, 'Second answer.')],
+        };
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    const scrollTo = vi.fn();
+    const original = Element.prototype.scrollTo;
+    Element.prototype.scrollTo = scrollTo as never;
+
+    try {
+      renderAskAI(`/ask?thread=${threadId}&answer=m1`);
+      await screen.findByText('First answer.');
+      // Jumps to the shared answer rather than gliding to the end of the chat.
+      expect(scrollTo).toHaveBeenCalledTimes(1);
+      expect(scrollTo.mock.calls[0][0]).not.toHaveProperty('behavior');
+
+      fireEvent.click(screen.getAllByRole('button', { name: 'Share' })[1]);
+      fireEvent.click(await screen.findByRole('button', { name: 'Copy as text' }));
+      expect(writeText).toHaveBeenLastCalledWith('Question 2\n\nSecond answer.\n\nBGC data as of 17 Dec 2026');
+
+      await waitFor(() => expect(screen.queryByText('Share this analysis')).not.toBeInTheDocument());
+      fireEvent.click(screen.getAllByRole('button', { name: 'Share' })[1]);
+      fireEvent.click(await screen.findByRole('button', { name: /Copy link/ }));
+      expect(writeText).toHaveBeenLastCalledWith(`${window.location.origin}/ask?thread=${threadId}&answer=m2`);
+    } finally {
+      Element.prototype.scrollTo = original;
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -21,13 +21,17 @@ import {
   Loader2,
   ArrowUpDown,
   X,
+  Share2,
+  Link2,
+  MessageCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { fetchAdmin, ApiError } from '@/lib/api';
-import { formatINR } from '@/lib/currency';
+import { buildAnswerLink, buildShareText, formatCellValue, humanizeColumn } from '@/lib/askAiShare';
 import { cn } from '@/lib/utils';
+import { ActionSheet, type ActionItem } from '@/components/ActionSheet';
 import { AskAIChart, type AskAIChartSpec } from '@/components/AskAIChart';
 
 export interface AnalyticsBudget {
@@ -157,34 +161,6 @@ const STARTER_PROMPTS = [
   'Checkout drop-off funnel across events',
   'Which board games are currently lent out longest?',
 ];
-
-function formatCellValue(col: string, val: unknown): string {
-  if (val === null || val === undefined || val === '') return '—';
-  if (typeof val === 'boolean') return val ? 'Yes' : 'No';
-  if (typeof val === 'object') return JSON.stringify(val);
-
-  const lowerCol = col.toLowerCase();
-  const num = typeof val === 'number' ? val : (typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val) ? Number(val) : NaN);
-  if (Number.isFinite(num)) {
-    if (lowerCol.endsWith('_inr') || lowerCol === 'revenue' || lowerCol === 'income' || lowerCol === 'expense') {
-      return formatINR(num);
-    }
-    if (lowerCol.endsWith('_pct') || lowerCol.includes('rate')) {
-      return `${(Math.round(num * 10) / 10).toLocaleString('en-IN')}%`;
-    }
-    return num.toLocaleString('en-IN', { maximumFractionDigits: 2 });
-  }
-  return String(val);
-}
-
-function humanizeColumn(col: string): string {
-  return col
-    .replace(/_inr$/i, ' (₹)')
-    .replace(/_pct$/i, ' (%)')
-    .replace(/_ist$/i, '')
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (m) => m.toUpperCase());
-}
 
 function downloadRowsAsCsv(columns: string[], rows: Array<Record<string, unknown>>, filenameBase: string) {
   const esc = (v: unknown) => {
@@ -317,6 +293,86 @@ function ResultsDataTable({
   );
 }
 
+function ShareAnswerButton({ turn, response }: { turn: ThreadTurn; response: AskResponse }) {
+  const [open, setOpen] = useState(false);
+
+  const shareText = (whatsapp: boolean) =>
+    buildShareText(
+      {
+        question: turn.question,
+        answer: response.answer,
+        columns: response.columns,
+        rows: response.rows,
+        truncated: response.truncated,
+        askedAt: turn.createdAt,
+      },
+      { whatsapp },
+    );
+
+  async function copy(text: string, success: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(success);
+    } catch {
+      toast.error('Could not copy. Please try again.');
+    }
+  }
+
+  const threadId = response.thread_id;
+  const actions: ActionItem[] = [
+    {
+      label: 'Send on WhatsApp',
+      icon: <MessageCircle className="h-4 w-4" />,
+      onClick: () => {
+        window.open(`https://wa.me/?text=${encodeURIComponent(shareText(true))}`, '_blank', 'noopener');
+      },
+    },
+    {
+      label: 'Copy as text',
+      icon: <Copy className="h-4 w-4" />,
+      onClick: () => void copy(shareText(false), 'Analysis copied'),
+    },
+  ];
+  if (typeof navigator.share === 'function') {
+    actions.push({
+      label: 'Share with another app',
+      icon: <Share2 className="h-4 w-4" />,
+      onClick: () => {
+        navigator.share({ text: shareText(false) }).catch((err: unknown) => {
+          // Closing the share menu also rejects; that isn't a failure.
+          if ((err as { name?: string } | null)?.name !== 'AbortError') {
+            toast.error('Could not open sharing. Try "Copy as text" instead.');
+          }
+        });
+      },
+    });
+  }
+  if (threadId) {
+    actions.push({
+      label: 'Copy link to this chat (full admins only)',
+      icon: <Link2 className="h-4 w-4" />,
+      onClick: () =>
+        void copy(buildAnswerLink(threadId, response.message_id), 'Link copied. Only full admins can open it.'),
+    });
+  }
+
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => setOpen(true)}
+        className="min-h-[36px] text-[13px] border-[#E3D8C6]"
+      >
+        <Share2 className="h-3.5 w-3.5 mr-1.5" />
+        Share
+      </Button>
+      <ActionSheet open={open} title="Share this analysis" actions={actions} onClose={() => setOpen(false)} />
+    </>
+  );
+}
+
 function TurnCard({
   turn,
   onRetry,
@@ -348,7 +404,7 @@ function TurnCard({
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" data-answer-id={res?.message_id ?? undefined}>
       {/* User question */}
       <div className="flex justify-end">
         <div className="max-w-[90%] sm:max-w-[78%] rounded-[14px] rounded-br-[4px] bg-[#1A1A1A] text-white px-4 py-3 text-[15px] leading-snug">
@@ -465,7 +521,7 @@ function TurnCard({
                   </span>
                 )}
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
                     type="button"
                     variant="outline"
@@ -483,11 +539,13 @@ function TurnCard({
                     variant="outline"
                     size="sm"
                     onClick={() => downloadRowsAsCsv(res.columns, res.rows, res.chart?.title || turn.question)}
+                    aria-label="Export CSV"
                     className="min-h-[36px] text-[13px] border-[#E3D8C6]"
                   >
                     <Download className="h-3.5 w-3.5 mr-1.5" />
-                    Export CSV
+                    <span><span className="hidden sm:inline">Export </span>CSV</span>
                   </Button>
+                  <ShareAnswerButton turn={turn} response={res} />
                 </div>
               </div>
 
@@ -505,6 +563,10 @@ function TurnCard({
                 </p>
               )}
             </div>
+          )}
+
+          {res.kind === 'answer' && res.rows.length === 0 && (
+            <ShareAnswerButton turn={turn} response={res} />
           )}
 
           {/* Collapsible SQL & Assumptions strip */}
@@ -596,7 +658,9 @@ export default function AskAI() {
   const [threads, setThreads] = useState<SavedThreadSummary[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [deletingThreadId, setDeletingThreadId] = useState<string | null>(null);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  // Set when opened from a shared link, so the chat opens at that answer.
+  const sharedAnswerRef = useRef<string | null>(searchParams.get('answer'));
   const loadedThreadRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -642,10 +706,22 @@ export default function AskAI() {
     }
   }, [searchParams, loadThread]);
 
+  // Move only the conversation, never the page around it.
   useEffect(() => {
-    if (turns.length > 0 && typeof bottomRef.current?.scrollIntoView === 'function') {
-      bottomRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    const scroller = scrollRef.current;
+    if (!scroller || turns.length === 0 || typeof scroller.scrollTo !== 'function') return;
+
+    const sharedId = sharedAnswerRef.current;
+    sharedAnswerRef.current = null;
+    const shared = sharedId
+      ? [...scroller.querySelectorAll<HTMLElement>('[data-answer-id]')].find((el) => el.dataset.answerId === sharedId)
+      : undefined;
+    if (shared) {
+      const offset = shared.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      scroller.scrollTo({ top: scroller.scrollTop + offset - 16 });
+      return;
     }
+    scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
   }, [turns]);
 
   async function openHistory() {
@@ -706,7 +782,7 @@ export default function AskAI() {
 
     setInput('');
     setSubmitting(true);
-    setTurns((prev) => [...prev, { id: turnId, question: q, loading: true }]);
+    setTurns((prev) => [...prev, { id: turnId, question: q, createdAt: new Date().toISOString(), loading: true }]);
 
     try {
       const data = await fetchAdmin<AskResponse>('/api/admin/analytics/ask', {
@@ -762,9 +838,9 @@ export default function AskAI() {
     : 'Ask about events, turnout, Guild, or revenue…';
 
   return (
-    <div className="flex flex-col lg:min-h-[calc(100dvh-5rem)]">
-      {/* Header */}
-      <header className="space-y-3 pb-3.5 sm:pb-4 border-b border-[#E8DECF]">
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Header: stays put while the conversation scrolls */}
+      <header className="shrink-0 -mx-4 px-4 lg:-mx-8 lg:px-8 space-y-3 pb-3.5 sm:pb-4 border-b border-[#E8DECF]">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="w-8 h-8 rounded-[9px] bg-[#FFF4EA] border border-[#F4C9A3] text-[#F47B20] inline-flex items-center justify-center shrink-0">
@@ -804,7 +880,7 @@ export default function AskAI() {
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-          <p className="text-[13px] sm:text-[14px] text-[#5E574C]">
+          <p className={cn('text-[13px] sm:text-[14px] text-[#5E574C]', turns.length > 0 && 'hidden sm:block')}>
             Read-only analytics across events, bookings, Guild Path, finance &amp; games.
           </p>
 
@@ -840,14 +916,17 @@ export default function AskAI() {
         </div>
       </header>
 
-      {!aiConfigured && (
-        <div className="mt-4 rounded-[12px] bg-[#FFF4EA] border border-[#F4C9A3] p-4 text-[14px] text-[#9A3F05]">
-          Workers AI is not attached in this environment yet. Deploy the Worker with the <code>[ai]</code> binding to enable live queries.
-        </div>
-      )}
-
-      {/* Main conversation or starter state */}
-      <div className="flex-1 pt-4 lg:py-6 space-y-5">
+      {/* Conversation or starter state: the only part that scrolls */}
+      <div
+        ref={scrollRef}
+        data-testid="ask-ai-conversation"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain -mx-4 px-4 py-4 lg:-mx-8 lg:px-8 lg:py-6 space-y-5"
+      >
+        {!aiConfigured && (
+          <div className="rounded-[12px] bg-[#FFF4EA] border border-[#F4C9A3] p-4 text-[14px] text-[#9A3F05]">
+            Workers AI is not attached in this environment yet. Deploy the Worker with the <code>[ai]</code> binding to enable live queries.
+          </div>
+        )}
         {threadLoading ? (
           <div className="rounded-[14px] bg-white border border-[#E8DECF] p-5 flex items-center gap-3 text-[15px] text-[#5E574C]">
             <Loader2 className="h-4 w-4 animate-spin text-[#F47B20] shrink-0" />
@@ -884,11 +963,10 @@ export default function AskAI() {
             ))}
           </div>
         )}
-        <div ref={bottomRef} className="h-24 lg:h-4 shrink-0" aria-hidden="true" />
       </div>
 
-      {/* Composer: fixed edge-to-edge flush above BottomTabBar on mobile, sticky at bottom on desktop */}
-      <div className="fixed inset-x-0 z-30 bottom-[calc(57px+max(0.75rem,env(safe-area-inset-bottom)))] border-t border-[#E8DECF] bg-[#FFF8F0] px-4 py-2.5 shadow-[0_-4px_12px_rgba(26,26,26,0.04)] lg:sticky lg:bottom-0 lg:inset-x-auto lg:px-0 lg:py-3 lg:shadow-none">
+      {/* Composer: stays put below the conversation */}
+      <div className="shrink-0 -mx-4 px-4 py-2.5 border-t border-[#E8DECF] bg-[#FFF8F0] lg:-mx-8 lg:px-8 lg:pt-3 lg:pb-5">
         {budget?.budget_exhausted && (
           <div className="mb-2 rounded-[10px] bg-[#FFF4EA] border border-[#F4C9A3] px-3 py-2 text-[13px] text-[#9A3F05] font-medium">
             Daily free AI neuron limit reached. Resets at 5:30 AM IST (00:00 UTC).
@@ -899,7 +977,7 @@ export default function AskAI() {
             e.preventDefault();
             void submitQuestion(input);
           }}
-          className="flex items-end gap-2 max-w-[1200px] mx-auto"
+          className="flex items-end gap-2"
         >
           <div
             className={cn(
