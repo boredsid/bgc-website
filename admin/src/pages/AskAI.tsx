@@ -29,7 +29,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { fetchAdmin, ApiError } from '@/lib/api';
-import { buildAnswerLink, buildShareText, formatCellValue, humanizeColumn } from '@/lib/askAiShare';
+import { buildChatLink, buildShareText, formatCellValue, humanizeColumn, whatsappShareUrl } from '@/lib/askAiShare';
 import { cn } from '@/lib/utils';
 import { ActionSheet, type ActionItem } from '@/components/ActionSheet';
 import { AskAIChart, type AskAIChartSpec } from '@/components/AskAIChart';
@@ -293,21 +293,22 @@ function ResultsDataTable({
   );
 }
 
-function ShareAnswerButton({ turn, response }: { turn: ThreadTurn; response: AskResponse }) {
+function ShareChatButton({ turns, threadId }: { turns: ThreadTurn[]; threadId: string | null }) {
   const [open, setOpen] = useState(false);
 
-  const shareText = (whatsapp: boolean) =>
-    buildShareText(
-      {
-        question: turn.question,
-        answer: response.answer,
-        columns: response.columns,
-        rows: response.rows,
-        truncated: response.truncated,
-        askedAt: turn.createdAt,
-      },
-      { whatsapp },
-    );
+  const answers = turns.flatMap(({ question, createdAt, response }) =>
+    response?.kind === 'answer'
+      ? [{
+          question,
+          answer: response.answer,
+          columns: response.columns,
+          rows: response.rows,
+          truncated: response.truncated,
+          askedAt: createdAt,
+        }]
+      : [],
+  );
+  if (answers.length === 0) return null;
 
   async function copy(text: string, success: string) {
     try {
@@ -318,19 +319,24 @@ function ShareAnswerButton({ turn, response }: { turn: ThreadTurn; response: Ask
     }
   }
 
-  const threadId = response.thread_id;
   const actions: ActionItem[] = [
     {
       label: 'Send on WhatsApp',
       icon: <MessageCircle className="h-4 w-4" />,
       onClick: () => {
-        window.open(`https://wa.me/?text=${encodeURIComponent(shareText(true))}`, '_blank', 'noopener');
+        const text = buildShareText(answers, { whatsapp: true });
+        const url = whatsappShareUrl(text);
+        if (url) {
+          window.open(url, '_blank', 'noopener');
+        } else {
+          void copy(text, 'This chat is too long to fill in for you, so it was copied. Paste it into WhatsApp.');
+        }
       },
     },
     {
       label: 'Copy as text',
       icon: <Copy className="h-4 w-4" />,
-      onClick: () => void copy(shareText(false), 'Analysis copied'),
+      onClick: () => void copy(buildShareText(answers, { whatsapp: false }), 'Conversation copied'),
     },
   ];
   if (typeof navigator.share === 'function') {
@@ -338,7 +344,7 @@ function ShareAnswerButton({ turn, response }: { turn: ThreadTurn; response: Ask
       label: 'Share with another app',
       icon: <Share2 className="h-4 w-4" />,
       onClick: () => {
-        navigator.share({ text: shareText(false) }).catch((err: unknown) => {
+        navigator.share({ text: buildShareText(answers, { whatsapp: false }) }).catch((err: unknown) => {
           // Closing the share menu also rejects; that isn't a failure.
           if ((err as { name?: string } | null)?.name !== 'AbortError') {
             toast.error('Could not open sharing. Try "Copy as text" instead.');
@@ -351,8 +357,7 @@ function ShareAnswerButton({ turn, response }: { turn: ThreadTurn; response: Ask
     actions.push({
       label: 'Copy link to this chat (full admins only)',
       icon: <Link2 className="h-4 w-4" />,
-      onClick: () =>
-        void copy(buildAnswerLink(threadId, response.message_id), 'Link copied. Only full admins can open it.'),
+      onClick: () => void copy(buildChatLink(threadId), 'Link copied. Only full admins can open it.'),
     });
   }
 
@@ -361,14 +366,14 @@ function ShareAnswerButton({ turn, response }: { turn: ThreadTurn; response: Ask
       <Button
         type="button"
         variant="outline"
-        size="sm"
         onClick={() => setOpen(true)}
-        className="min-h-[36px] text-[13px] border-[#E3D8C6]"
+        aria-label="Share conversation"
+        title="Share conversation"
+        className="h-[48px] min-w-[48px] px-3 rounded-[12px] border-[#CDBFA9] bg-white text-[#1A1A1A] shrink-0"
       >
-        <Share2 className="h-3.5 w-3.5 mr-1.5" />
-        Share
+        <Share2 className="h-5 w-5" />
       </Button>
-      <ActionSheet open={open} title="Share this analysis" actions={actions} onClose={() => setOpen(false)} />
+      <ActionSheet open={open} title="Share this conversation" actions={actions} onClose={() => setOpen(false)} />
     </>
   );
 }
@@ -404,7 +409,7 @@ function TurnCard({
   }
 
   return (
-    <div className="space-y-3" data-answer-id={res?.message_id ?? undefined}>
+    <div className="space-y-3">
       {/* User question */}
       <div className="flex justify-end">
         <div className="max-w-[90%] sm:max-w-[78%] rounded-[14px] rounded-br-[4px] bg-[#1A1A1A] text-white px-4 py-3 text-[15px] leading-snug">
@@ -521,7 +526,7 @@ function TurnCard({
                   </span>
                 )}
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-2">
                   <Button
                     type="button"
                     variant="outline"
@@ -539,13 +544,11 @@ function TurnCard({
                     variant="outline"
                     size="sm"
                     onClick={() => downloadRowsAsCsv(res.columns, res.rows, res.chart?.title || turn.question)}
-                    aria-label="Export CSV"
                     className="min-h-[36px] text-[13px] border-[#E3D8C6]"
                   >
                     <Download className="h-3.5 w-3.5 mr-1.5" />
-                    <span><span className="hidden sm:inline">Export </span>CSV</span>
+                    Export CSV
                   </Button>
-                  <ShareAnswerButton turn={turn} response={res} />
                 </div>
               </div>
 
@@ -563,10 +566,6 @@ function TurnCard({
                 </p>
               )}
             </div>
-          )}
-
-          {res.kind === 'answer' && res.rows.length === 0 && (
-            <ShareAnswerButton turn={turn} response={res} />
           )}
 
           {/* Collapsible SQL & Assumptions strip */}
@@ -659,8 +658,6 @@ export default function AskAI() {
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [deletingThreadId, setDeletingThreadId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  // Set when opened from a shared link, so the chat opens at that answer.
-  const sharedAnswerRef = useRef<string | null>(searchParams.get('answer'));
   const loadedThreadRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -710,17 +707,6 @@ export default function AskAI() {
   useEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller || turns.length === 0 || typeof scroller.scrollTo !== 'function') return;
-
-    const sharedId = sharedAnswerRef.current;
-    sharedAnswerRef.current = null;
-    const shared = sharedId
-      ? [...scroller.querySelectorAll<HTMLElement>('[data-answer-id]')].find((el) => el.dataset.answerId === sharedId)
-      : undefined;
-    if (shared) {
-      const offset = shared.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-      scroller.scrollTo({ top: scroller.scrollTop + offset - 16 });
-      return;
-    }
     scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
   }, [turns]);
 
@@ -835,7 +821,9 @@ export default function AskAI() {
   const composerDisabled = submitting || Boolean(budget?.budget_exhausted);
   const composerPlaceholder = budget?.budget_exhausted
     ? 'Daily limit reached — resets 5:30 AM IST'
-    : 'Ask about events, turnout, Guild, or revenue…';
+    : turns.length > 0
+      ? 'Ask a follow-up…'
+      : 'Ask about events, turnout, Guild, or revenue…';
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
@@ -1009,6 +997,7 @@ export default function AskAI() {
               className="absolute inset-0 w-full h-full resize-none overflow-y-auto break-words rounded-[11px] bg-transparent px-3.5 py-3 text-[16px] leading-[1.35] text-[#1A1A1A] placeholder:text-[#7A7165] focus:outline-none disabled:cursor-not-allowed"
             />
           </div>
+          <ShareChatButton turns={turns} threadId={activeThreadId} />
           <Button
             type="submit"
             disabled={composerDisabled || !input.trim()}

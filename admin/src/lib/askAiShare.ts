@@ -1,7 +1,8 @@
 import { formatINR } from '@/lib/currency';
 
-/** Rows listed in a shared message before it says "…and N more". */
-const SHARE_ROW_LIMIT = 15;
+/** Rows listed per answer before it says "…and N more". Fewer when there are several answers. */
+const ROW_LIMIT_ONE_ANSWER = 15;
+const ROW_LIMIT_MANY_ANSWERS = 5;
 
 export function formatCellValue(col: string, val: unknown): string {
   if (val === null || val === undefined || val === '') return '—';
@@ -41,47 +42,67 @@ export interface ShareableAnswer {
   askedAt?: string;
 }
 
-/**
- * The analysis as a plain message: question, answer, the first rows and the
- * date. `whatsapp` keeps bold as *single asterisks*; otherwise it is dropped.
- */
-export function buildShareText(a: ShareableAnswer, { whatsapp }: { whatsapp: boolean }): string {
-  const bold = (s: string) => (whatsapp ? `*${s}*` : s);
-  const parts = [
-    bold(a.question.trim()),
-    a.answer.trim().replace(/\*\*([^*]+)\*\*/g, (_, s: string) => bold(s)),
-  ];
-
-  if (a.rows.length > 0 && a.columns.length > 0) {
-    const [first, ...rest] = a.columns;
-    // The value already carries ₹ or %, so the heading doesn't repeat it.
-    const heading = (col: string) => humanizeColumn(col).replace(/ \((₹|%)\)$/, '');
-    const lines = a.rows.slice(0, SHARE_ROW_LIMIT).map((row, i) => {
-      const lead = rest.length > 0
-        ? formatCellValue(first, row[first])
-        : `${heading(first)}: ${formatCellValue(first, row[first])}`;
-      const details = rest.map((col) => `${heading(col)}: ${formatCellValue(col, row[col])}`).join(', ');
-      const line = details ? `${lead} — ${details}` : lead;
-      return a.rows.length > 1 ? `${i + 1}. ${line}` : line;
-    });
-    const more = a.rows.length - SHARE_ROW_LIMIT;
-    if (more > 0) lines.push(`…and ${more}${a.truncated ? '+' : ''} more`);
-    parts.push(lines.join('\n'));
-  }
-
-  const date = (a.askedAt ? new Date(a.askedAt) : new Date()).toLocaleDateString('en-IN', {
+function dayLabel(iso?: string): string {
+  return (iso ? new Date(iso) : new Date()).toLocaleDateString('en-IN', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
     timeZone: 'Asia/Kolkata',
   });
-  parts.push(`BGC data as of ${date}`);
+}
+
+function rowLines(a: ShareableAnswer, limit: number): string {
+  const [first, ...rest] = a.columns;
+  // The value already carries ₹ or %, so the heading doesn't repeat it.
+  const heading = (col: string) => humanizeColumn(col).replace(/ \((₹|%)\)$/, '');
+  const lines = a.rows.slice(0, limit).map((row, i) => {
+    const lead = rest.length > 0
+      ? formatCellValue(first, row[first])
+      : `${heading(first)}: ${formatCellValue(first, row[first])}`;
+    const details = rest.map((col) => `${heading(col)}: ${formatCellValue(col, row[col])}`).join(', ');
+    const line = details ? `${lead} — ${details}` : lead;
+    return a.rows.length > 1 ? `${i + 1}. ${line}` : line;
+  });
+  const more = a.rows.length - limit;
+  if (more > 0) lines.push(`…and ${more}${a.truncated ? '+' : ''} more`);
+  return lines.join('\n');
+}
+
+/**
+ * The conversation as a plain message: each question with its answer and first
+ * rows, plus the date. `whatsapp` keeps bold as *single asterisks*; otherwise
+ * it is dropped.
+ */
+export function buildShareText(answers: ShareableAnswer[], { whatsapp }: { whatsapp: boolean }): string {
+  const bold = (s: string) => (whatsapp ? `*${s}*` : s);
+  const limit = answers.length > 1 ? ROW_LIMIT_MANY_ANSWERS : ROW_LIMIT_ONE_ANSWER;
+  const days = answers.map((a) => dayLabel(a.askedAt));
+  const sameDay = new Set(days).size === 1;
+
+  const parts = answers.map((a, i) => {
+    const section = [
+      bold(a.question.trim()),
+      a.answer.trim().replace(/\*\*([^*]+)\*\*/g, (_, s: string) => bold(s)),
+    ];
+    if (a.rows.length > 0 && a.columns.length > 0) section.push(rowLines(a, limit));
+    // A chat picked up again later mixes numbers from different days.
+    if (!sameDay) section.push(`BGC data as of ${days[i]}`);
+    return section.join('\n\n');
+  });
+  if (sameDay) parts.push(`BGC data as of ${days[0]}`);
   return parts.join('\n\n');
 }
 
-/** Link that opens the saved chat at this answer. Only full admins can open it. */
-export function buildAnswerLink(threadId: string, messageId?: string | null): string {
-  const params = new URLSearchParams({ thread: threadId });
-  if (messageId) params.set('answer', messageId);
-  return `${window.location.origin}/ask?${params.toString()}`;
+/** Link that opens the saved chat. Only full admins can open it. */
+export function buildChatLink(threadId: string): string {
+  return `${window.location.origin}/ask?${new URLSearchParams({ thread: threadId }).toString()}`;
+}
+
+/** Links much longer than this can be refused, so longer chats are copied instead. */
+const WHATSAPP_LINK_LIMIT = 6000;
+
+/** WhatsApp link with the message filled in, or null when the message is too long for one. */
+export function whatsappShareUrl(text: string): string | null {
+  const url = `https://wa.me/?text=${encodeURIComponent(text)}`;
+  return url.length <= WHATSAPP_LINK_LIMIT ? url : null;
 }

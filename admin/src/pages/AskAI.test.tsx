@@ -302,6 +302,9 @@ describe('AskAI page', () => {
     const mirror = screen.getByTestId('ask-ai-composer-mirror');
     const textarea = screen.getByLabelText('Ask an analytics question');
 
+    // Nothing to share until there is an answer
+    expect(screen.queryByRole('button', { name: 'Share conversation' })).not.toBeInTheDocument();
+
     // Empty composer mirrors the placeholder so wrapped placeholders are never clipped
     expect(mirror.textContent).toBe('Ask about events, turnout, Guild, or revenue…\u200b');
 
@@ -311,7 +314,7 @@ describe('AskAI page', () => {
     expect(mirror.textContent).toBe(`${multiLine}\u200b`);
   });
 
-  it('shares an answer as text or as an admin link, and opens a shared link at that answer', async () => {
+  it('shares the whole conversation from the footer, as text or as an admin link', async () => {
     const threadId = '22222222-2222-4222-8222-222222222222';
     const message = (id: string, turn: number, answer: string) => ({
       id,
@@ -347,27 +350,21 @@ describe('AskAI page', () => {
     });
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
-    const scrollTo = vi.fn();
-    const original = Element.prototype.scrollTo;
-    Element.prototype.scrollTo = scrollTo as never;
 
     try {
-      renderAskAI(`/ask?thread=${threadId}&answer=m1`);
+      renderAskAI(`/ask?thread=${threadId}`);
       await screen.findByText('First answer.');
-      // Jumps to the shared answer rather than gliding to the end of the chat.
-      expect(scrollTo).toHaveBeenCalledTimes(1);
-      expect(scrollTo.mock.calls[0][0]).not.toHaveProperty('behavior');
-
-      fireEvent.click(screen.getAllByRole('button', { name: 'Share' })[1]);
+      fireEvent.click(screen.getByRole('button', { name: 'Share conversation' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Copy as text' }));
-      expect(writeText).toHaveBeenLastCalledWith('Question 2\n\nSecond answer.\n\nBGC data as of 17 Dec 2026');
+      expect(writeText).toHaveBeenLastCalledWith(
+        'Question 1\n\nFirst answer.\n\nQuestion 2\n\nSecond answer.\n\nBGC data as of 17 Dec 2026',
+      );
 
-      await waitFor(() => expect(screen.queryByText('Share this analysis')).not.toBeInTheDocument());
-      fireEvent.click(screen.getAllByRole('button', { name: 'Share' })[1]);
+      await waitFor(() => expect(screen.queryByText('Share this conversation')).not.toBeInTheDocument());
+      fireEvent.click(screen.getByRole('button', { name: 'Share conversation' }));
       fireEvent.click(await screen.findByRole('button', { name: /Copy link/ }));
-      expect(writeText).toHaveBeenLastCalledWith(`${window.location.origin}/ask?thread=${threadId}&answer=m2`);
+      expect(writeText).toHaveBeenLastCalledWith(`${window.location.origin}/ask?thread=${threadId}`);
     } finally {
-      Element.prototype.scrollTo = original;
       vi.unstubAllGlobals();
     }
   });
