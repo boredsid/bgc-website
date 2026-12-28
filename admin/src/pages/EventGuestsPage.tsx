@@ -218,7 +218,7 @@ export default function EventGuestsPage() {
 
       {/* Mobile bottom action bar */}
       <div
-        className="lg:hidden fixed inset-x-0 bottom-[80px] z-30 bg-white border-t border-[#E8DECF] px-4 py-2.5 grid grid-cols-2 gap-2.5"
+        className="lg:hidden fixed inset-x-0 bottom-[var(--tab-bar-h)] z-30 bg-white border-t border-[#E8DECF] px-4 py-2.5 grid grid-cols-2 gap-2.5"
       >
         <Button asChild variant="outline">
           <Link to={`/bookings/new?event_id=${id}`}>

@@ -70,6 +70,9 @@
 
 :root {
   color-scheme: light;
+  /* Height of BottomTabBar, including the iPhone home-indicator inset. Anything pinned
+     above the bar must use this: the inset makes a fixed pixel offset too short. */
+  --tab-bar-h: calc(57px + max(0.75rem, env(safe-area-inset-bottom)));
 }
 
 html, body, #root {

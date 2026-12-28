@@ -51,7 +51,7 @@ function LayoutInner() {
               'flex-1 bg-[#FFF8F0] px-4 pt-4 lg:px-8 lg:pt-7',
               fillsScreen
                 ? // Bottom padding is the height of BottomTabBar, which is hidden on desktop.
-                  'min-h-0 flex flex-col overflow-hidden pb-[calc(57px+max(0.75rem,env(safe-area-inset-bottom)))] lg:pb-0'
+                  'min-h-0 flex flex-col overflow-hidden pb-[var(--tab-bar-h)] lg:pb-0'
                 : 'overflow-auto pb-[calc(5.75rem+env(safe-area-inset-bottom))]',
             )}
           >
