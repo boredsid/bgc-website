@@ -1,4 +1,4 @@
-import { CLUES, topPoints, type PlayAs, type QuizContent, type QuizLook, type QuizQuestion, type QuizRound, type RoundType } from './quizProtocol';
+import { CLUES, topPoints, type QuizContent, type QuizLook, type QuizQuestion, type QuizRound, type RoundType } from './quizProtocol';
 
 export interface QuizEvent {
   id: string;
@@ -14,7 +14,6 @@ export interface QuizListItem {
   name: string;
   theme: string | null;
   look: QuizLook;
-  play_as: PlayAs;
   event_id: string | null;
   event: QuizEvent | null;
   updated_at: string;

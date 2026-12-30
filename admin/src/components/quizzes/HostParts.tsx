@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Disc as Piece, type Marked } from '@/lib/quizPieces';
 import { scoreText, type HostAction, type HostView, type MarkGroup } from '@/lib/quizProtocol';
 import { cn } from '@/lib/utils';
-import { PeopleList, TeamPeople } from './HostTeams';
+import { TeamPeople } from './HostTeams';
 
 export type Send = (action: HostAction) => void;
 
@@ -90,8 +90,8 @@ export function SomeoneElse({ view, send }: { view: HostView; send: Send }) {
   );
 }
 
-/** Who can answer now: teams with somebody on them, and in a tie-break only those in it. */
-export const playingNow = (view: HostView) => view.teams.filter((t) => (!view.teams_on || t.members.length > 0) && (!view.tie || view.tie.includes(t.id)));
+/** Who can answer now. In a tie-break, only those in it. */
+export const playingNow = (view: HostView) => (view.tie ? view.teams.filter((t) => view.tie!.includes(t.id)) : view.teams);
 
 /** Everyone's answers, doubtful ones first. */
 export function Marking({ view, send }: { view: HostView; send: Send }) {
@@ -145,6 +145,7 @@ export function ScoresDialog({ open, view, send, onClose }: { open: boolean; vie
   const [removing, setRemoving] = useState(false);
   const [points, setPoints] = useState('');
   const team = view.teams.find((t) => t.id === picked);
+  const several = (team?.members.length ?? 0) > 1;
   const amount = Number(points);
   const close = () => { setPicked(null); setRemoving(false); setPoints(''); onClose(); };
   const give = (sign: 1 | -1) => { if (team && amount > 0) { send({ type: 'adjust', team: team.id, points: sign * amount }); setPoints(''); setPicked(null); } };
@@ -153,7 +154,7 @@ export function ScoresDialog({ open, view, send, onClose }: { open: boolean; vie
       <DialogContent className="max-h-[88dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{team ? team.name : 'People and scores'}</DialogTitle>
-          <DialogDescription>{team ? `On ${scoreText(team.score)} points now.` : view.teams_on ? 'Tap a team to change its score, its name or who is on it.' : 'Tap someone to change their score or take them out.'}</DialogDescription>
+          <DialogDescription>{team ? `On ${scoreText(team.score)} points now.` : 'Tap anyone to change their score, their name or who they play with.'}</DialogDescription>
         </DialogHeader>
         {!team ? (
           <div className="fr-card overflow-hidden">
@@ -161,23 +162,22 @@ export function ScoresDialog({ open, view, send, onClose }: { open: boolean; vie
               <button key={t.id} type="button" onClick={() => setPicked(t.id)} className="fr-row fr-row-interactive w-full text-left cursor-pointer">
                 <span className="w-6 text-[#5E574C] tabular-nums">{t.place}</span><Disc team={t} />
                 <span className="flex-1 min-w-0 truncate text-[16px] font-semibold">{t.name}{!t.online && <span className="font-normal text-[#5E574C]"> · dropped off</span>}
-                  {view.teams_on && <span className="block text-[14px] font-normal text-[#5E574C] truncate">{t.members.map((m) => m.name).join(', ') || 'Nobody on it'}</span>}</span>
+                  {t.piece !== null && <span className="block text-[14px] font-normal text-[#5E574C] truncate">{t.members.map((m) => m.name).join(', ')}</span>}</span>
                 <b className="sg text-[19px] tabular-nums">{scoreText(t.score)}</b>
               </button>
             ))}
-            {!view.teams.length && <p className="p-4 text-[15px] text-[#5E574C]">{view.waiting.length ? 'No teams yet.' : 'Nobody has joined yet.'}</p>}
-            {view.waiting.length > 0 && <div className="p-4 space-y-2.5 border-t border-[#E8DECF]"><p className="text-[15px] font-semibold">Not on a team yet</p><PeopleList people={view.waiting} on={null} view={view} send={send} /></div>}
+            {!view.teams.length && <p className="p-4 text-[15px] text-[#5E574C]">Nobody has joined yet.</p>}
           </div>
         ) : removing ? (
           <div className="space-y-3">
-            <p className="text-[16px]">{view.teams_on ? `${team.name} loses its score. The people on it go back to picking a team.` : `${team.name} loses their score and can’t come back in on that phone.`}</p>
-            <div className="grid grid-cols-2 gap-2"><Button variant="outline" onClick={() => setRemoving(false)}>Keep {view.teams_on ? 'it' : 'them'}</Button><Button variant="destructive" onClick={() => { send({ type: 'remove', team: team.id }); close(); }}>{view.teams_on ? 'Remove the team' : 'Take them out'}</Button></div>
+            <p className="text-[16px]">{several ? `${team.name} loses its score, and ${team.members.map((m) => m.name).join(', ')} can’t come back in on those phones.` : `${team.name} loses their score and can’t come back in on that phone.`}</p>
+            <div className="grid grid-cols-2 gap-2"><Button variant="outline" onClick={() => setRemoving(false)}>Keep them</Button><Button variant="destructive" onClick={() => { send({ type: 'remove', team: team.id }); close(); }}>{several ? 'Take them all out' : 'Take them out'}</Button></div>
           </div>
         ) : (
           <div className="space-y-3">
           <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); give(1); }}>
             <label className="block text-[15px] font-semibold" htmlFor="fix-points">Points</label>
-            <input id="fix-points" inputMode="numeric" autoFocus={!view.teams_on} value={points} onChange={(e) => setPoints(e.target.value.replace(/\D/g, '').slice(0, 4))}
+            <input id="fix-points" inputMode="numeric" value={points} onChange={(e) => setPoints(e.target.value.replace(/\D/g, '').slice(0, 4))}
               className="w-full h-[52px] rounded-[10px] border border-[#CDBFA9] bg-white px-3 text-[20px] font-semibold tabular-nums" />
             <div className="grid grid-cols-2 gap-2">
               <Button type="submit" className="min-h-[50px]" disabled={!amount}><Plus />Add</Button>
@@ -187,7 +187,7 @@ export function ScoresDialog({ open, view, send, onClose }: { open: boolean; vie
             <TeamPeople team={team} view={view} send={send} />
             <div className="flex justify-between pt-1">
               <Button variant="ghost" onClick={() => setPicked(null)}>Back</Button>
-              <Button variant="ghost" className="text-[#991B1B]" onClick={() => setRemoving(true)}><UserX />{view.teams_on ? 'Remove the team' : 'Take them out'}</Button>
+              <Button variant="ghost" className="text-[#991B1B]" onClick={() => setRemoving(true)}><UserX />{several ? 'Take them all out' : 'Take them out'}</Button>
             </div>
           </div>
         )}

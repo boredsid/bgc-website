@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useCountdown, useQuizRoom, type RoomClient } from '../../lib/quiz-client';
 import { cleanCode, PIECE_COLOURS, scoreText, type ScreenView, type TeamView } from '../../lib/quiz-protocol';
-import { Disc, howItWorks, list, Mic, points, sides } from './pieces';
+import { count, Disc, howItWorks, list, Mic, points } from './pieces';
 import { qrPath } from './qr';
 import { Board, Clues, Letters, NumberLine, ScoreTrack } from './ScreenRounds';
 
@@ -141,7 +141,10 @@ function Lobby({ view }: { view: ScreenView }) {
   const roomy = teams.length <= 8;
   // Team names are longer than people's, so they stay in two columns.
   const crowded = teams_on && teams.length > 16;
-  const shown = roomy ? teams : teams.slice(0, 30);
+  const most = crowded ? 24 : 30;
+  const three = !crowded && teams.length > 20;
+  // The last place says how many more there are.
+  const shown = teams.length <= most ? teams : teams.slice(0, most - 1);
   return (
     <>
       <div className="s-top">
@@ -154,13 +157,14 @@ function Lobby({ view }: { view: ScreenView }) {
           {view.practice ? (
             <div className="col" style={{ gap: 18, margin: 'auto 0' }}>
               <h1 style={{ fontSize: 76, lineHeight: 1, letterSpacing: '-.035em' }}>Practice run</h1>
-              <p style={{ fontSize: 34, lineHeight: 1.25, fontWeight: 500 }}>{teams_on ? 'These teams' : 'These eight'} are pretend. Nothing here is saved.</p>
+              <p style={{ fontSize: 34, lineHeight: 1.25, fontWeight: 500 }}>These eight are pretend. Nothing here is saved.</p>
             </div>
           ) : (
             <>
               <div className="col" style={{ gap: 14 }}>
                 <h1 style={{ fontSize: 69, lineHeight: 1, letterSpacing: '-.035em' }}>Join on your phone</h1>
                 <div style={{ fontSize: 47, lineHeight: 1, fontWeight: 700, letterSpacing: '-.03em' }}>{HOST}</div>
+                <div style={{ fontSize: 26, lineHeight: 1.2, fontWeight: 500, marginTop: 4 }}>With friends? Join, then tap <b>Join a friend</b></div>
               </div>
               <div className="row" style={{ gap: 32 }}>
                 <Qr text={`https://${HOST}?c=${view.code}`} />
@@ -172,16 +176,16 @@ function Lobby({ view }: { view: ScreenView }) {
             </>
           )}
         </div>
-        <div style={{ alignSelf: 'center', display: 'grid', gridTemplateColumns: roomy ? 'minmax(0, 1fr)' : `repeat(${teams.length <= 20 || teams_on ? 2 : 3}, minmax(0, 1fr))`, gap: roomy ? 8 : crowded ? '3px 22px' : '10px 18px' }}>
-          {!teams.length && <p style={{ fontSize: 30, fontWeight: 500, color: 'var(--on-2)', textAlign: 'center' }}>{!teams_on ? 'Names show up here as people join' : people ? 'Waiting for the first team name' : 'Teams show up here as people join'}</p>}
+        <div style={{ alignSelf: 'center', display: 'grid', gridTemplateColumns: roomy ? 'minmax(0, 1fr)' : `repeat(${three ? 3 : 2}, minmax(0, 1fr))`, gap: roomy ? 8 : crowded ? '3px 22px' : '10px 18px' }}>
+          {!teams.length && <p style={{ fontSize: 30, fontWeight: 500, color: 'var(--on-2)', textAlign: 'center' }}>Names show up here as people join</p>}
           {shown.map((t) => (
-            <div key={t.id} className="row pop" style={{ gap: 14, height: roomy ? 62 : crowded ? 42 : 46, minWidth: 0, borderBottom: roomy ? '2px solid var(--dash)' : 0 }}>
-              <Disc team={t} size={roomy ? 46 : crowded ? 32 : 36} />
-              <span className="grow" style={{ fontSize: roomy ? 31 : crowded ? 21 : 24, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.name}</span>
-              {teams_on && roomy && <span className="num" style={{ fontSize: roomy ? 28 : 22, fontWeight: 500, color: 'var(--on-2)' }}>{view.members[t.id]?.length ?? 0}<span className="sr"> people</span></span>}
+            <div key={t.id} className="row pop" style={{ gap: three ? 10 : 14, height: roomy ? 62 : crowded ? 42 : 46, minWidth: 0, borderBottom: roomy ? '2px solid var(--dash)' : 0 }}>
+              <Disc team={t} size={roomy ? 46 : crowded || three ? 32 : 36} />
+              <span className="grow" style={{ fontSize: roomy ? 31 : crowded || three ? 21 : 24, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.name}</span>
+              {t.piece !== null && roomy && <span className="num" style={{ fontSize: roomy ? 28 : 22, fontWeight: 500, color: 'var(--on-2)' }}>{view.members[t.id]?.length ?? 0}<span className="sr"> people</span></span>}
             </div>
           ))}
-          {teams.length > shown.length && <b style={{ fontSize: 24 }}>and {teams.length - shown.length} more</b>}
+          {teams.length > shown.length && <b style={{ fontSize: 22, alignSelf: 'center', whiteSpace: 'nowrap' }}>+{teams.length - shown.length} more</b>}
         </div>
       </div>
     </>
@@ -383,7 +387,7 @@ function scoredLine(view: ScreenView): string {
   if (!won.length) return 'Nobody got it';
   const same = won.every((s) => s.points === won[0].points);
   if (won.length === 1) return `${points(won[0].points)} to ${nameOf(view, won[0].team)?.name ?? 'one of you'}`;
-  const who = `${won.length} ${sides(view.teams_on, won.length)}`;
+  const who = count(won.map((s) => nameOf(view, s.team)));
   return same ? `${who} get ${points(won[0].points)} each` : `${who} got it`;
 }
 
@@ -424,7 +428,8 @@ function Answer({ view }: { view: ScreenView }) {
 
 function Scores({ view }: { view: ScreenView }) {
   const r = view.round!;
-  const track = view.teams_on && view.teams.length > 0;
+  // Past this many, the pieces would only pile up.
+  const track = view.teams_on && view.teams.length <= 24;
   const shown = view.teams.slice(0, 10);
   const half = Math.max(Math.ceil(shown.length / 2), Math.min(shown.length, 4));
   const left = r.total - r.number;
@@ -480,7 +485,7 @@ function Winners({ view }: { view: ScreenView }) {
     <div className="row" style={{ flex: 1, alignItems: 'flex-end', gap: 40, justifyContent: 'space-between' }}>
       <div className="col" style={{ gap: 18, alignSelf: 'center', width: 340 }}>
         <h1 style={{ fontSize: winners.length > 2 ? 46 : 60, lineHeight: 1.02, letterSpacing: '-.03em', overflowWrap: 'anywhere' }}>
-          {winners.length === 1 ? `${a.name} ${view.teams_on ? 'win' : 'wins'} it` : winners.length <= 3 ? `${list(winners.map((w) => w.name))} share it` : `${winners.length} ${sides(view.teams_on, winners.length)} share it`}
+          {winners.length === 1 ? `${a.name} ${a.piece === null ? 'wins' : 'win'} it` : winners.length <= 3 ? `${list(winners.map((w) => w.name))} share it` : `${count(winners)} share it`}
         </h1>
         <p style={{ fontSize: 27, lineHeight: 1.3, color: 'var(--on-2)' }}>{crew.length > 0 && crew.length <= 8 ? `${list(crew)}. Take a bow.` : `Thanks for playing ${view.quiz.name}.`}</p>
       </div>

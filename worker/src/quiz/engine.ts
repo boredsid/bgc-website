@@ -6,7 +6,7 @@
 
 import { markTyped, normalise } from './marking';
 import {
-  CLUES, MAX_TEAM_NAME, MAX_TEAMS, modesFor, readNumber, roundLabel, TIE_BREAKS, topPoints,
+  CLUES, MAX_TEAM_NAME, modesFor, readNumber, roundLabel, TIE_BREAKS, topPoints,
   type AnswerMode, type HostAction, type Phase, type QuizContent, type QuizQuestion, type QuizRound, type RefusalReason, type Stage,
 } from './protocol';
 
@@ -19,12 +19,29 @@ const BUZZ_LATE_MS = 900;
 const COLOURS = 8;
 const HISTORY = 10;
 const BOT_NAMES = ['Aditi', 'Kabir', 'Meera', 'Nikhil', 'Sneha', 'Zoya', 'Farah', 'Rohan'];
-const BOT_TEAMS = ['Meeple People', 'Roll Models', 'Sheep for Wood', 'Quizzly Bears'];
+/** Some practice players are in teams and the rest on their own, as on the night. */
+const BOT_TEAMS: Array<[name: string, ...members: number[]]> = [['Meeple People', 0, 1, 2], ['Quizzly Bears', 3, 4]];
 
-/** Playing solo, everyone is a team of one and `piece` is null. */
-export interface Team { id: string; name: string; colour: number; piece: number | null; joined: number }
-/** `team` is null for someone in a team quiz who hasn't picked one. */
-export interface Player { id: string; token: string; name: string; team: string | null; bot: boolean }
+/**
+ * A side: one person, or a team once somebody joins them. Everything in play
+ * (answers, buzzes, points) belongs to a side, never to a person.
+ */
+export interface Team {
+  id: string;
+  name: string;
+  colour: number;
+  /** A playing piece, which only teams have. */
+  piece: number | null;
+  joined: number;
+  /** Whose side it is. An unnamed team is called after them. */
+  lead?: string;
+  named?: boolean;
+}
+export interface Player {
+  id: string; token: string; name: string; team: string; bot: boolean;
+  /** Came in after the start. */
+  late?: boolean;
+}
 export interface Answer {
   text: string;
   option: number | null;
@@ -93,7 +110,6 @@ interface Snapshot extends Progress {
 
 export interface RoomState extends Progress {
   kind: 'live' | 'practice';
-  teams_on: boolean;
   code: string;
   phase: Phase;
   round: number;
@@ -122,24 +138,26 @@ const no = (message: string): Outcome => ({ ok: false, message });
 
 export function createRoom(content: QuizContent, o: { kind: 'live' | 'practice'; code: string; seed?: number }): RoomState {
   const state: RoomState = {
-    kind: o.kind, teams_on: content.play_as === 'teams', code: o.code, phase: 'lobby', round: 0, index: 0, question: null,
+    kind: o.kind, code: o.code, phase: 'lobby', round: 0, index: 0, question: null,
     modes: content.rounds.map((r) => r.answer_mode), teams: [], players: [], blocked: [], next_id: 1, log: [],
     turn: 0, step: 1, latecomers: true, history: [], seed: o.seed ?? 1, ...newProgress(),
   };
   if (o.kind === 'practice') {
-    BOT_NAMES.forEach((name, i) => {
-      const bot = addPlayer(state, `bot:${name}`, name, true);
-      if (state.teams_on) bot.team = state.teams[i % BOT_TEAMS.length]?.id ?? addTeam(state, BOT_TEAMS[i % BOT_TEAMS.length]).id;
-    });
+    const bots = BOT_NAMES.map((name) => addPlayer(state, `bot:${name}`, name, true));
+    for (const [name, lead, ...rest] of BOT_TEAMS) {
+      const team = sideOf(state, bots[lead].team)!;
+      rest.forEach((i) => place(state, bots[i], team));
+      Object.assign(team, { name, named: true });
+    }
   }
   return state;
 }
 
 /** Brings a room saved by an earlier version of this code up to date. */
 export function upgradeRoom(state: RoomState, content: QuizContent): void {
-  if ('teams_on' in state) return;
+  if ('tie_used' in state) return;
   const old = state as RoomState;
-  Object.assign(old, { teams_on: false, ...newProgress(), history: [] });
+  Object.assign(old, { ...newProgress(), history: [] });
   old.teams.forEach((t) => { t.piece ??= null; });
   if (old.question) Object.assign(old.question, { clue: -1, wager: null });
   content.tie_break ??= null;
@@ -149,24 +167,83 @@ export function upgradeRoom(state: RoomState, content: QuizContent): void {
 // People and teams
 // ---------------------------------------------------------------------------
 
+const sideOf = (state: RoomState, id: string | null) => state.teams.find((t) => t.id === id);
+export const membersOf = (state: RoomState, side: string): Player[] => state.players.filter((p) => p.team === side);
+/** Whether anyone has joined anyone. */
+export const hasTeams = (state: RoomState): boolean => state.teams.some((t) => t.piece !== null);
+
+/** Somewhere for one person to play, on their own until somebody joins them. */
+function addSide(state: RoomState, player: Pick<Player, 'id' | 'name'>): Team {
+  const joined = Math.max(-1, ...state.teams.map((t) => t.joined)) + 1;
+  const side: Team = { id: `t${state.next_id++}`, name: player.name, colour: joined % COLOURS, piece: null, joined, lead: player.id };
+  state.teams.push(side);
+  return side;
+}
+
 function addPlayer(state: RoomState, token: string, name: string, bot: boolean): Player {
   const id = `p${state.next_id++}`;
-  // Playing solo, everyone is a team of one.
-  const player: Player = { id, token, name, team: state.teams_on ? null : id, bot };
-  if (!state.teams_on) state.teams.push({ id, name, colour: state.teams.length % COLOURS, piece: null, joined: state.teams.length });
+  const player: Player = { id, token, name, team: addSide(state, { id, name }).id, bot, late: state.phase !== 'lobby' };
   state.players.push(player);
   return player;
 }
 
-function addTeam(state: RoomState, name: string): Team {
-  // The first look nobody has: eight pieces in their own colours, then the same pieces in other colours.
+/** The first look no other team has: eight pieces in their own colours, then the same pieces in other colours. */
+function freeLook(state: RoomState): Pick<Team, 'piece' | 'colour'> {
   const look = (n: number) => ({ piece: n % COLOURS, colour: (n + Math.floor(n / COLOURS) * 3) % COLOURS });
-  let n = 0;
-  while (state.teams.some((t) => t.piece === look(n).piece && t.colour === look(n).colour)) n++;
-  const id = `t${state.next_id++}`;
-  const team: Team = { id, name, ...look(n), joined: Math.max(-1, ...state.teams.map((t) => t.joined)) + 1 };
-  state.teams.push(team);
-  return team;
+  const looks = Array.from({ length: COLOURS * COLOURS }, (_, n) => look(n));
+  return looks.find((l) => !state.teams.some((t) => t.piece === l.piece && t.colour === l.colour)) ?? look(state.next_id % looks.length);
+}
+
+function nameTaken(state: RoomState, name: string, side?: Team): boolean {
+  const same = (x: { name: string }) => x.name.toLowerCase() === name.toLowerCase();
+  // Somebody on their own has the same name as their side.
+  return state.teams.some((t) => t !== side && same(t)) || state.players.some((p) => same(p) && !(side?.piece === null && p.team === side.id));
+}
+function unique(state: RoomState, name: string, side?: Team): string {
+  let out = name;
+  for (let n = 2; nameTaken(state, out, side); n++) out = `${name} ${n}`;
+  return out;
+}
+
+/**
+ * Two people make a team, which gets a piece and a name. Before the start,
+ * someone left alone goes back to being themselves. Afterwards a team stays a
+ * team, so nobody loses track of it on the big screen.
+ */
+function reshape(state: RoomState, side: Team): void {
+  const members = membersOf(state, side.id);
+  if (!members.some((p) => p.id === side.lead)) side.lead = members[0].id;
+  const { name } = members.find((p) => p.id === side.lead)!;
+  if (members.length > 1) {
+    const isNew = side.piece === null;
+    if (isNew) Object.assign(side, freeLook(state));
+    if (!side.named && (isNew || state.phase === 'lobby')) side.name = unique(state, `Team ${name}`, side);
+  } else if (state.phase === 'lobby') {
+    Object.assign(side, { piece: null, colour: side.joined % COLOURS, named: false });
+    side.name = unique(state, name, side);
+  }
+}
+
+/** Moves someone to another side, or to one of their own. A side nobody is left on goes, points and all. */
+function place(state: RoomState, player: Player, to: Team | null): void {
+  const from = sideOf(state, player.team);
+  if (to ? to === from : from && membersOf(state, from.id).length === 1) return;
+  const target = to ?? addSide(state, player);
+  player.team = target.id;
+  if (from) { if (membersOf(state, from.id).length) reshape(state, from); else dropSide(state, from.id); }
+  reshape(state, target);
+}
+
+function dropSide(state: RoomState, id: string): void {
+  state.teams = state.teams.filter((t) => t.id !== id);
+  if (state.tie) state.tie = state.tie.filter((t) => t !== id);
+  if (state.picker === id) state.picker = lastPlace(state);
+  const q = state.question;
+  if (!q) return;
+  delete q.answers[id];
+  q.queue = q.queue.filter((b) => b.team !== id);
+  q.order = q.order.filter((t) => t !== id);
+  q.bots = q.bots.filter((b) => b.team !== id);
 }
 
 export function cleanName(raw: unknown, longest = MAX_NAME): string | null {
@@ -185,54 +262,53 @@ export function join(state: RoomState, token: string, rawName: unknown): { playe
   if (state.players.length >= MAX_PLAYERS) return { refused: 'full' };
   const name = cleanName(rawName);
   if (!name) return { refused: 'bad_name' };
-  const taken = new Set([...state.players, ...state.teams].map((t) => t.name.toLowerCase()));
-  let unique = name;
-  for (let n = 2; taken.has(unique.toLowerCase()); n++) unique = `${name} ${n}`;
   // Someone who arrives during an out-loud question waits for the next one.
-  return { player: addPlayer(state, token, unique, false) };
+  return { player: addPlayer(state, token, unique(state, name), false) };
 }
 
-/** Once the quiz is under way, only the host moves people who are on a team. */
-const canChoose = (state: RoomState, player: Player) => state.teams_on && state.phase !== 'finished' && (player.team === null || state.phase === 'lobby');
-
-export function joinTeam(state: RoomState, player: Player, team: unknown): Outcome {
-  if (!canChoose(state, player)) return no('Ask the host to move you.');
-  if (!state.teams.some((t) => t.id === team)) return no('That team has gone. Pick another one.');
-  player.team = team as string;
-  dropEmptyTeams(state);
-  return OK;
+/** Until the start. After that, only somebody who came late, is alone and hasn't scored: they may be looking for their friends. */
+export function canJoin(state: RoomState, player: Player): boolean {
+  if (state.phase === 'lobby') return true;
+  return state.phase !== 'finished' && player.late === true && membersOf(state, player.team).length === 1 && !state.log.some(([team]) => team === player.team);
 }
 
-export function startTeam(state: RoomState, player: Player, rawName: unknown): Outcome {
-  if (!canChoose(state, player)) return no('Ask the host to move you.');
-  const name = cleanName(rawName, MAX_TEAM_NAME);
-  if (!name) return no('Type a name for your team.');
-  const same = state.teams.find((t) => t.name.toLowerCase() === name.toLowerCase());
-  if (same) return no(`There's already a team called ${same.name}. Join it, or pick another name.`);
-  if (state.teams.length >= MAX_TEAMS) return no('There are enough teams. Join one of them.');
-  player.team = addTeam(state, name).id;
-  dropEmptyTeams(state);
+export function joinSide(state: RoomState, player: Player, to: unknown): Outcome {
+  if (!canJoin(state, player)) return no('The quiz has started. Ask the host to move you.');
+  const side = state.teams.find((t) => t.id === to);
+  if (!side) return no("They've just moved. Pick again.");
+  const q = state.question;
+  if (q && (q.answers[player.team] || q.tried.includes(player.team) || q.queue.some((b) => b.team === player.team) || answering(state) === player.team)) {
+    return no("You've answered this one. Join them when it's over.");
+  }
+  place(state, player, side);
   return OK;
 }
 
 export function leaveTeam(state: RoomState, player: Player): Outcome {
-  if (!canChoose(state, player)) return no('Ask the host to move you.');
-  player.team = null;
-  dropEmptyTeams(state);
+  if (state.phase !== 'lobby') return no('The quiz has started. Ask the host to move you.');
+  place(state, player, null);
   return OK;
 }
 
-/** Before the start, a team everyone has left disappears. Afterwards it keeps its points. */
-function dropEmptyTeams(state: RoomState): void {
-  if (!state.teams_on || state.phase !== 'lobby') return;
-  state.teams = state.teams.filter((t) => state.players.some((p) => p.team === t.id));
+export function nameTeam(state: RoomState, player: Player, rawName: unknown): Outcome {
+  const side = sideOf(state, player.team)!;
+  if (state.phase !== 'lobby') return no('The quiz has started. Ask the host to change it.');
+  if (side.piece === null) return no('You need somebody else on your team first.');
+  return rename(state, side, rawName);
 }
 
-/** Teams that can have a go now: somebody is on them, and in a tie-break, they're in it. */
-export function playing(state: RoomState): Team[] {
-  const staffed = new Set(state.players.map((p) => p.team));
-  return state.teams.filter((t) => staffed.has(t.id) && (!state.tie || state.tie.includes(t.id)));
+function rename(state: RoomState, side: Team, rawName: unknown): Outcome {
+  const name = cleanName(rawName, side.piece === null ? MAX_NAME : MAX_TEAM_NAME);
+  if (!name) return no('Type a name.');
+  if (nameTaken(state, name, side)) return no(`Somebody is already called ${name}. Try another name.`);
+  side.name = name;
+  if (side.piece === null) membersOf(state, side.id).forEach((p) => { p.name = name; });
+  else side.named = true;
+  return OK;
 }
+
+/** Sides that can have a go now. In a tie-break, only the ones in it. */
+export const playing = (state: RoomState): Team[] => (state.tie ? state.teams.filter((t) => state.tie!.includes(t.id)) : state.teams);
 
 export function scores(state: RoomState): Map<string, number> {
   const totals = new Map(state.teams.map((t) => [t.id, 0]));
@@ -255,8 +331,7 @@ export function ranking(state: RoomState): Ranked[] {
 export function tieToBreak(state: RoomState, content: QuizContent): string[] | null {
   const between = state.tie ? state.question?.stage === 'revealed' : state.phase === 'scores' && state.round >= content.rounds.length - 1;
   if (!between || state.tie_used >= tieRound(content).questions.length) return null;
-  const here = new Set(state.players.map((p) => p.team));
-  const list = ranking(state).filter((r) => here.has(r.team.id));
+  const list = ranking(state);
   const first = list.find((r, i) => r.place <= 3 && list[i + 1]?.place === r.place);
   return first ? list.filter((r) => r.place === first.place).map((r) => r.team.id) : null;
 }
@@ -337,7 +412,7 @@ export function primaryAction(state: RoomState, content: QuizContent): { label: 
   const at = (label: string, blocked: string | null = null) => ({ label, blocked });
   const lastRound = state.round >= content.rounds.length - 1;
   switch (state.phase) {
-    case 'lobby': return at('Start the quiz', playing(state).length ? null : state.players.length ? 'Nobody is on a team yet' : 'Nobody has joined yet');
+    case 'lobby': return at('Start the quiz', state.teams.length ? null : 'Nobody has joined yet');
     case 'round_intro': return at(round!.type === 'clue_board' ? 'Show the board' : 'Show question 1');
     case 'scores': return at(lastRound ? 'Show the winners' : `Start round ${state.round + 2}`);
     case 'board': case 'finished': return null;
@@ -430,7 +505,7 @@ function planBots(state: RoomState, content: QuizContent, now: number): void {
   q.bots = [];
   if (mode === 'aloud') return;
   // One of them speaks for each team.
-  const bots = playing(state).filter((t) => !q.tried.includes(t.id) && !q.answers[t.id]?.locked_at && state.players.some((p) => p.bot && p.team === t.id));
+  const bots = playing(state).filter((t) => !q.tried.includes(t.id) && !q.answers[t.id]?.locked_at && membersOf(state, t.id).some((p) => p.bot));
   if (mode === 'buzz') {
     for (const t of bots) {
       if (random(state) < 0.45) q.bots.push({ at: now + 2500 + random(state) * 6000, team: t.id, kind: 'buzz', text: '', option: null });
@@ -835,51 +910,33 @@ function act(state: RoomState, content: QuizContent, action: HostAction, now: nu
       return OK;
 
     case 'remove': {
-      const team = state.teams.find((t) => t.id === action.team);
-      if (!team) return OK;
+      if (!state.teams.some((t) => t.id === action.team)) return OK;
       // Pass the floor on without taking points.
-      if (floor === team.id) missed(state, content, now, 0);
-      const members = state.players.filter((p) => p.team === team.id);
-      // A team's people go back to picking one. Playing solo, removing a team is removing a person.
-      if (state.teams_on) members.forEach((p) => { p.team = null; });
-      else removePlayers(state, members);
-      state.teams = state.teams.filter((t) => t.id !== team.id);
-      if (state.tie) state.tie = state.tie.filter((t) => t !== team.id);
-      if (state.picker === team.id) state.picker = lastPlace(state);
-      if (state.question) {
-        const now_ = state.question;
-        delete now_.answers[team.id];
-        now_.queue = now_.queue.filter((b) => b.team !== team.id);
-        now_.order = now_.order.filter((t) => t !== team.id);
-        now_.bots = now_.bots.filter((b) => b.team !== team.id);
-      }
+      if (floor === action.team) missed(state, content, now, 0);
+      removePlayers(state, membersOf(state, action.team));
+      dropSide(state, action.team);
       return OK;
     }
     case 'remove_player': {
       const player = state.players.find((p) => p.id === action.player);
       if (!player) return OK;
-      if (!state.teams_on) return act(state, content, { type: 'remove', team: player.team! }, now);
+      if (membersOf(state, player.team).length === 1) return act(state, content, { type: 'remove', team: player.team }, now);
       removePlayers(state, [player]);
-      dropEmptyTeams(state);
+      reshape(state, sideOf(state, player.team)!);
       return OK;
     }
     case 'move': {
       const player = state.players.find((p) => p.id === action.player);
-      if (!state.teams_on || !player) return no("They've left the quiz.");
-      if (!state.teams.some((t) => t.id === action.team)) return no('That team has gone.');
-      player.team = action.team;
-      dropEmptyTeams(state);
+      const to = action.team === null ? null : sideOf(state, action.team);
+      if (!player || to === undefined) return no("They've left the quiz.");
+      if (to?.id === player.team) return OK;
+      if (floor === player.team && to && membersOf(state, player.team).length === 1) missed(state, content, now, 0);
+      place(state, player, to);
       return OK;
     }
     case 'rename': {
-      const team = state.teams.find((t) => t.id === action.team);
-      const name = cleanName(action.name, state.teams_on ? MAX_TEAM_NAME : MAX_NAME);
-      if (!team) return no("They've left the quiz.");
-      if (!name) return no('Type a name.');
-      if (state.teams.some((t) => t !== team && t.name.toLowerCase() === name.toLowerCase())) return no(`Someone is already called ${name}.`);
-      team.name = name;
-      if (!state.teams_on) state.players.filter((p) => p.team === team.id).forEach((p) => { p.name = name; });
-      return OK;
+      const side = sideOf(state, action.team);
+      return side ? rename(state, side, action.name) : no("They've left the quiz.");
     }
 
     case 'end': {
@@ -914,7 +971,7 @@ export function submit(state: RoomState, content: QuizContent, player: Player, q
   const wanted = questionOf(state, content);
   const { team } = player;
   if (!q || wanted?.id !== questionId || q.stage !== 'open' || modeOf(state) !== 'phones') return false;
-  if (!team || !playing(state).some((t) => t.id === team) || q.answers[team]?.locked_at) return false;
+  if (!playing(state).some((t) => t.id === team) || q.answers[team]?.locked_at) return false;
   const round = roundOf(state, content)!;
   const answer: Answer = { text: '', option: null, locked_at: null, right: null, auto: true, by: player.id, worth: null };
   if (round.type === 'multiple_choice') {
@@ -944,7 +1001,7 @@ export function buzz(state: RoomState, content: QuizContent, player: Player, que
   const q = state.question;
   if (!q || q.wager !== null || modeOf(state) !== 'buzz' || questionOf(state, content)?.id !== questionId) return false;
   const { team } = player;
-  if (!team || q.tried.includes(team) || q.queue.some((b) => b.team === team)) return false;
+  if (q.tried.includes(team) || q.queue.some((b) => b.team === team)) return false;
   const claimed = Number.isFinite(pressedAt) ? pressedAt : now;
   const at = Math.min(now, Math.max(claimed, now - Math.max(0, slowest), q.opened_at ?? now));
 

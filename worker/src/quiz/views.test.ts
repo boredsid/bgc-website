@@ -1,14 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { answering, buzz, createRoom, hostAction, join, primaryAction, questionOf, startTeam, submit, tick, type Player } from './engine';
+import { answering, buzz, createRoom, hostAction, join, joinSide, primaryAction, questionOf, submit, tick, type Player } from './engine';
 import type { AnswerMode, HostAction, QuizContent } from './protocol';
 import { teamContent, testContent } from './test-content';
 import { frame, hostView, playerView, screenView } from './views';
 
 /** Plays a whole quiz, handing every step to `look`. */
-function play(content: QuizContent, look: (at: { revealed: boolean; question: string | null; stage: string | null; clue: number }, views: { screen: string; phones: string[] }) => void) {
+function play(content: QuizContent, withTeam: boolean, look: (at: { revealed: boolean; question: string | null; stage: string | null; clue: number }, views: { screen: string; phones: string[] }) => void) {
   const room = createRoom(content, { kind: 'live', code: 'KLMT' });
   const people = ['Priya', 'Kabir', 'Zoya'].map((n) => (join(room, n, n) as { player: Player }).player);
-  if (room.teams_on) people.forEach((p) => startTeam(room, p, `Team ${p.name}`));
+  // Zoya plays with someone, and the others alone.
+  if (withTeam) { const { player } = join(room, 'Dev', 'Dev') as { player: Player }; joinSide(room, player, people[2].team); }
   let now = 1_000_000;
   const show = () => {
     const f = frame(room, content);
@@ -48,7 +49,7 @@ describe('secrecy', () => {
     if (mode !== 'as written') content.rounds.forEach((r) => { if (r.type !== 'nearest') r.answer_mode = mode as AnswerMode; });
     let steps = 0;
     const seen = new Set<string>();
-    play(content, ({ revealed, question, stage, clue }, { screen, phones }) => {
+    play(content, kind === 'teams', ({ revealed, question, stage, clue }, { screen, phones }) => {
       steps++;
       for (const text of [screen, ...phones]) {
         const view = JSON.parse(text);

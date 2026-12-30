@@ -3,12 +3,12 @@
 // hidden on the page, they aren't sent. views.test.ts checks every step.
 
 import {
-  answering, keyOf, labelOf, maxWager, missBy, modeOf, primaryAction, questionOf, ranking, roundOf, squareName, stake, tieToBreak,
+  answering, canJoin, hasTeams, keyOf, labelOf, maxWager, membersOf, missBy, modeOf, primaryAction, questionOf, ranking, roundOf, squareName, stake, tieToBreak,
   type Player, type QuestionState, type RoomState,
 } from './engine';
 import {
-  BOARD_COLS, BOARD_ROWS, CLUES, MAX_TEAMS, puzzleOf, readNumber, topPoints,
-  type BoardView, type BuzzView, type HostView, type MarkGroup, type PickerView, type PickView, type PlayerView, type QuestionView,
+  BOARD_COLS, BOARD_ROWS, CLUES, puzzleOf, readNumber, topPoints,
+  type BoardView, type BuzzView, type HostView, type MarkGroup, type PickView, type PlayerView, type QuestionView,
   type QuizContent, type RevealView, type ScreenView, type TeamView, type TimerView,
 } from './protocol';
 
@@ -17,13 +17,14 @@ export interface Frame {
   state: RoomState;
   content: QuizContent;
   teams: TeamView[];
-  /** Who is on each team. Empty when people play for themselves. */
+  /** Who is on each team. People on their own aren't in it. */
   members: Record<string, string[]>;
 }
 
 export function frame(state: RoomState, content: QuizContent): Frame {
   const members: Record<string, string[]> = {};
-  if (state.teams_on) for (const p of state.players) if (p.team) (members[p.team] ??= []).push(p.name);
+  for (const t of state.teams) if (t.piece !== null) members[t.id] = [];
+  for (const p of state.players) members[p.team]?.push(p.name);
   return {
     state, content, members,
     teams: ranking(state).map(({ team, score, place }) => ({ id: team.id, name: team.name, colour: team.colour, piece: team.piece, score, place })),
@@ -38,7 +39,7 @@ function base(f: Frame) {
     stage: state.question?.stage ?? null,
     quiz: { name: content.name, theme: content.theme, look: content.look },
     practice: state.kind === 'practice',
-    teams_on: state.teams_on,
+    teams_on: hasTeams(state),
     tie: state.tie,
     names: Object.fromEntries((state.tie ?? []).map((id) => [id, state.teams.find((t) => t.id === id)?.name ?? ''])),
     round: round && state.phase !== 'lobby' ? {
@@ -100,9 +101,11 @@ function timerView(q: QuestionState | null): TimerView | null {
   return { deadline: q.deadline, left_ms: q.left_ms, total_ms: q.total_ms };
 }
 
-/** The player's name, when they're one of a team. */
-const teammate = (state: RoomState, id: string | undefined): string | null =>
-  (state.teams_on ? (state.players.find((p) => p.id === id)?.name ?? null) : null);
+/** Who it was, when they're one of a team. */
+function teammate(state: RoomState, id: string | undefined): string | null {
+  const player = state.players.find((p) => p.id === id);
+  return player && state.teams.some((t) => t.id === player.team && t.piece !== null) ? player.name : null;
+}
 
 function buzzView(state: RoomState): BuzzView | null {
   const q = state.question;
@@ -168,7 +171,7 @@ function playerBuzz(f: Frame, player: Player): PlayerView['buzz'] {
   const q = state.question;
   const team = player.team;
   // A secret wager has no buzzers, but one team still has the floor.
-  if (!q || !team || (modeOf(state) !== 'buzz' && q.wager === null)) return null;
+  if (!q || (modeOf(state) !== 'buzz' && q.wager === null)) return null;
   if (q.stage === 'revealed' || q.stage === 'checking' || q.stage === 'wager') return null;
   const nothing = { first: null, by: null, place: 0, gap_ms: 0 };
   if (q.tried.includes(team)) return { state: 'out', ...nothing };
@@ -182,21 +185,18 @@ function playerBuzz(f: Frame, player: Player): PlayerView['buzz'] {
   return { state: 'other', first, by: null, place: 0, gap_ms: 0 };
 }
 
-/** For someone in a team quiz who hasn't picked a team. */
-export function pickerView(f: Frame, player: Player): PickerView {
-  const { state, content } = f;
-  return {
-    role: 'picker', code: state.code, name: player.name, quiz: { name: content.name, look: content.look },
-    teams: [...state.teams].sort((a, b) => a.joined - b.joined).map((t) => ({ id: t.id, name: t.name, colour: t.colour, piece: t.piece, members: f.members[t.id] ?? [] })),
-    can_start: state.teams.length < MAX_TEAMS,
-  };
+/** Who they could join: teams first, then people on their own. */
+function othersView(f: Frame, player: Player): PlayerView['others'] {
+  return f.state.teams.filter((t) => t.id !== player.team)
+    .map((t) => ({ id: t.id, name: t.name, colour: t.colour, piece: t.piece, members: f.members[t.id] ?? [] }))
+    .sort((a, b) => Number(a.piece === null) - Number(b.piece === null) || a.name.localeCompare(b.name));
 }
 
-export function playerView(f: Frame, player: Player): PlayerView {
+export function playerView(f: Frame, player: Player, browsing = false): PlayerView {
   const { state, content } = f;
   const q = state.question;
   const mode = modeOf(state);
-  const team = player.team!;
+  const { team } = player;
   const mine = f.teams.find((t) => t.id === team)!;
   const a = q?.answers[team] ?? null;
   const wanted = questionOf(state, content);
@@ -210,9 +210,10 @@ export function playerView(f: Frame, player: Player): PlayerView {
     question: mode === 'phones' || content.question_on_phones ? questionView(f) : null,
     timer: timerView(q),
     me: {
-      player: player.id, name: player.name, team: mine, members: (f.members[team] ?? []).filter((n) => n !== player.name), teams: f.teams.length,
+      player: player.id, name: player.name, team: mine, members: membersOf(state, team).filter((p) => p !== player).map((p) => p.name), teams: f.teams.length,
       tied_with: f.teams.filter((t) => t.place === mine.place).length - 1,
     },
+    can_join: canJoin(state, player), others: browsing && canJoin(state, player) ? othersView(f, player) : null,
     answer: a && {
       text: a.text, option: a.option, locked: a.locked_at !== null || q!.stage !== 'open',
       by: a.by === player.id ? null : teammate(state, a.by), worth: a.worth,
@@ -246,9 +247,8 @@ export function hostView(f: Frame, online: ReadonlySet<string>, saved: boolean |
     coming_up: upcoming ? upcoming.prompt || upcoming.data.clues?.[0] || upcoming.answer : nextRound ? `Round ${state.round + 2}: ${labelOf(state, content, state.round + 1)}` : null,
     teams: f.teams.map((t) => ({
       ...t, online: live.has(t.id), bot: bots.has(t.id),
-      members: state.teams_on ? state.players.filter((p) => p.team === t.id).map((p) => ({ id: p.id, name: p.name, online: p.bot || online.has(p.id) })) : [],
+      members: membersOf(state, t.id).map((p) => ({ id: p.id, name: p.name, online: p.bot || online.has(p.id) })),
     })),
-    waiting: state.players.filter((p) => p.team === null).map((p) => ({ id: p.id, name: p.name })),
     people: state.players.filter((p) => p.bot || online.has(p.id)).length,
     locked: q?.stage === 'open' ? lockedTeams(q) : [],
     groups: q && (q.stage === 'checking' || q.stage === 'revealed') ? groups(f) : [],

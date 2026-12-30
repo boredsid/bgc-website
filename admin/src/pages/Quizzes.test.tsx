@@ -30,7 +30,7 @@ const config = { points_right: 10, points_wrong: 0, seconds: 30, speed_bonus: fa
 const question = (o: Partial<QuizQuestion> = {}): QuizQuestion => ({ id: crypto.randomUUID(), prompt: 'Currency of Japan?', answer: 'Yen', accept: [], image_url: null, note: null, data: {}, ...o });
 const round = (o: object = {}) => ({ id: 'r1', position: 1, version: 4, type: 'open', answer_mode: 'phones', title: null, config, questions: [question()], ...o });
 const quiz = (o: object = {}) => ({
-  id: 'z1', name: 'Quiz Night', theme: null, look: 'felt', play_as: 'solo', question_on_phones: true, event_id: null, event: null, live_code: null, last_played: null, rounds: [round()], ...o,
+  id: 'z1', name: 'Quiz Night', theme: null, look: 'felt', question_on_phones: true, event_id: null, event: null, live_code: null, last_played: null, rounds: [round()], ...o,
 });
 const show = (path: string, element: React.ReactNode, at: string) => render(
   <MemoryRouter initialEntries={[at]}><Routes><Route path={path} element={element} /><Route path="*" element={<p>elsewhere</p>} /></Routes></MemoryRouter>,
@@ -110,7 +110,7 @@ describe('the newer rounds', () => {
 
   it('fills a clue board square by square, and only keeps the squares used', async () => {
     const board = { ...config, categories: ['Rivers', '', '', '', ''], values: [10, 20, 30, 40, 50], lose_value: true };
-    open({ type: 'clue_board', answer_mode: 'buzz', config: board, questions: [] }, { play_as: 'teams' });
+    open({ type: 'clue_board', answer_mode: 'buzz', config: board, questions: [] });
     fireEvent.click(await screen.findByRole('button', { name: 'Rivers for 30: empty' }));
     fireEvent.change(screen.getByLabelText('Clue'), { target: { value: 'Which river?' } });
     expect(screen.getAllByText('Add the answer').length).toBeGreaterThan(0);
@@ -119,7 +119,7 @@ describe('the newer rounds', () => {
     fireEvent.change(screen.getAllByLabelText('Subject 2')[0], { target: { value: 'Bengaluru' } });
     expect(screen.getByText('1 of 25 squares filled')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Paste a list' })).not.toBeInTheDocument();
-    expect(screen.getByText(/one team picks a square/)).toBeInTheDocument();
+    expect(screen.getByText(/someone picks a square/)).toBeInTheDocument();
     expect(await saved()).toMatchObject({ config: { categories: ['Rivers', 'Bengaluru', '', '', ''] }, questions: [{ prompt: 'Which river?', answer: 'Danube', data: { col: 0, row: 2, wager: true } }] });
   });
 
@@ -150,15 +150,16 @@ describe('the newer rounds', () => {
   });
 });
 
-describe('who plays', () => {
-  const events = [
-    { id: 'on', name: 'Side Quest', date: '2099-01-07T16:30:00Z', ends_at: '2099-01-07T18:29:59Z', is_online: true },
-    { id: 'in', name: 'Quiz Night', date: '2099-01-16T12:30:00Z', ends_at: '2099-01-16T18:29:59Z', is_online: false },
-  ];
-  it.each([['on', 'Everyone for themselves'], ['in', 'In teams']])('starts with what suits the event (%s)', async (id, label) => {
+describe('details', () => {
+  const events = [{ id: 'on', name: 'Side Quest', date: '2099-01-07T16:30:00Z', ends_at: '2099-01-07T18:29:59Z', is_online: true }];
+  it('takes its name from the event, and asks nothing about teams', async () => {
     routes['GET events'] = { events };
-    show('/events/quizzes/new', <QuizDrawer mode="create" />, `/events/quizzes/new?event=${id}`);
-    await waitFor(() => expect(screen.getByRole('button', { name: new RegExp(label) })).toHaveAttribute('aria-pressed', 'true'));
+    routes['POST quizzes'] = { id: 'new' };
+    show('/events/quizzes/new', <QuizDrawer mode="create" />, '/events/quizzes/new?event=on');
+    await waitFor(() => expect(screen.getByLabelText('Quiz name')).toHaveValue('Side Quest'));
+    expect(screen.queryByText(/team/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create quiz' }));
+    await waitFor(() => expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ name: 'Side Quest', event_id: 'on', theme: '', look: 'felt', question_on_phones: true }));
   });
   it('wants a number for a tie-break question', async () => {
     routes['GET events'] = { events };
@@ -171,7 +172,7 @@ describe('who plays', () => {
     expect(saves()).toHaveLength(0);
     fireEvent.change(screen.getByLabelText('The number'), { target: { value: '212' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(saves()[0].body).toMatchObject({ play_as: 'solo', tie_break: { prompt: 'How many games?', answer: '212' } }));
+    await waitFor(() => expect(saves()[0].body).toMatchObject({ tie_break: { prompt: 'How many games?', answer: '212' } }));
   });
 });
 

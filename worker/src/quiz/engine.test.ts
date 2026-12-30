@@ -417,11 +417,11 @@ it('shares a place between ties', () => {
 describe('practice', () => {
   it('plays with pretend people who answer by themselves', () => {
     room = createRoom(content, { kind: 'practice', code: 'KLMT', seed: 7 });
-    expect(room.teams).toHaveLength(8);
+    expect([room.players.length, room.teams.length]).toEqual([8, 5]);
     goto(1); next();
     for (let i = 0; i < 40 && room.question!.stage === 'open'; i++) wait(1000);
     const given = Object.values(room.question!.answers);
-    expect(given.length).toBeGreaterThan(4);
+    expect(given.length).toBeGreaterThan(2);
     expect(given.filter((a) => a.right === null)).toHaveLength(1); // always one to mark by hand
     host({ type: 'mark', key: 'frnace', right: true });
     next(); host({ type: 'skip' }); host({ type: 'skip' }); next(); next(); next();

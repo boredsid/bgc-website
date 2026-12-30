@@ -286,26 +286,35 @@ describe('the end', () => {
 describe('teams', () => {
   beforeEach(() => open('live', teamContent()));
 
-  it('asks for a team after the name, and shows new teams to everyone still choosing', async () => {
-    const [priya, kabir] = [await phone('Priya'), await phone('Kabir')];
-    expect(priya.view).toMatchObject({ role: 'picker', name: 'Priya', teams: [], can_start: true });
-    expect(host.view).toMatchObject({ people: 2, waiting: [{ name: 'Priya' }, { name: 'Kabir' }], teams: [], primary: { blocked: 'Nobody is on a team yet' } });
-    await priya.say({ type: 'new_team', name: 'Meeple People' });
-    expect(priya.view).toMatchObject({ role: 'player', me: { name: 'Priya', members: [], team: { name: 'Meeple People', piece: 0 } } });
-    expect(kabir.view.teams).toMatchObject([{ name: 'Meeple People', members: ['Priya'] }]);
-    await kabir.say({ type: 'new_team', name: 'meeple people' });
-    expect(kabir.problem?.message).toMatch(/already a team/);
-    await kabir.say({ type: 'team', team: kabir.view.teams[0].id });
-    expect(kabir.view.me).toMatchObject({ members: ['Priya'] });
+  it('lets people play at once, and join each other from their phones', async () => {
+    const [priya, kabir, zoya] = [await phone('Priya'), await phone('Kabir'), await phone('Zoya')];
+    expect(kabir.view).toMatchObject({ role: 'player', others: null, can_join: true, me: { team: { name: 'Kabir', piece: null } } });
+    await kabir.say({ type: 'browse', on: true });
+    expect(kabir.view.others.map((o: any) => o.name)).toEqual(['Priya', 'Zoya']);
+    await kabir.say({ type: 'team', team: kabir.view.others[0].id });
+    expect(priya.view.me).toMatchObject({ members: ['Kabir'], team: { name: 'Team Priya', piece: 0 } });
+    await priya.say({ type: 'name_team', name: 'Zoya' });
+    expect(priya.problem?.message).toMatch(/already called Zoya/);
+    await priya.say({ type: 'name_team', name: 'Meeple People' });
+    expect(kabir.view.me.team.name).toBe('Meeple People');
+    expect(host.view.teams).toMatchObject([{ name: 'Meeple People', members: [{ name: 'Priya', online: true }, { name: 'Kabir' }] }, { name: 'Zoya' }]);
     await kabir.say({ type: 'leave_team' });
-    expect(kabir.view.role).toBe('picker');
+    expect(priya.view.me).toMatchObject({ members: [], team: { name: 'Priya', piece: null } });
+    expect(zoya.view.teams_on).toBe(false);
+  });
+
+  it('keeps the list of people to the phones that asked for it', async () => {
+    const [priya, kabir] = [await phone('Priya'), await phone('Kabir')];
+    await kabir.say({ type: 'browse', on: true });
+    await phone('Zoya');
+    expect([priya.view.others, kabir.view.others.length]).toEqual([null, 2]);
+    await kabir.say({ type: 'browse', on: false });
+    expect(kabir.view.others).toBeNull();
   });
 
   it("shares what's being typed with the team and nobody else", async () => {
     const [priya, kabir, zoya] = [await phone('Priya'), await phone('Kabir'), await phone('Zoya')];
-    await priya.say({ type: 'new_team', name: 'A team' });
-    await kabir.say({ type: 'team', team: kabir.view.teams[0].id });
-    await zoya.say({ type: 'new_team', name: 'B team' });
+    await kabir.say({ type: 'team', team: priya.view.me.team.id });
     await next(); await next(); await host.press({ type: 'end_round' }); await next(); await next(); await next();
     const before = zoya.messages.length;
     await priya.say({ type: 'draft', question: priya.question, text: 'Board' });
@@ -316,16 +325,16 @@ describe('teams', () => {
     // The next clue comes by itself.
     await vi.advanceTimersByTimeAsync(20_000);
     expect(zoya.view).toMatchObject({ question: { shown: 2 }, worth: { right: 30 } });
-    // Nobody has to ask who is in twice: a phone that drops comes back to its team.
+    // A phone that drops comes straight back to its team.
     await kabir.leave();
-    expect((await phone('Kabir')).view.me).toMatchObject({ name: 'Kabir', team: { name: 'A team' } });
+    expect((await phone('Kabir')).view.me).toMatchObject({ name: 'Kabir', team: { name: 'Team Priya' }, members: ['Priya'] });
   });
 
-  it('counts only people who played, and saves team names', async () => {
-    const [priya] = [await phone('Priya'), await phone('Just watching')];
-    await priya.say({ type: 'new_team', name: 'A team' });
+  it('saves teams and people side by side', async () => {
+    const [priya, kabir] = [await phone('Priya'), await phone('Kabir'), await phone('Zoya')];
+    await kabir.say({ type: 'team', team: priya.view.me.team.id });
     await next();
     await host.press({ type: 'end' });
-    expect(rpc).toHaveBeenCalledWith('quiz_session_finish', expect.objectContaining({ p_player_count: 1, p_results: [expect.objectContaining({ name: 'A team', place: 1 })] }));
+    expect(rpc).toHaveBeenCalledWith('quiz_session_finish', expect.objectContaining({ p_player_count: 3, p_results: [expect.objectContaining({ name: 'Team Priya', place: 1 }), expect.objectContaining({ name: 'Zoya', place: 1 })] }));
   });
 });

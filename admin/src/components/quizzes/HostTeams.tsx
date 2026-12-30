@@ -85,46 +85,56 @@ export function TieCard({ view, send }: { view: HostView; send: Send }) {
   );
 }
 
-/** Inside "People and scores", for one team: its name and who is on it. */
+/** Inside "People and scores", for one side: its name, and who plays together. */
 export function TeamPeople({ team, view, send }: { team: HostView['teams'][number]; view: HostView; send: Send }) {
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState(team.name);
+  const [leaving, setLeaving] = useState<string | null>(null);
   useEffect(() => setName(team.name), [team.name]);
+  const several = team.members.length > 1;
+  const elsewhere = view.teams.filter((t) => t.id !== team.id);
+  const move = (player: string, to: string) => { if (to !== team.id) send({ type: 'move', player, team: to || null }); };
   return (
-    <section className="space-y-2.5 border-t border-[#E8DECF] pt-3">
+    <section className="space-y-3 border-t border-[#E8DECF] pt-3">
       {naming ? (
         <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (name.trim()) { send({ type: 'rename', team: team.id, name }); setNaming(false); } }}>
-          <Input aria-label="Team name" autoFocus value={name} maxLength={MAX_TEAM_NAME} onChange={(e) => setName(e.target.value)} className="h-[48px] flex-1" />
+          <Input aria-label="Name" autoFocus value={name} maxLength={MAX_TEAM_NAME} onChange={(e) => setName(e.target.value)} className="h-[48px] flex-1" />
           <Button type="submit" className="min-h-[48px]" disabled={!name.trim()}>Save</Button>
         </form>
       ) : <Button variant="outline" className="min-h-[44px]" onClick={() => setNaming(true)}><Pencil />Change the name</Button>}
-      {view.teams_on && <PeopleList people={team.members} on={team.id} view={view} send={send} empty="Nobody is on this team now." />}
-    </section>
-  );
-}
 
-export function PeopleList({ people, on, view, send, empty }: { people: Array<{ id: string; name: string; online?: boolean }>; on: string | null; view: HostView; send: Send; empty?: string }) {
-  const [leaving, setLeaving] = useState<string | null>(null);
-  if (!people.length) return empty ? <p className="text-[15px] text-[#5E574C]">{empty}</p> : null;
-  return (
-    <ul className="space-y-2">
-      {people.map((p) => (
-        <li key={p.id} className="flex items-center gap-2 text-[16px]">
-          <span className="flex-1 min-w-0 truncate font-semibold">{p.name}{p.online === false && <span className="font-normal text-[#5E574C]"> · dropped off</span>}</span>
-          {leaving === p.id ? (
-            <><Button size="sm" variant="outline" className="min-h-[44px]" onClick={() => setLeaving(null)}>Keep</Button><Button size="sm" variant="destructive" className="min-h-[44px]" onClick={() => send({ type: 'remove_player', player: p.id })}>Take out</Button></>
-          ) : (
-            <>
-              <select aria-label={`Team for ${p.name}`} className={cn(field, 'h-[44px] max-w-[170px] text-[15px]')} value={on ?? ''} onChange={(e) => { if (e.target.value) send({ type: 'move', player: p.id, team: e.target.value }); }}>
-                {!on && <option value="">Pick a team</option>}
-                {view.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-              </select>
-              <Button size="icon" variant="ghost" aria-label={`Take ${p.name} out`} onClick={() => setLeaving(p.id)}><UserX /></Button>
-            </>
-          )}
-        </li>
+      {!several && elsewhere.length > 0 && team.members.map((p) => (
+        <div key={p.id} className="space-y-1.5">
+          <label htmlFor="plays-with" className="block text-[15px] font-semibold">Playing with</label>
+          <select id="plays-with" className={cn(field, 'w-full')} value="" onChange={(e) => move(p.id, e.target.value)}>
+            <option value="">Nobody, on their own</option>
+            {elsewhere.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+          {team.score !== 0 && <p className="text-[14px] text-[#5E574C]">If they join someone, their own {scoreText(team.score)} points don&rsquo;t go with them.</p>}
+        </div>
       ))}
-    </ul>
+      {several && (
+        <ul className="space-y-2">
+          {team.members.map((p) => (
+            <li key={p.id} className="flex items-center gap-2 text-[16px]">
+              <span className="flex-1 min-w-0 truncate font-semibold">{p.name}{!p.online && <span className="font-normal text-[#5E574C]"> · dropped off</span>}</span>
+              {leaving === p.id ? (
+                <><Button size="sm" variant="outline" className="min-h-[44px]" onClick={() => setLeaving(null)}>Keep</Button><Button size="sm" variant="destructive" className="min-h-[44px]" onClick={() => send({ type: 'remove_player', player: p.id })}>Take out</Button></>
+              ) : (
+                <>
+                  <select aria-label={`Who ${p.name} plays with`} className={cn(field, 'h-[44px] max-w-[170px] text-[15px]')} value={team.id} onChange={(e) => move(p.id, e.target.value)}>
+                    <option value={team.id}>{team.name}</option>
+                    <option value="">On their own</option>
+                    {elsewhere.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  </select>
+                  <Button size="icon" variant="ghost" aria-label={`Take ${p.name} out`} onClick={() => setLeaving(p.id)}><UserX /></Button>
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
