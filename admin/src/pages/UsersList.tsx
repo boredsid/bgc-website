@@ -7,6 +7,7 @@ import { PageHeader, FilterPills, InitialsAvatar } from '@/components/fr';
 import { AddPersonDrawer } from '@/components/AddPersonDrawer';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { useRevalidate } from '@/lib/revalidate';
+import { TIER_NAMES, type GuildTier } from '@/lib/guildPlan';
 import { formatPhoneDisplay, whatsappDirectUrl } from '@/lib/whatsapp';
 import type { UserListItem } from '@/lib/types';
 
@@ -47,15 +48,16 @@ function guildDotColor(user: UserListItem): string {
   }
 }
 
+/**
+ * Just the plan's name. The full label ("Pathfinder · ₹4,999 plan · from Dec 2026")
+ * is wider than a phone row and pushes the person's name out of view.
+ */
 function guildChipLabel(user: UserListItem): string | null {
   if (!user.active_guild) return null;
   if (user.active_guild.is_host_perk || user.active_guild.never_expires || user.active_guild.label === 'Community host perk') {
     return 'Host perk';
   }
-  return (
-    user.active_guild.label
-    || (user.active_guild.tier.charAt(0).toUpperCase() + user.active_guild.tier.slice(1))
-  );
+  return TIER_NAMES[user.active_guild.tier as GuildTier] ?? user.active_guild.tier;
 }
 
 export default function UsersList() {
@@ -176,28 +178,26 @@ export default function UsersList() {
                 <Link
                   key={u.id}
                   to={`/people/${u.id}`}
-                  className="fr-row justify-between hover:bg-[#FBF7F1]"
+                  className="fr-row hover:bg-[#FBF7F1]"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <InitialsAvatar name={u.name || u.phone} size="sm" />
-                    <div className="min-w-0">
-                      <div className="font-semibold text-[#1A1A1A] truncate">{u.name || formatPhoneDisplay(u.phone)}</div>
-                      <div className="text-xs text-[#5E574C] truncate">
-                        {formatPhoneDisplay(u.phone)}
-                        {u.booking_count !== undefined ? ` · ${u.booking_count} booking${u.booking_count === 1 ? '' : 's'}` : ''}
-                        {u.credit_balance > 0 ? ` · ₹${u.credit_balance.toLocaleString('en-IN')} credit` : ''}
-                      </div>
+                  <InitialsAvatar name={u.name || u.phone} size="sm" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#1A1A1A] truncate">{u.name || formatPhoneDisplay(u.phone)}</span>
+                      {planLabel && (
+                        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#F5EFE5] px-2.5 py-0.5 text-xs font-semibold text-[#3B362F]">
+                          <span className="w-2 h-2 rounded-full" style={{ background: guildDotColor(u) }} />
+                          {planLabel}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-[#5E574C] truncate">
+                      {formatPhoneDisplay(u.phone)}
+                      {u.booking_count !== undefined ? ` · ${u.booking_count} booking${u.booking_count === 1 ? '' : 's'}` : ''}
+                      {u.credit_balance > 0 ? ` · ₹${u.credit_balance.toLocaleString('en-IN')} credit` : ''}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {planLabel && (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F5EFE5] px-2.5 py-0.5 text-xs font-semibold text-[#3B362F]">
-                        <span className="w-2 h-2 rounded-full" style={{ background: guildDotColor(u) }} />
-                        {planLabel}
-                      </span>
-                    )}
-                    <ChevronRight className="w-4 h-4 text-[#5E574C]" />
-                  </div>
+                  <ChevronRight className="w-4 h-4 text-[#5E574C] shrink-0" />
                 </Link>
               );
             })}

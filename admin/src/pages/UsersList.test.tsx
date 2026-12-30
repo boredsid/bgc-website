@@ -13,6 +13,17 @@ vi.mock('@/lib/api', () => ({
         last_registered_at: '2026-04-01T00:00:00Z',
         credit_balance: 500,
       },
+      {
+        id: 'u2', phone: '+919888888888', name: 'Bina', email: 'b@x',
+        source: null,
+        first_registered_at: '2026-01-01T00:00:00Z',
+        last_registered_at: '2026-04-01T00:00:00Z',
+        credit_balance: 0,
+        active_guild: {
+          id: 'g1', tier: 'pathfinder', label: 'Pathfinder · ₹4,999 plan · from Dec 2026 (on sale)',
+          color: null, never_expires: false, is_host_perk: false, expires_at: '2027-12-31',
+        },
+      },
     ],
   })),
   showApiError: vi.fn(),
@@ -24,5 +35,11 @@ describe('UsersList', () => {
     render(<MemoryRouter><UsersList /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByText('Alice').length).toBeGreaterThan(0));
     expect(screen.getAllByText(/₹500/).length).toBeGreaterThan(0);
+  });
+
+  it('shows only the plan name in the Guild badge, so it cannot cover the person', async () => {
+    render(<MemoryRouter><UsersList /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByText('Pathfinder').length).toBeGreaterThan(0));
+    expect(screen.queryByText(/₹4,999 plan/)).not.toBeInTheDocument();
   });
 });
