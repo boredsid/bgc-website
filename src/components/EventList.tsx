@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { formatEventDateLabel, formatEventTimeLabel } from '../lib/event-date';
+import { linkParts } from '../lib/event-links';
 import { eventPlace } from '../lib/event-place';
 import type { Event } from '../lib/types';
 
@@ -263,7 +264,19 @@ function EventCard({ event, past = false }: { event: EventWithSpots; past?: bool
         </p>
         <p className="text-sm text-[#1A1A1A]/70">🕐 {time}</p>
         {event.description && (
-          <p className="text-sm text-[#1A1A1A]/70 leading-relaxed">{event.description}</p>
+          <p className="text-sm text-[#1A1A1A]/70 leading-relaxed">
+            {linkParts(event.description).map((part, i) => (part.url ? (
+              <a
+                key={i}
+                href={part.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-[#1A1A1A] hover:text-[#F47B20] transition-colors wrap-anywhere"
+              >
+                {part.text}
+              </a>
+            ) : part.text))}
+          </p>
         )}
         {!past && (
           <>

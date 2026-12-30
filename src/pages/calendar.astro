@@ -3,6 +3,7 @@ import Layout from '../layouts/Layout.astro';
 import EventList from '../components/EventList.tsx';
 import { supabase } from '../lib/supabase';
 import { bangaloreDayKey } from '../lib/event-date';
+import { linkWords } from '../lib/event-links';
 import type { Event } from '../lib/types';
 
 const siteUrl = Astro.site!.toString().replace(/\/$/, '');
@@ -60,7 +61,7 @@ const eventSchema = upcomingEvents.map((event) => {
     '@context': 'https://schema.org',
     '@type': 'Event',
     name: event.name,
-    description: event.description,
+    description: event.description && linkWords(event.description),
     image: [`${siteUrl}/og-home.jpg`],
     startDate,
     endDate,

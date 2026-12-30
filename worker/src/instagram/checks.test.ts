@@ -48,6 +48,13 @@ describe('checkReply', () => {
     expect(lines.filter((l) => !passes(l))).toEqual([]);
   });
 
+  it('allows a link from an event description, and only that one', () => {
+    const linked = { ...event, description: 'Learn [Go](https://en.wikipedia.org/wiki/Go_(game)) first' };
+    const known = { ...K, events: { ok: true, data: [linked] } } as Knowledge;
+    expect(checkReply('Rules: https://en.wikipedia.org/wiki/Go_(game).', known).ok).toBe(true);
+    expect(checkReply('Rules: https://en.wikipedia.org/wiki/Chess', known).ok).toBe(false);
+  });
+
   it('stops every price when live details are missing', () => {
     const down = { ...K, events: { ok: false }, guild: { ok: false } } as Knowledge;
     expect(checkReply('It\'s ₹350 per person.', down).ok).toBe(false);

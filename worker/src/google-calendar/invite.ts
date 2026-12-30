@@ -1,4 +1,5 @@
 import { WHATSAPP_NUMBER_DISPLAY, formatEventWhen } from '../email-templates';
+import { spellOutLinks } from '../event-links';
 import { eventPlace } from '../event-place';
 import { sha256Hex } from '../secret-box';
 import { CALENDAR_ACCOUNT } from './connection';
@@ -58,7 +59,7 @@ function description(event: OnlineEvent, details: OnlineDetails): string {
     `WHEN\n${when.dateStr} · ${when.timeStr}${event.is_all_day ? '' : ' IST (India time)'}`,
   ];
   if (details.instructions?.trim()) parts.push(`HOW TO JOIN\n${details.instructions.trim()}`);
-  if (event.description?.trim()) parts.push(`ABOUT THIS EVENT\n${event.description.trim()}`);
+  if (event.description?.trim()) parts.push(`ABOUT THIS EVENT\n${spellOutLinks(event.description.trim())}`);
   parts.push(
     'Please keep the link to yourself and the people on your booking.',
     `Can't make it, or need help? Email ${CALENDAR_ACCOUNT} or WhatsApp ${WHATSAPP_NUMBER_DISPLAY}. Replying No here doesn't cancel your booking.`,

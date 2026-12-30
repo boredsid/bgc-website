@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getCommunityProfile, type CommunityProfile } from '../community';
 import { formatEventWhen } from '../email-templates';
+import { spellOutLinks } from '../event-links';
 import { fetchPlansOnSale, formatInr, publicPlans } from '../guild-plans';
 import { fetchActiveGuildPromo } from '../guild-promos';
 import { loadUpcomingEvents, ONLINE_JOINING_NOTE, type Loaded, type PublicEvent } from '../public-events';
@@ -171,7 +172,7 @@ export function renderEvent(event: PublicEvent, website: string, now: Date): str
     lines.push(`Booking link: ${bookingUrl(website, event.id)}`);
   }
 
-  if (event.description?.trim()) lines.push(`About: ${oneLine(event.description)}`);
+  if (event.description?.trim()) lines.push(`About: ${oneLine(spellOutLinks(event.description))}`);
   if (event.notes?.trim()) lines.push(`Notes from the team: ${oneLine(event.notes)}`);
   return lines.join('\n');
 }

@@ -53,6 +53,11 @@ describe('renderEvent', () => {
     expect(text).toContain('About: Heavy euro games');
   });
 
+  it('spells out a linked word, since a DM can\'t link one', () => {
+    expect(event({ description: 'Read the [house rules](https://example.com/rules).' }))
+      .toContain('About: Read the house rules (https://example.com/rules).');
+  });
+
   it('says how many are left only when few are, and points to the waitlist when full', () => {
     expect(event({ spots_remaining: 6 })).toContain('Spots: available');
     expect(event({ spots_remaining: 5 })).toContain('Spots: 5 left');

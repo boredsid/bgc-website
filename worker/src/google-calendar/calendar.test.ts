@@ -242,6 +242,13 @@ describe('details', () => {
     expect(event.end.dateTime).toBe('2031-01-15T17:30:00.000Z');
   });
 
+  it('spells out links from the event description', async () => {
+    const id = await newEvent();
+    await q('update events set description = $2 where id = $1', [id, 'Read the [house rules](https://example.com/rules).']);
+    await sync();
+    expect(onGoogle(id)!.description).toContain('ABOUT THIS EVENT\nRead the house rules (https://example.com/rules).');
+  });
+
   it('uses whole days in India time for an all-day event', async () => {
     const id = await newEvent({ date: '2031-01-14T18:30:00Z', end_date: '2031-01-15T18:30:00Z', ends_at: '2031-01-16T18:29:59Z', is_all_day: true });
     await sync();

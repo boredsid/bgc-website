@@ -498,7 +498,7 @@ export default function EventDrawer({ mode }: Props) {
                     placeholder="What games you’re playing and what to expect"
                   />
                 ),
-                'Shown on the website and in the confirmation email',
+                'Shown on the website. To link words, type [house rules](https://example.com)',
               )}
               {linkWarning(form.description, 'Anyone on the website')}
 
