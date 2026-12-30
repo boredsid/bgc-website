@@ -1,5 +1,5 @@
-// Tests only: enough of Cloudflare to run real rooms in Node, and migration 051
-// in an in-memory Postgres.
+// Tests only: enough of Cloudflare to run real rooms in Node, and migrations
+// 051 and 053 in an in-memory Postgres.
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -15,9 +15,11 @@ export async function openQuizDb(): Promise<PGlite> {
     create schema storage; create table storage.buckets (id text primary key, name text, public boolean);
     create table events (id uuid primary key default gen_random_uuid(), name text not null, date timestamptz not null,
       ends_at timestamptz, is_online boolean not null default false, venue_name text);`);
-  const sql = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/051_quizzes.sql', import.meta.url).href), 'utf8');
-  await db.exec(sql);
-  await db.exec(sql); // must be safe to run twice
+  for (const name of ['051_quizzes', '053_quiz_teams_and_rounds']) {
+    const sql = readFileSync(fileURLToPath(new URL(`../../../supabase/migrations/${name}.sql`, import.meta.url).href), 'utf8');
+    await db.exec(sql);
+    await db.exec(sql); // must be safe to run twice
+  }
   return db;
 }
 

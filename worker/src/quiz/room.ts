@@ -8,9 +8,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
-import { buzz, createRoom, hostAction, join, nextWake, questionOf, results, labelOf, submit, tick, type Player, type RoomState } from './engine';
+import {
+  buzz, createRoom, hostAction, join, joinTeam, labelOf, leaveTeam, nextWake, questionOf, results, startTeam, submit, tick, upgradeRoom,
+  type Player, type RoomState,
+} from './engine';
 import type { ClientMessage, QuizContent, RefusalReason, RoomView, ServerMessage } from './protocol';
-import { frame, hostView, playerView, screenView, type Frame } from './views';
+import { frame, hostView, pickerView, playerView, screenView, type Frame } from './views';
 
 const HOUR = 3_600_000;
 /** Names and answers are wiped this long after a quiz ends. The scores are already saved. */
@@ -70,7 +73,10 @@ export class QuizRoom extends DurableObject<Env> {
       this.saved = (await ctx.storage.get<Saved>('room')) ?? null;
       this.content = (await ctx.storage.get<QuizContent>('content')) ?? null;
       this.alarmAt = await ctx.storage.getAlarm();
-      if (this.saved) this.arm();
+      if (this.saved && this.content) {
+        upgradeRoom(this.saved.state, this.content);
+        this.arm();
+      }
     });
   }
 
@@ -192,6 +198,17 @@ export class QuizRoom extends DurableObject<Env> {
         return this.broadcast();
       }
 
+      case 'team':
+      case 'new_team':
+      case 'leave_team': {
+        const player = this.player(seat);
+        if (!player) return;
+        const outcome = message.type === 'team' ? joinTeam(state, player, message.team)
+          : message.type === 'new_team' ? startTeam(state, player, message.name) : leaveTeam(state, player);
+        if (!outcome.ok) return this.send(ws, { type: 'problem', message: outcome.message });
+        return this.changed();
+      }
+
       case 'do': {
         if (seat.role !== 'host' || !message.action || typeof message.action !== 'object') return;
         const phase = state.phase;
@@ -224,7 +241,8 @@ export class QuizRoom extends DurableObject<Env> {
         // Someone still typing changes nothing for anyone outside the team.
         const f = frame(state, content);
         for (const other of this.ctx.getWebSockets()) {
-          if (this.player(this.seat(other))?.team === player.team) this.sendView(other, f, now);
+          const them = this.player(this.seat(other));
+          if (them === player || (them?.team && them.team === player.team)) this.sendView(other, f, now);
         }
         return;
       }
@@ -257,7 +275,7 @@ export class QuizRoom extends DurableObject<Env> {
     else {
       const player = this.player(seat);
       if (!player) return;
-      view = playerView(f, player);
+      view = player.team === null ? pickerView(f, player) : playerView(f, player);
     }
     // Most changes mean nothing to most phones, so only send what's different.
     const body = `"question":${JSON.stringify(questionOf(f.state, f.content)?.id ?? null)},"view":${JSON.stringify(view)}`;
@@ -385,7 +403,7 @@ export class QuizRoom extends DurableObject<Env> {
       const { error } = await getSupabase(this.env).rpc('quiz_session_finish', {
         p_session_id: session_id,
         p_rounds: this.content!.rounds.map((_, i) => labelOf(state, this.content!, i)),
-        p_player_count: state.players.length,
+        p_player_count: state.players.filter((p) => p.team !== null).length,
         p_results: results(state, this.content!),
       });
       ok = !error;

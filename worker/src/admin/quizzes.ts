@@ -3,8 +3,9 @@
 // before this is reached.
 import type { Env } from '../index';
 import {
-  cleanCode, defaultConfig, LOOKS, MAX_OPTIONS, MAX_QUESTIONS, MAX_ROUNDS, questionProblem, roundLabel, roundMinutes,
-  type AnswerMode, type QuizContent, type QuizQuestion, type QuizRound, type RoundConfig, type RoundType,
+  BOARD_COLS, BOARD_ROWS, cleanCode, CLUES, defaultConfig, isEmptySquare, LOOKS, MAX_CLUE, MAX_OPTIONS, MAX_QUESTIONS, MAX_ROUNDS, MAX_SUBJECT,
+  modesFor, puzzleOf, questionProblem, readNumber, readyQuestions, roundLabel, roundMinutes, roundProblem,
+  type AnswerMode, type PlayAs, type QuizContent, type QuizQuestion, type QuizRound, type RoundConfig, type RoundType, type TieBreak,
 } from '../quiz/protocol';
 import { openRoom, roomFor } from '../quiz/live';
 import { getSupabase } from '../supabase';
@@ -13,7 +14,7 @@ import { jsonResponse } from '../validation';
 const MEDIA_BUCKET = 'quiz-media';
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 const IMAGE_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
-const TYPES: readonly RoundType[] = ['multiple_choice', 'open'];
+const TYPES: readonly RoundType[] = ['multiple_choice', 'open', 'clue_board', 'link', 'sequence', 'missing_vowels', 'nearest'];
 const MODES: readonly AnswerMode[] = ['phones', 'buzz', 'aloud'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -121,15 +122,41 @@ function wholeNumber(value: unknown, min: number, max: number, label: string): n
   return value;
 }
 
-export function parseConfig(raw: unknown): RoundConfig {
+export function parseConfig(type: RoundType, raw: unknown): RoundConfig {
   if (!raw || typeof raw !== 'object') throw new Refusal('The points and timing are missing.');
   const c = raw as Record<string, unknown>;
-  return {
+  const config: RoundConfig = {
     points_right: wholeNumber(c.points_right, 1, 1000, 'Points for a right answer'),
     points_wrong: wholeNumber(c.points_wrong, 0, 1000, 'Points lost for a wrong answer'),
-    seconds: wholeNumber(c.seconds, 5, 300, 'Time to answer'),
-    speed_bonus: c.speed_bonus === true,
+    seconds: wholeNumber(c.seconds, 5, 300, CLUES[type] ? 'Time for each clue' : 'Time to answer'),
+    // Only where everyone races the same clock for the same points.
+    speed_bonus: c.speed_bonus === true && (type === 'multiple_choice' || type === 'open'),
   };
+  const list = (value: unknown, length: number, what: string): unknown[] => {
+    if (!Array.isArray(value) || value.length !== length) throw new Refusal(`${what} are missing.`);
+    return value;
+  };
+  if (CLUES[type]) {
+    config.points_wrong = 0;
+    config.ladder = list(c.ladder, CLUES[type]!, 'The points for each clue').map((v, i) => wholeNumber(v, 1, 1000, `Points at clue ${i + 1}`));
+  }
+  if (type === 'nearest') config.points_wrong = 0;
+  if (type === 'clue_board') {
+    config.categories = list(c.categories, BOARD_COLS, 'The subjects').map((v, i) => text(v, MAX_SUBJECT, `Subject ${i + 1}`));
+    config.values = list(c.values, BOARD_ROWS, 'The values').map((v, i) => wholeNumber(v, 1, 1000, `The value of row ${i + 1}`));
+    config.lose_value = c.lose_value === true;
+  }
+  return config;
+}
+
+function parseTieBreak(raw: unknown): TieBreak | null {
+  if (raw === null) return null;
+  const t = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const tie = { prompt: text(t.prompt, 300, 'The tie-break question'), answer: text(t.answer, 40, 'The tie-break answer'), unit: text(t.unit, 20, 'The unit') || null };
+  if (!tie.prompt && !tie.answer) return null;
+  if (!tie.prompt) throw new Refusal('Write the tie-break question.');
+  if (readNumber(tie.answer) === null) throw new Refusal('The tie-break answer has to be a number.');
+  return tie;
 }
 
 /** Half-written questions are fine to save. questionProblem says what's left. */
@@ -137,10 +164,19 @@ export function parseQuestions(type: RoundType, raw: unknown): QuizQuestion[] {
   if (!Array.isArray(raw)) throw new Refusal('The questions are missing.');
   if (raw.length > MAX_QUESTIONS) throw new Refusal(`A round can have at most ${MAX_QUESTIONS} questions.`);
   const seen = new Set<string>();
-  return raw.map((item, i) => {
-    const n = `Question ${i + 1}`;
-    if (!item || typeof item !== 'object') throw new Refusal(`${n} couldn't be read.`);
+  const squares = new Set<string>();
+  const questions = raw.map((item, i) => {
+    const unreadable = new Refusal(`Question ${i + 1} couldn't be read.`);
+    if (!item || typeof item !== 'object') throw unreadable;
     const q = item as Record<string, unknown>;
+    const data = (q.data && typeof q.data === 'object' ? q.data : {}) as Record<string, unknown>;
+    let n = `Question ${i + 1}`;
+    if (type === 'clue_board') {
+      const { col, row } = data as { col: number; row: number };
+      if (!Number.isInteger(col) || !Number.isInteger(row) || col < 0 || row < 0 || col >= BOARD_COLS || row >= BOARD_ROWS || squares.has(`${col}.${row}`)) throw unreadable;
+      squares.add(`${col}.${row}`);
+      n = `Subject ${col + 1}, clue ${row + 1}`;
+    }
     // New questions get their id here, so a retried save can't add them twice.
     const id = typeof q.id === 'string' && UUID.test(q.id) && !seen.has(q.id) ? q.id : crypto.randomUUID();
     seen.add(id);
@@ -152,24 +188,39 @@ export function parseQuestions(type: RoundType, raw: unknown): QuizQuestion[] {
       image_url: image || null, note: text(q.note, 500, `${n}'s note`) || null, data: {},
     };
     if (type === 'multiple_choice') {
-      const data = (q.data ?? {}) as { options?: unknown; correct?: unknown };
       const options = Array.isArray(data.options) ? data.options.slice(0, MAX_OPTIONS).map((o) => text(o, 120, `${n}'s options`)) : [];
       const correct = typeof data.correct === 'number' && Number.isInteger(data.correct) && data.correct >= 0 && data.correct < options.length ? data.correct : null;
       out.data = { options, correct };
       out.answer = correct === null ? '' : options[correct];
       out.accept = [];
     }
+    if (CLUES[type]) {
+      const clues = Array.isArray(data.clues) ? data.clues : [];
+      out.data = { clues: Array.from({ length: CLUES[type]! }, (_, c) => text(clues[c], MAX_CLUE, `${n}, clue ${c + 1},`)) };
+    }
+    if (type === 'missing_vowels') {
+      // A shuffle from before the answer changed is dropped.
+      const puzzle = text(data.puzzle, 200, `${n}'s letters`);
+      out.data = puzzle && puzzleOf({ answer: out.answer, data: { puzzle } }) === puzzle ? { puzzle } : {};
+    }
+    if (type === 'nearest') {
+      const unit = text(data.unit, 20, `${n}'s unit`);
+      out.accept = [];
+      out.data = unit ? { unit } : {};
+    }
+    if (type === 'clue_board') out.data = { col: data.col as number, row: data.row as number, ...(data.wager === true ? { wager: true } : {}) };
     return out;
   });
+  return type === 'clue_board' ? questions.filter((q) => !isEmptySquare(q)) : questions;
 }
 
 const problemsIn = (round: Pick<QuizRound, 'type' | 'questions'>) => round.questions.filter((q) => questionProblem(round.type, q) !== null).length;
 
 function summary(quiz: QuizRow) {
   const questions = quiz.rounds.reduce((n, r) => n + r.questions.length, 0);
-  const firstUnfinished = quiz.rounds.findIndex((r) => !r.questions.length || problemsIn(r) > 0);
+  const firstUnfinished = quiz.rounds.findIndex((r) => roundProblem(r) !== null || problemsIn(r) > 0);
   return {
-    id: quiz.id, name: quiz.name, theme: quiz.theme, look: quiz.look, event_id: quiz.event_id, event: quiz.event, updated_at: quiz.updated_at,
+    id: quiz.id, name: quiz.name, theme: quiz.theme, look: quiz.look, play_as: quiz.play_as, event_id: quiz.event_id, event: quiz.event, updated_at: quiz.updated_at,
     rounds: quiz.rounds.length, questions,
     minutes: quiz.rounds.reduce((n, r) => n + roundMinutes(r.answer_mode, r.config, r.questions.length), 0),
     unfinished: quiz.rounds.reduce((n, r) => n + problemsIn(r), 0),
@@ -177,7 +228,7 @@ function summary(quiz: QuizRow) {
     needs_round: firstUnfinished === -1 ? null : {
       id: quiz.rounds[firstUnfinished].id, number: firstUnfinished + 1,
       label: quiz.rounds[firstUnfinished].title || roundLabel(quiz.rounds[firstUnfinished].type, quiz.rounds[firstUnfinished].answer_mode),
-      questions: quiz.rounds[firstUnfinished].questions.length, unfinished: problemsIn(quiz.rounds[firstUnfinished]),
+      questions: quiz.rounds[firstUnfinished].questions.length, unfinished: problemsIn(quiz.rounds[firstUnfinished]), problem: roundProblem(quiz.rounds[firstUnfinished]),
     },
     ready: quiz.rounds.length > 0 && firstUnfinished === -1,
     live_code: quiz.sessions.find((s) => s.status === 'open')?.code ?? null,
@@ -215,12 +266,18 @@ function parseLook(value: unknown): string {
   return value as string;
 }
 
+function parsePlayAs(value: unknown): PlayAs {
+  if (value !== 'solo' && value !== 'teams') throw new Refusal('Pick teams, or everyone for themselves.');
+  return value;
+}
+
 async function createQuiz({ request, env, email }: Context): Promise<Response> {
   const b = await body(request);
   const name = text(b.name, 120, 'The name');
   if (!name) throw new Refusal('Give the quiz a name.');
   const row = {
     name, theme: text(b.theme, 120, 'The theme') || null, look: b.look === undefined ? 'felt' : parseLook(b.look),
+    play_as: b.play_as === undefined ? 'solo' : parsePlayAs(b.play_as),
     event_id: b.event_id === undefined ? null : await eventId(env, b.event_id), created_by: email, updated_by: email,
   };
   const { data, error } = await getSupabase(env).from('quizzes').insert(row).select('id').single();
@@ -237,6 +294,8 @@ async function updateQuiz({ id, request, env, email }: Context): Promise<Respons
   }
   if (b.theme !== undefined) update.theme = text(b.theme, 120, 'The theme') || null;
   if (b.look !== undefined) update.look = parseLook(b.look);
+  if (b.play_as !== undefined) update.play_as = parsePlayAs(b.play_as);
+  if (b.tie_break !== undefined) update.tie_break = parseTieBreak(b.tie_break);
   if (b.event_id !== undefined) update.event_id = await eventId(env, b.event_id);
   if (b.question_on_phones !== undefined) update.question_on_phones = b.question_on_phones === true;
   if (!Object.keys(update).length) throw new Refusal('Nothing to change.');
@@ -278,7 +337,9 @@ async function getResults({ id, env }: Context): Promise<Response> {
 function parseShape(b: Record<string, unknown>): { type: RoundType; mode: AnswerMode } {
   if (!TYPES.includes(b.type as RoundType)) throw new Refusal('Pick a kind of round.');
   if (!MODES.includes(b.answer_mode as AnswerMode)) throw new Refusal('Pick how people answer.');
-  return { type: b.type as RoundType, mode: b.answer_mode as AnswerMode };
+  const [type, mode] = [b.type as RoundType, b.answer_mode as AnswerMode];
+  if (!modesFor(type).includes(mode)) throw new Refusal('Nearest number only works when everyone answers on phones.');
+  return { type, mode };
 }
 
 async function addRound({ id, request, env, email }: Context): Promise<Response> {
@@ -297,11 +358,11 @@ async function saveRound({ id, other, request, env, email }: Context): Promise<R
   const quiz = await loadQuiz(env, id);
   const round = quiz.rounds.find((r) => r.id === other);
   if (!round) throw new Refusal('That round has been deleted.', 404);
-  if (type !== round.type) throw new Refusal("A round can't change between multiple choice and typed questions. Add a new one instead.");
+  if (type !== round.type) throw new Refusal("A round can't change into a different kind. Add a new one instead.");
   const questions = parseQuestions(type, b.questions);
   const saved = await rpc<{ version: number }>(env, 'quiz_round_save', {
     p_round_id: other, p_version: wholeNumber(b.version, 1, 1_000_000, 'The version'), p_type: type, p_answer_mode: mode,
-    p_title: text(b.title, 80, 'The round name'), p_config: parseConfig(b.config), p_questions: questions, p_actor: email,
+    p_title: text(b.title, 80, 'The round name'), p_config: parseConfig(type, b.config), p_questions: questions, p_actor: email,
   });
   return jsonResponse({ version: saved.version, questions });
 }
@@ -355,11 +416,12 @@ export function playable(quiz: QuizRow): QuizContent {
   return {
     id: quiz.id, name: quiz.event?.name ?? quiz.name, theme: quiz.theme ?? (quiz.event ? quiz.name : null), look: quiz.look, play_as: quiz.play_as,
     // On a video call the shared screen runs behind, so the question has to be on the phone.
-    question_on_phones: quiz.question_on_phones || quiz.event?.is_online === true,
+    question_on_phones: quiz.question_on_phones || quiz.event?.is_online === true, tie_break: quiz.tie_break ?? null,
     rounds: quiz.rounds
       .map((r) => ({
-        id: r.id, type: r.type, answer_mode: r.answer_mode, title: r.title, config: r.config,
-        questions: r.questions.filter((q) => questionProblem(r.type, q) === null),
+        id: r.id, type: r.type, answer_mode: r.answer_mode, title: r.title,
+        config: r.config.categories ? { ...r.config, categories: r.config.categories.map((c, i) => c.trim() || `Subject ${i + 1}`) } : r.config,
+        questions: readyQuestions(r),
       }))
       .filter((r) => r.questions.length > 0),
   };
@@ -379,6 +441,10 @@ async function runQuiz({ id, request, env, email }: Context): Promise<Response> 
   if (!content.rounds.length) throw new Refusal('Write at least one question first.');
   const { unfinished } = summary(quiz);
   const emptyRounds = quiz.rounds.filter((r) => !r.questions.length).length;
+  const unnamed = quiz.rounds.filter((r) => r.questions.length && roundProblem(r)).length;
+  if (kind === 'live' && unnamed && b.leave_out_unfinished !== true) {
+    return jsonResponse({ error: 'A clue board has a subject with no name.', reason: 'unfinished', left_out: 'a clue board subject with no name' }, 409);
+  }
   if (kind === 'live' && (unfinished || emptyRounds) && b.leave_out_unfinished !== true) {
     const parts = [
       unfinished ? `${unfinished} unfinished ${unfinished === 1 ? 'question' : 'questions'}` : '',

@@ -1,17 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { answering, buzz, createRoom, hostAction, join, primaryAction, submit, tick, type Player } from './engine';
+import { answering, buzz, createRoom, hostAction, join, primaryAction, questionOf, startTeam, submit, tick, type Player } from './engine';
 import type { AnswerMode, HostAction, QuizContent } from './protocol';
-import { testContent } from './test-content';
+import { teamContent, testContent } from './test-content';
 import { frame, hostView, playerView, screenView } from './views';
 
 /** Plays a whole quiz, handing every step to `look`. */
-function play(content: QuizContent, look: (at: { revealed: boolean; question: number; round: number }, views: { screen: string; phones: string[] }) => void) {
+function play(content: QuizContent, look: (at: { revealed: boolean; question: string | null; stage: string | null; clue: number }, views: { screen: string; phones: string[] }) => void) {
   const room = createRoom(content, { kind: 'live', code: 'KLMT' });
   const people = ['Priya', 'Kabir', 'Zoya'].map((n) => (join(room, n, n) as { player: Player }).player);
+  if (room.teams_on) people.forEach((p) => startTeam(room, p, `Team ${p.name}`));
   let now = 1_000_000;
   const show = () => {
     const f = frame(room, content);
-    look({ revealed: room.question?.stage === 'revealed', question: room.index, round: room.round },
+    look({ revealed: room.question?.stage === 'revealed', question: questionOf(room, content)?.id ?? null, stage: room.question?.stage ?? null, clue: room.question?.clue ?? -1 },
       { screen: JSON.stringify(screenView(f)), phones: people.map((p) => JSON.stringify(playerView(f, p))) });
   };
   const host = (a: Partial<HostAction>) => { const r = hostAction(room, content, { step: room.step, ...a } as HostAction, now); expect(r).toEqual({ ok: true }); show(); };
@@ -19,11 +20,14 @@ function play(content: QuizContent, look: (at: { revealed: boolean; question: nu
   for (let i = 0; i < 200 && room.phase !== 'finished'; i++) {
     now += 100;
     const q = room.question;
-    const wanted = q && content.rounds[room.round].questions[room.index];
+    const wanted = q && questionOf(room, content);
+    if (room.phase === 'board') { host({ type: 'pick', question: content.rounds[room.round].questions.find((x) => !room.used.includes(x.id))!.id }); continue; }
+    if (q?.stage === 'wager') { host({ type: 'wager', points: 10 }); continue; }
+    const typed = content.rounds[room.round].type === 'nearest' ? ['555', '666'] : ['Paris', 'Rome'];
     if (q?.stage === 'open' && room.modes[room.round] === 'phones' && !Object.keys(q.answers).length) {
-      submit(room, content, people[0], wanted!.id, { text: 'Paris', option: 1 }, false, now); show();
-      submit(room, content, people[0], wanted!.id, { text: 'Paris', option: 1 }, true, now); show();
-      submit(room, content, people[1], wanted!.id, { text: 'Rome', option: 0 }, true, now); show();
+      submit(room, content, people[0], wanted!.id, { text: typed[0], option: 1 }, false, now); show();
+      submit(room, content, people[0], wanted!.id, { text: typed[0], option: 1 }, true, now); show();
+      submit(room, content, people[1], wanted!.id, { text: typed[1], option: 0 }, true, now); show();
     }
     if (q?.stage === 'open' && room.modes[room.round] === 'buzz') {
       const who = people.find((p) => !q.tried.includes(p.team))!;
@@ -38,28 +42,41 @@ function play(content: QuizContent, look: (at: { revealed: boolean; question: nu
 }
 
 describe('secrecy', () => {
-  it.each<AnswerMode | 'as written'>(['as written', 'phones', 'buzz', 'aloud'])('phones and the big screen never get an answer early (%s)', (mode) => {
-    const content = testContent();
-    if (mode !== 'as written') content.rounds.forEach((r) => { r.answer_mode = mode; });
+  const each = (['as written', 'phones', 'buzz', 'aloud'] as const).flatMap((mode) => [['solo', mode], ['teams', mode]] as const);
+  it.each(each)('phones and the big screen never get an answer early (%s, %s)', (kind, mode) => {
+    const content = kind === 'teams' ? teamContent() : testContent();
+    if (mode !== 'as written') content.rounds.forEach((r) => { if (r.type !== 'nearest') r.answer_mode = mode as AnswerMode; });
     let steps = 0;
-    play(content, ({ revealed, round, question }, { screen, phones }) => {
+    const seen = new Set<string>();
+    play(content, ({ revealed, question, stage, clue }, { screen, phones }) => {
       steps++;
       for (const text of [screen, ...phones]) {
+        const view = JSON.parse(text);
         expect(text).not.toContain('SECRET-ACCEPT');
-        content.rounds.forEach((r, ri) => r.questions.forEach((q, qi) => {
-          const now_ = ri === round && qi === question;
-          if (q.note && !(now_ && revealed)) expect(text).not.toContain(q.note);
-          // For multiple choice the text is one of the options, so check nothing marks it out.
-          if (r.type === 'open' && !(now_ && revealed)) expect(text).not.toContain(q.answer);
-          if (r.type === 'multiple_choice' && now_ && !revealed) expect(text).not.toMatch(/"correct"|"right":true/);
-        }));
-        if (!revealed) expect(JSON.parse(text).reveal).toBeNull();
+        for (const r of content.rounds) {
+          for (const q of r.questions) {
+            const here = q.id === question;
+            const out = here && revealed;
+            if (here) seen.add(q.id);
+            if (q.note && !out) expect(text).not.toContain(q.note);
+            // For multiple choice the text is one of the options, so check nothing marks it out.
+            if (r.type !== 'multiple_choice' && !out) expect(text).not.toContain(q.answer);
+            if (r.type === 'multiple_choice' && here && !revealed) expect(text).not.toMatch(/"correct"|"right":true/);
+            // Clues come one at a time, squares are blank until they're picked, and bets go in blind.
+            (q.data.clues ?? []).forEach((c, i) => { if (!out && !(here && i <= clue)) expect(text).not.toContain(c); });
+            if (r.type === 'clue_board' && (!here || stage === 'wager')) expect(text).not.toContain(q.prompt);
+            if (q.data.puzzle && (!here || stage === 'reading')) expect(text).not.toContain(q.data.puzzle);
+            if (q.data.wager && !here) expect(text).not.toMatch(/wager":true/);
+          }
+        }
+        if (!revealed) expect(view.reveal).toBeNull();
       }
       for (const phone of phones) expect(phone).not.toContain('SECRET-NOTE'); // the note is for the big screen
       // Nobody's answer is shown to anyone else before the reveal.
-      if (!revealed) { expect(screen).not.toMatch(/Paris|Rome/); expect(phones[1]).not.toContain('Paris'); }
+      if (!revealed) { expect(screen).not.toMatch(/Paris|Rome|555|666/); expect(phones[1]).not.toMatch(/Paris|555/); }
     });
     expect(steps).toBeGreaterThan(20);
+    expect(seen.size).toBe(content.rounds.flatMap((r) => r.questions).length);
   });
 
   it('gives the host the answer from the start', () => {
