@@ -105,6 +105,7 @@ import {
 import { handleListCorporateEnquiries, handleUpdateCorporateEnquiry } from './admin/corporate-enquiries';
 import { handleInstagramAdmin } from './admin/instagram';
 import { handleSummary } from './admin/summary';
+import { handleDismissNeeds, handleRestoreNeeds } from './admin/needs-you';
 import { handleSearch } from './admin/search';
 import { handleLog } from './admin/log';
 import {
@@ -436,6 +437,14 @@ export default {
 
           if (!adminResponse && url.pathname === '/api/admin/summary' && request.method === 'GET') {
             adminResponse = await handleSummary(env);
+          }
+
+          if (!adminResponse && url.pathname === '/api/admin/needs-you/dismiss' && request.method === 'POST') {
+            adminResponse = await handleDismissNeeds(request, env, gate.admin.email);
+          }
+
+          if (!adminResponse && url.pathname === '/api/admin/needs-you/restore' && request.method === 'POST') {
+            adminResponse = await handleRestoreNeeds(request, env);
           }
 
           if (!adminResponse && url.pathname === '/api/admin/search' && request.method === 'GET') {

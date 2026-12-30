@@ -4,8 +4,18 @@ import { jsonResponse } from '../validation';
 import { PLAN_COLUMNS } from '../guild-plans';
 import { isAbandonedCheckoutRegistration, isCheckoutLeadStep } from '../lead-steps';
 import { releaseExpiredPaymentHolds } from '../payment-holds';
-import { summariseWaitingChats } from './instagram-inbox';
+import { eventDateIst, today as todayIst } from '../guild';
+import { listWaitingChats, summariseWaitingChats, type WaitingChat } from './instagram-inbox';
+import {
+  applyDismissal, disputeState, isNewSince, loadDismissals, loadFailedRefunds, loadNewEnquiries, loadNewMembers,
+  newest, shortHash, type NeedKey,
+} from './needs-you';
 import { loadOnlineEventNeeds } from './online-needs';
+
+/** The parts of Needs you that can fail on their own. Admin names these in "Couldn't check". */
+export type NeedCheck =
+  | 'late_payments' | 'refunds' | 'disputes' | 'online_events' | 'enquiries'
+  | 'instagram' | 'waitlist' | 'memberships' | 'drop_offs';
 
 function shortPlanName(plan: { name?: string | null } | null | undefined, tier: string | null | undefined): string {
   if (plan?.name) return plan.name;
@@ -139,6 +149,26 @@ export async function handleSummary(env: Env): Promise<Response> {
   const sevenDaysAhead = new Date(now.getTime() + 7 * 86400_000).toISOString().split('T')[0];
   const fourteenDaysAgoIso = new Date(now.getTime() - 14 * 86400_000).toISOString();
 
+  // Home must load whatever state these are in, but it has to say what is missing:
+  // an empty list that failed to load would read as "All clear".
+  const unchecked = new Set<NeedCheck>();
+  async function check<T>(name: NeedCheck, work: Promise<T>, fallback: T): Promise<T> {
+    try {
+      return await work;
+    } catch (err) {
+      console.error(`[summary] could not check ${name}`, err);
+      unchecked.add(name);
+      return fallback;
+    }
+  }
+  function rowsOf(name: NeedCheck, res: { data: unknown; error: { message: string } | null }): Array<any> {
+    if (res.error) {
+      console.error(`[summary] could not check ${name}`, res.error);
+      unchecked.add(name);
+    }
+    return (res.data ?? []) as Array<any>;
+  }
+
   const [
     membersRes,
     pendingGuildRes,
@@ -153,7 +183,10 @@ export async function handleSummary(env: Env): Promise<Response> {
     hostsCountRes,
     unusedPromosRes,
     gamesRes,
-    instagramChats,
+    waitingChats,
+    failedRefunds,
+    newEnquiries,
+    newMembers,
   ] = await Promise.all([
     supabase
       .from('guild_path_members')
@@ -167,13 +200,13 @@ export async function handleSummary(env: Env): Promise<Response> {
       .select('id, razorpay_payment_id, amount_paise, convenience_fee_paise, method, acquirer_rrn, attention_reason, created_at, registration_id, guild_member_id, manual_link_id, registrations(id, name, phone, seats, total_amount, payment_status, event_id, events(id, name, date, venue_name, capacity)), guild_path_members(id, tier, amount, status, users:user_id(name, phone)), manual_payment_links(id, title, customer_name, customer_phone)')
       .eq('needs_attention', true)
       .order('created_at', { ascending: false })
-      .limit(20),
+      .limit(100),
     supabase
       .from('razorpay_disputes')
       .select('id, razorpay_dispute_id, razorpay_payment_id, amount_paise, phase, reason_code, status, respond_by, created_at, registration_id, guild_member_id, registrations(id, name, phone, event_id, events(name)), guild_path_members(id, tier, users:user_id(name, phone))')
       .not('status', 'in', '("won","lost","closed")')
       .order('respond_by', { ascending: true })
-      .limit(20),
+      .limit(100),
     supabase
       .from('registrations')
       .select('id, name, phone, seats, total_amount, discount_applied, is_community_host, payment_provider, payment_status, created_at, event_id, events(name)')
@@ -208,11 +241,10 @@ export async function handleSummary(env: Env): Promise<Response> {
     supabase.from('users').select('id', { count: 'exact', head: true }).eq('is_community_host', true),
     supabase.from('user_promos').select('id', { count: 'exact', head: true }).gt('remaining_uses', 0),
     supabase.from('games').select('id, owned_by, currently_with'),
-    // The bot is an extra: Home must load whatever state it's in.
-    summariseWaitingChats(supabase).catch((err) => {
-      console.error('[summary] Instagram chats lookup failed', err);
-      return null;
-    }),
+    check<WaitingChat[]>('instagram', listWaitingChats(supabase), []),
+    check('refunds', loadFailedRefunds(supabase), []),
+    check('enquiries', loadNewEnquiries(supabase), []),
+    check('memberships', loadNewMembers(supabase, fourteenDaysAgoIso), []),
   ]);
 
   const activeMembers = (membersRes.data || []) as Array<any>;
@@ -231,17 +263,22 @@ export async function handleSummary(env: Env): Promise<Response> {
   const upcomingById = new Map(upcomingCards.map((c) => [c.event.id, c]));
 
   // Enrich late payments with exact taken/capacity counts for "Seat Ananya (41 of 40)"
-  const latePayments = ((attentionRes.data || []) as Array<any>).map((p) => {
+  const latePayments = rowsOf('late_payments', attentionRes).map((p) => {
     const evId = p.registrations?.event_id;
     const card = evId ? upcomingById.get(evId) : null;
     return {
       ...p,
       event_capacity: card?.event.capacity ?? p.registrations?.events?.capacity ?? null,
       event_taken: card?.capacity_used ?? null,
+      // Shown on this row and not as a second one.
+      failed_refund: failedRefunds.find((r) => r.razorpay_payment_id === p.razorpay_payment_id) ?? null,
     };
   });
 
-  const openDisputes = (disputesRes.data || []) as Array<any>;
+  const heldPayments = new Set(latePayments.map((p) => p.razorpay_payment_id));
+  const refundsToRetry = failedRefunds.filter((r) => !heldPayments.has(r.razorpay_payment_id));
+
+  const openDisputes = rowsOf('disputes', disputesRes);
 
   // Group unconverted drop-offs AND active waitlists separately by upcoming event
   // for "Needs you". Exclude drop-offs whose (phone, event_id) currently holds an
@@ -252,9 +289,9 @@ export async function handleSummary(env: Env): Promise<Response> {
       .filter((r: any) => r.payment_status !== 'cancelled' && r.phone && r.event_id)
       .map((r: any) => `${r.phone}|${r.event_id}`),
   );
-  const leadsList = (openLeadsRes.data || []) as Array<any>;
+  const leadsList = rowsOf('drop_offs', openLeadsRes);
   const nowMs = now.getTime();
-  const activeWaitlist = ((openWaitlistRes.data || []) as Array<any>).filter((l) => {
+  const activeWaitlist = rowsOf('waitlist', openWaitlistRes).filter((l) => {
     if (!l.waitlist_at) return false;
     const endIso = l.events?.ends_at || l.events?.date;
     return Boolean(endIso && Date.parse(endIso) >= nowMs);
@@ -431,16 +468,73 @@ export async function handleSummary(env: Env): Promise<Response> {
 
   const activePaidGuildCount = activeMembers.filter((m) => !m.never_expires && m.source !== 'community_host').length;
 
-  const onlineNeeds = await loadOnlineEventNeeds(supabase, upcomingCards, nowMs).catch((err) => {
-    console.error('[summary] online event checks failed', err);
-    return null;
-  });
-  const onlineNeedsCount = onlineNeeds ? onlineNeeds.events.length + (onlineNeeds.calendar_disconnected ? 1 : 0) : 0;
+  const onlineNeeds = await check('online_events', loadOnlineEventNeeds(supabase, upcomingCards, nowMs), null);
 
-  const moneyNeedsCount = latePayments.length + openDisputes.length;
-  // Admin shows every event's drop-offs as one row, so they count once.
-  const peopleNeedsCount = waitlistGroups.length + (dropOffGroups.length > 0 ? 1 : 0) + (instagramChats ? 1 : 0);
-  const eventsNeedsCount = latePayments.filter((p) => Boolean(p.registration_id)).length + onlineNeedsCount;
+  // ---------- Needs you ----------
+  // Dismissed items are marked, never removed: the event page, guest list,
+  // events list and Drop-offs page read these same lists and must show everything.
+  const keyed = <T,>(items: T[], keyOf: (item: T) => NeedKey) => items.map((item) => ({ item, need: keyOf(item) }));
+
+  const lateKeys = keyed(latePayments, (p) => ({
+    key: `late_payment:${p.id}`, seen_at: p.created_at, state: p.failed_refund?.razorpay_refund_id ?? '',
+  }));
+  const refundKeys = keyed(refundsToRetry, (r) => ({ key: `refund:${r.razorpay_refund_id}`, seen_at: r.created_at, state: '' }));
+  const disputeKeys = keyed(openDisputes, (d) => ({ key: `dispute:${d.id}`, seen_at: d.created_at, state: disputeState(d, nowMs) }));
+  const calendarKey: NeedKey | null = onlineNeeds?.calendar_disconnected
+    ? { key: 'online_calendar', seen_at: null, state: onlineNeeds.calendar_connected_at ?? 'never' }
+    : null;
+  const onlineKeys = keyed(onlineNeeds?.events ?? [], (e) => (e.problem === 'no_link'
+    ? { key: `online_link:${e.event_id}`, seen_at: null, state: eventDateIst(e.event_date) <= todayIst() ? 'today' : '' }
+    : { key: `online_invites:${e.event_id}`, seen_at: null, state: shortHash(e.detail ?? '') }));
+  const enquiryKeys = keyed(newEnquiries, (e) => ({ key: `enquiry:${e.id}`, seen_at: e.created_at, state: '' }));
+  const instagramKey: NeedKey | null = waitingChats.length > 0
+    ? { key: 'instagram', seen_at: newest(waitingChats.map((c) => c.needs_human_since)), state: '' }
+    : null;
+  const waitlistKeys = keyed(waitlistGroups, (g) => ({
+    key: `waitlist:${g.event_id}`, seen_at: newest(g.entries.map((w) => w.waitlist_at)), state: g.spots_open > 0 ? 'open' : '',
+  }));
+  const memberKeys = keyed(newMembers, (m) => ({ key: `member:${m.id}`, seen_at: m.paid_at, state: '' }));
+  const dropOffKeys = keyed(dropOffGroups, (g) => ({
+    key: `drop_offs:${g.event_id}`, seen_at: newest(g.leads.map((l) => l.created_at)), state: '',
+  }));
+
+  const dismissals = await loadDismissals(supabase, [
+    ...[lateKeys, refundKeys, disputeKeys, onlineKeys, enquiryKeys, waitlistKeys, memberKeys, dropOffKeys]
+      .flatMap((list) => (list as Array<{ need: NeedKey }>).map((k) => k.need.key)),
+    ...(calendarKey ? [calendarKey.key] : []),
+    ...(instagramKey ? [instagramKey.key] : []),
+  ]);
+  const needOf = (key: NeedKey) => applyDismissal(key, dismissals.get(key.key));
+  const marked = <T extends object>(list: Array<{ item: T; need: NeedKey }>) =>
+    list.map(({ item, need }) => ({ ...item, need: needOf(need) }));
+  const showing = (list: Array<{ need: { dismissed: unknown } }>) => list.filter((i) => !i.need.dismissed).length;
+
+  const needLatePayments = marked<any>(lateKeys);
+  const needRefunds = marked(refundKeys);
+  const needDisputes = marked<any>(disputeKeys);
+  const needOnline = marked(onlineKeys);
+  const needEnquiries = marked(enquiryKeys);
+  const needWaitlist = marked(waitlistKeys);
+  const needMembers = marked(memberKeys);
+  // After a dismissal, Needs you counts only the people who dropped off since.
+  const needDropOffs = marked(dropOffKeys).map((g) => {
+    const fresh = g.need.dismissed ? g.leads : g.leads.filter((l) => isNewSince(l.created_at, dismissals.get(g.need.key)));
+    return { ...g, fresh_count: fresh.length, fresh_checkout_count: fresh.filter((l) => isCheckoutLeadStep(l.last_step)).length };
+  });
+  const calendarNeed = calendarKey && needOf(calendarKey);
+  const instagramNeed = instagramKey && needOf(instagramKey);
+  const freshChats = instagramNeed?.dismissed
+    ? waitingChats
+    : waitingChats.filter((c) => isNewSince(c.needs_human_since, dismissals.get('instagram')));
+  const instagramChats = instagramNeed && { ...summariseWaitingChats(freshChats)!, need: instagramNeed };
+
+  const moneyNeedsCount = showing(needLatePayments) + showing(needRefunds) + showing(needDisputes);
+  // Admin folds memberships into one row, and every event's drop-offs into another, so each counts once.
+  const peopleNeedsCount = showing(needWaitlist)
+    + (showing(needMembers) > 0 ? 1 : 0)
+    + (showing(needDropOffs) > 0 ? 1 : 0)
+    + (instagramNeed && !instagramNeed.dismissed ? 1 : 0);
+  const eventsOnlyCount = showing(needOnline) + (calendarNeed && !calendarNeed.dismissed ? 1 : 0) + showing(needEnquiries);
 
   return jsonResponse({
     upcoming: upcomingCards,
@@ -448,15 +542,22 @@ export async function handleSummary(env: Env): Promise<Response> {
     pending_guild_count: pendingGuildRes.count ?? 0,
     pending_registration_count: pendingRegRes.count ?? 0,
     needs_you: {
-      total: moneyNeedsCount + peopleNeedsCount + onlineNeedsCount,
-      late_payments: latePayments,
-      disputes: openDisputes,
-      waitlist_groups: waitlistGroups,
-      drop_off_groups: dropOffGroups,
+      total: moneyNeedsCount + peopleNeedsCount + eventsOnlyCount,
+      late_payments: needLatePayments,
+      failed_refunds: needRefunds,
+      disputes: needDisputes,
+      online_events: onlineNeeds && {
+        calendar_disconnected: onlineNeeds.calendar_disconnected, calendar_need: calendarNeed, events: needOnline,
+      },
+      enquiries: needEnquiries,
       instagram_chats: instagramChats,
-      online_events: onlineNeeds,
+      waitlist_groups: needWaitlist,
+      new_members: needMembers,
+      drop_off_groups: needDropOffs,
+      unchecked: [...unchecked],
       rooms: {
-        events: eventsNeedsCount,
+        // A late payment for a booking is also shown on its event.
+        events: showing(needLatePayments.filter((p) => Boolean(p.registration_id))) + eventsOnlyCount,
         people: peopleNeedsCount,
         money: moneyNeedsCount,
       },

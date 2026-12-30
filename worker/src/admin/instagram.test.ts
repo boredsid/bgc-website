@@ -16,7 +16,7 @@ import { handleGuestRequest } from '../guest';
 import { saveConnection } from '../instagram/connection';
 import { rpc } from '../instagram/settings';
 import { handleInstagramAdmin, INSTAGRAM_ROUTES } from './instagram';
-import { summariseWaitingChats } from './instagram-inbox';
+import { listWaitingChats, summariseWaitingChats } from './instagram-inbox';
 
 const ME = 'me@example.com';
 const TOKEN = 'IGtoken-very-secret';
@@ -117,7 +117,7 @@ describe('inbox', () => {
     const [card] = (await call('GET', 'threads?view=needs')).threads;
     expect(card).toMatchObject({ id, status: 'human', wrote_again: true });
     // A teammate already has it, so Home stays quiet.
-    expect(await summariseWaitingChats(sb())).toBeNull();
+    expect(await listWaitingChats(sb())).toEqual([]);
   });
 
   it('finds a chat by username, treating _ as a letter', async () => {
@@ -357,5 +357,5 @@ describe('event preview', () => {
 
 it('tells Home how many chats are waiting', async () => {
   await named(await waiting('u1'), 'asha'); await waiting('u2');
-  expect(await summariseWaitingChats(sb())).toMatchObject({ count: 2, names: ['asha'] });
+  expect(summariseWaitingChats(await listWaitingChats(sb()))).toMatchObject({ count: 2, names: ['asha'] });
 });

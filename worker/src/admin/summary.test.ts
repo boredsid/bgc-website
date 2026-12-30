@@ -1,11 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('../supabase', () => ({ getSupabase: vi.fn() }));
-vi.mock('./instagram-inbox', () => ({ summariseWaitingChats: vi.fn(async () => null) }));
+vi.mock('./instagram-inbox', async (original) => ({ ...(await original<object>()), listWaitingChats: vi.fn(async () => []) }));
 vi.mock('../payment-holds', () => ({ releaseExpiredPaymentHolds: vi.fn(async () => 0) }));
 
 import { getSupabase } from '../supabase';
-import { summariseWaitingChats } from './instagram-inbox';
+import { listWaitingChats } from './instagram-inbox';
 import { aggregateRegistrations, handleSummary, type RegRow, type EventRow } from './summary';
 
 const event: EventRow = {
@@ -234,17 +234,19 @@ describe('handleSummary Instagram chats', () => {
   };
 
   it('counts waiting chats as one thing to do, however many there are', async () => {
-    const waiting = { count: 4, oldest_since: '2026-12-24T05:00:00+00:00', names: ['asha.plays'] };
-    vi.mocked(summariseWaitingChats).mockResolvedValueOnce(waiting);
+    const since = '2026-12-24T05:00:00+00:00';
+    vi.mocked(listWaitingChats).mockResolvedValueOnce(['asha.plays', null, null, null].map((username) => ({ username, needs_human_since: since })));
     const { body } = await summary();
-    expect(body.needs_you).toMatchObject({ instagram_chats: waiting, total: 1, rooms: { people: 1 } });
+    expect(body.needs_you).toMatchObject({
+      instagram_chats: { count: 4, oldest_since: since, names: ['asha.plays'] }, total: 1, rooms: { people: 1 },
+    });
   });
 
   it('still loads Home when the chats cannot be read', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.mocked(summariseWaitingChats).mockRejectedValueOnce(new Error('no such table'));
+    vi.mocked(listWaitingChats).mockRejectedValueOnce(new Error('no such table'));
     const { status, body } = await summary();
     expect(status).toBe(200);
-    expect(body.needs_you).toMatchObject({ instagram_chats: null, total: 0 });
+    expect(body.needs_you).toMatchObject({ instagram_chats: null, total: 0, unchecked: ['instagram'] });
   });
 });

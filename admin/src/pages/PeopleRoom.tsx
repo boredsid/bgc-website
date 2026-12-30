@@ -37,9 +37,6 @@ export default function PeopleRoom() {
 
   const counts = summary?.counts;
   const endingGuild = summary?.ending_guild_members ?? [];
-  const peopleNeedsCount = (summary?.needs_you?.waitlist_groups?.length ?? 0)
-    + (summary?.needs_you?.drop_off_groups?.length ?? 0)
-    + (summary?.needs_you?.instagram_chats ? 1 : 0);
 
   async function remindEnding() {
     if (endingGuild.length === 0) return;
@@ -71,14 +68,8 @@ export default function PeopleRoom() {
         <span>Name or phone number</span>
       </button>
 
-      {/* Needs you (People-scoped: waitlist + drop-off groups) */}
-      {peopleNeedsCount > 0 && (
-        <NeedsYouSection
-          summary={summary}
-          scope="people"
-          onActionDone={refresh}
-        />
-      )}
+      {/* Renders nothing when nothing is waiting. */}
+      <NeedsYouSection summary={summary} scope="people" onActionDone={refresh} />
 
       {/* Coming up: memberships ending this week */}
       {endingGuild.length > 0 && (

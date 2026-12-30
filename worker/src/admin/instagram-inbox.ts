@@ -345,10 +345,15 @@ export async function readBody(request: Request): Promise<Record<string, unknown
   return body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {};
 }
 
-/** For Home's "Needs you". Only chats handed to us: a teammate already knows about theirs. */
-export async function summariseWaitingChats(supabase: SupabaseClient) {
-  const rows = must('waiting chats', await supabase.from('instagram_threads').select('username, needs_human_since')
-    .eq('status', 'needs_human').order('needs_human_since').limit(200)) as Array<{ username: string | null; needs_human_since: string }>;
+export interface WaitingChat { username: string | null; needs_human_since: string }
+
+/** For Home's "Needs you". Only chats handed to us: a teammate already knows about theirs. Longest wait first. */
+export async function listWaitingChats(supabase: SupabaseClient): Promise<WaitingChat[]> {
+  return must('waiting chats', await supabase.from('instagram_threads').select('username, needs_human_since')
+    .eq('status', 'needs_human').order('needs_human_since').limit(200)) as WaitingChat[];
+}
+
+export function summariseWaitingChats(rows: WaitingChat[]) {
   if (!rows.length) return null;
   return {
     count: rows.length,

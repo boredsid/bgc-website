@@ -7,7 +7,7 @@ import { useSummary } from '@/lib/summary';
 import { useWhoAmI } from '@/lib/whoami';
 import { useAdminShell } from '@/components/Layout';
 import { DateStub, SeatTrack, StatusChip } from '@/components/fr';
-import { NeedsYouSection } from '@/components/fr/NeedsYouSection';
+import { NeedsYouSection, NeedsYouUnchecked } from '@/components/fr/NeedsYouSection';
 import { ManualPaymentLinkDialog } from '@/components/ManualPaymentLinkDialog';
 import { formatINR } from '@/lib/currency';
 import { formatEventDateLabel as formatEventDate } from '@/lib/eventDate';
@@ -53,7 +53,7 @@ function latestBookingSubtitle(item: LatestBookingItem): string {
 }
 
 export default function Dashboard() {
-  const { summary, loading, refresh } = useSummary();
+  const { summary, loading, error, refresh } = useSummary();
   const who = useWhoAmI();
   const { openSearch } = useAdminShell();
   const navigate = useNavigate();
@@ -86,7 +86,6 @@ export default function Dashboard() {
 
   const upcoming: SummaryCard[] = summary?.upcoming ?? [];
   const nextEvent = upcoming[0] ?? null;
-  const needs = summary?.needs_you;
   const latestBookings = summary?.latest_bookings ?? [];
   const todayLabel = formatTodayHeading();
 
@@ -143,26 +142,16 @@ export default function Dashboard() {
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px] items-start">
         <div className="space-y-6 min-w-0">
           {/* Needs you */}
-          <NeedsYouSection
-            id="needs-you"
-            latePayments={needs?.late_payments}
-            disputes={needs?.disputes}
-            waitlistGroups={needs?.waitlist_groups}
-            dropOffGroups={needs?.drop_off_groups}
-            instagramChats={needs?.instagram_chats}
-            onlineEvents={needs?.online_events}
-            showRoomPrefix
-            onResolved={refresh}
-          />
-
-          {(!needs || needs.total === 0) && (
-            <div className="fr-card-teal px-4 py-3.5 text-[15px] text-[#1F5048] font-medium">
-              All clear — no late payments, disputes, waitlist requests, drop-offs, or Instagram chats waiting right now.
+          {summary ? (
+            <NeedsYouSection id="needs-you" summary={summary} showAllClear onResolved={refresh} />
+          ) : (
+            <div id="needs-you" className="fr-card overflow-hidden">
+              <NeedsYouUnchecked title="Home didn’t load" text={error || 'Check your connection, then try again.'} onRetry={refresh} />
             </div>
           )}
 
-          {/* Coming up */}
-          <section className="space-y-2.5">
+          {/* Coming up. Without a summary there's nothing to say, not even "no events". */}
+          {summary && <section className="space-y-2.5">
             <div className="flex items-baseline justify-between gap-3">
               <h2 className="sg text-[22px] font-bold text-[#1A1A1A]">Coming up</h2>
               <Link to="/events" className="text-[15px] font-semibold text-[#1A1A1A] hover:underline">
@@ -294,7 +283,7 @@ export default function Dashboard() {
                 </div>
               </>
             )}
-          </section>
+          </section>}
         </div>
 
         {/* Right column on desktop / lower section on phone */}

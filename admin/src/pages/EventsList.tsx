@@ -35,6 +35,7 @@ export default function EventsList() {
   const latePayments = summary?.needs_you?.late_payments ?? [];
   const waitlistGroups = summary?.needs_you?.waitlist_groups ?? [];
   const dropOffGroups = summary?.needs_you?.drop_off_groups ?? [];
+  const newEnquiries = summary?.needs_you?.enquiries ?? [];
 
   const lateByEvent = useMemo(() => {
     const m = new Map<string, NeedsYouLatePayment[]>();
@@ -281,6 +282,17 @@ export default function EventsList() {
                 <div className="text-[17px] font-semibold">Corporate showcase</div>
                 <div className="text-[14px] text-[#5E574C]">Company events shown on the website</div>
               </div>
+              <ChevronRight className="h-5 w-5 text-[#5E574C] shrink-0" />
+            </Link>
+            <Link to="/events/corporate/enquiries" className="fr-row fr-row-interactive">
+              <div className="flex-1 min-w-0">
+                <div className="text-[17px] font-semibold">Corporate enquiries</div>
+                <div className="text-[14px] text-[#5E574C]">Companies asking us to run an event</div>
+              </div>
+              {/* Dismissing one from Home turns this grey. The enquiry is still new. */}
+              {newEnquiries.length > 0 && (
+                <StatusChip tone={newEnquiries.some((e) => !e.need?.dismissed) ? 'needs' : 'neutral'}>{newEnquiries.length} new</StatusChip>
+              )}
               <ChevronRight className="h-5 w-5 text-[#5E574C] shrink-0" />
             </Link>
             <Link to="/events/calendar" className="fr-row fr-row-interactive">

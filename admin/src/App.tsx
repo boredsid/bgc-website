@@ -178,7 +178,7 @@ export default function App() {
       <WhoAmIProvider fallback={<div className="p-8 text-sm text-[#5E574C]">Loading…</div>}>
         {(who) => (who.role === 'guest' ? <GuestApp /> : <AdminRoutes />)}
       </WhoAmIProvider>
-      <Toaster />
+      <Toaster offset={{ bottom: 'var(--toast-bottom)' }} mobileOffset={{ bottom: 'var(--toast-bottom)' }} />
     </>
   );
 }

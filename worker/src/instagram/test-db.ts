@@ -41,7 +41,12 @@ class Query implements PromiseLike<Result> {
   private filter(sql: string) { this.where.push(sql); return this; }
   select(columns = '*') { this.columns = columns; this.returning = true; return this; }
   insert(rows: any) { this.verb = 'insert'; this.rows = [rows].flat(); return this; }
-  upsert(rows: any, o: { onConflict: string; ignoreDuplicates?: boolean }) { this.conflict = ` on conflict (${o.onConflict}) do nothing`; return this.insert(rows); }
+  upsert(rows: any, o: { onConflict: string; ignoreDuplicates?: boolean }) {
+    this.insert(rows);
+    const set = Object.keys(this.rows[0]).map((k) => `${k} = excluded.${k}`).join(', ');
+    this.conflict = ` on conflict (${o.onConflict}) do ${o.ignoreDuplicates ? 'nothing' : `update set ${set}`}`;
+    return this;
+  }
   update(row: any) { this.verb = 'update'; this.rows = [row]; return this; }
   delete() { this.verb = 'delete'; return this; }
   eq(c: string, v: unknown) { return this.filter(`${c} = ${this.param(v)}`); }

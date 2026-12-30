@@ -123,8 +123,6 @@ export default function MoneyOverview() {
     (financeSummary?.untracked.registrations.length ?? 0)
     + (financeSummary?.untracked.guild_members.length ?? 0);
 
-  const moneyNeedsCount = adminSummary?.needs_you?.rooms.money ?? 0;
-
   return (
     <div className="space-y-6 pb-4">
       <PageHeader
@@ -147,17 +145,15 @@ export default function MoneyOverview() {
         }
       />
 
-      {/* Needs you (Money-scoped: late payments + chargebacks) */}
-      {moneyNeedsCount > 0 && (
-        <NeedsYouSection
-          summary={adminSummary}
-          scope="money"
-          onActionDone={() => {
-            refreshAdminSummary();
-            refresh();
-          }}
-        />
-      )}
+      {/* Renders nothing when nothing is waiting. */}
+      <NeedsYouSection
+        summary={adminSummary}
+        scope="money"
+        onActionDone={() => {
+          refreshAdminSummary();
+          refresh();
+        }}
+      />
 
       {/* Mobile navigation list: In Money */}
       <section className="lg:hidden space-y-2.5">

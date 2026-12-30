@@ -297,6 +297,7 @@ export default function EventDetail() {
         {eventLatePayments.length > 0 && (
           <NeedsYouSection
             latePayments={eventLatePayments}
+            dismissible={false}
             showRoomPrefix={false}
             onResolved={() => { refresh(); refreshSummary(); }}
           />
@@ -506,6 +507,7 @@ export default function EventDetail() {
               {eventLatePayments.length > 0 && (
                 <NeedsYouSection
                   latePayments={eventLatePayments}
+                  dismissible={false}
                   showRoomPrefix={false}
                   onResolved={() => { refresh(); refreshSummary(); }}
                 />

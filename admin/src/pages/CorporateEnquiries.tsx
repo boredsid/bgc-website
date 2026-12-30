@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Mail, MessageCircle, Phone } from 'lucide-react';
 import { fetchAdmin, ApiError, showApiError } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { FilterPills, PageHeader, StatusChip } from '@/components/fr';
+import { cn } from '@/lib/utils';
 import { formatPhoneDisplay, telHref, whatsappDirectUrl } from '@/lib/whatsapp';
 import {
   BUDGET_LABELS,
@@ -30,15 +32,23 @@ function inView(e: CorporateEnquiry, view: View): boolean {
 
 function EnquiryCard({
   enquiry,
+  opened,
   onChanged,
 }: {
   enquiry: CorporateEnquiry;
+  /** The one a link from Home was about. */
+  opened: boolean;
   onChanged: (next: CorporateEnquiry) => void;
 }) {
   const [notes, setNotes] = useState(enquiry.admin_notes ?? '');
   const [saving, setSaving] = useState(false);
+  const card = useRef<HTMLElement>(null);
   const stage = stageMeta(enquiry.status);
   const notesDirty = notes.trim() !== (enquiry.admin_notes ?? '');
+
+  useEffect(() => {
+    if (opened) card.current?.scrollIntoView({ block: 'center' });
+  }, [opened]);
 
   async function save(patch: { status?: EnquiryStatus; admin_notes?: string }, done: string) {
     setSaving(true);
@@ -63,7 +73,7 @@ function EnquiryCard({
   ];
 
   return (
-    <article className="fr-card p-4 space-y-3">
+    <article ref={card} className={cn('fr-card p-4 space-y-3', opened && 'ring-2 ring-[#F47B20]')}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <h2 className="sg text-[20px] font-bold leading-tight text-[#1A1A1A]">{enquiry.company}</h2>
@@ -162,13 +172,18 @@ export default function CorporateEnquiries() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<View>('open');
+  const openedId = useSearchParams()[0].get('enquiry');
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
         const data = await fetchAdmin<{ enquiries: CorporateEnquiry[] }>('/api/admin/corporate-enquiries?include_junk=1');
-        if (!cancelled) setEnquiries(data.enquiries || []);
+        if (cancelled) return;
+        const list = data.enquiries || [];
+        setEnquiries(list);
+        const opened = list.find((e) => e.id === openedId);
+        if (opened) setView((['open', 'won', 'lost', 'junk'] as View[]).find((v) => inView(opened, v)) ?? 'open');
       } catch (e) {
         if (!cancelled) setError(e instanceof ApiError ? e.message : 'Could not load enquiries');
       } finally {
@@ -176,7 +191,7 @@ export default function CorporateEnquiries() {
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [openedId]);
 
   const counts = useMemo(() => {
     const c: Record<View, number> = { open: 0, won: 0, lost: 0, junk: 0 };
@@ -228,7 +243,7 @@ export default function CorporateEnquiries() {
 
       <div className="space-y-4">
         {shown.map((e) => (
-          <EnquiryCard key={e.id} enquiry={e} onChanged={replace} />
+          <EnquiryCard key={e.id} enquiry={e} opened={e.id === openedId} onChanged={replace} />
         ))}
       </div>
     </div>

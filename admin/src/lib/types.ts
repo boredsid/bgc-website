@@ -1,3 +1,5 @@
+import type { EnquiryBudget, EnquiryVenue } from './corporateEnquiry';
+
 export interface CustomQuestionOption {
   value: string;
   capacity?: number;
@@ -1088,8 +1090,63 @@ export interface LateSeatingSummary {
   }>;
 }
 
+/** Where a callout stands, and what to send back to dismiss it (worker `needs-you.ts`). */
+export interface Need {
+  key: string;
+  seen_at: string | null;
+  state: string;
+  dismissed: { by: string; at: string } | null;
+}
+
+export type NeedCheck =
+  | 'late_payments' | 'refunds' | 'disputes' | 'online_events' | 'enquiries'
+  | 'instagram' | 'waitlist' | 'memberships' | 'drop_offs';
+
+export interface NeedsYouFailedRefund {
+  razorpay_refund_id: string;
+  razorpay_payment_id: string;
+  amount_paise: number;
+  /** What can still go back: the failed amount, or less if part of the payment has been refunded since. */
+  owed_paise: number;
+  refundable_paise: number;
+  created_at: string;
+  name: string | null;
+  phone: string | null;
+  /** The event, Guild plan or payment link it was for. */
+  item: string | null;
+  method: string | null;
+  acquirer_rrn: string | null;
+  need?: Need;
+}
+
+export interface NeedsYouEnquiry {
+  id: string;
+  company: string;
+  team_size: number;
+  preferred_month: string | null;
+  venue: EnquiryVenue;
+  budget_band: EnquiryBudget;
+  created_at: string;
+  need?: Need;
+}
+
+export interface NeedsYouMember {
+  id: string;
+  name: string | null;
+  phone: string;
+  plan_label: string;
+  plan_color: string | null;
+  expires_at: string;
+  paid_at: string;
+  renewed: boolean;
+  need?: Need;
+}
+
 export interface NeedsYouLatePayment {
   id: string;
+  need?: Need;
+  /** The last try at refunding it, when that didn't go through. */
+  failed_refund?: NeedsYouFailedRefund | null;
   razorpay_payment_id: string;
   amount_paise: number;
   convenience_fee_paise: number;
@@ -1128,6 +1185,7 @@ export interface NeedsYouLatePayment {
 }
 
 export interface NeedsYouWaitlistGroup {
+  need?: Need;
   event_id: string;
   event_name: string;
   event_date: string;
@@ -1152,8 +1210,13 @@ export interface NeedsYouDropOffGroup {
   event_name: string;
   event_date: string;
   is_full: boolean;
+  /** Everyone who dropped off this event. */
   count: number;
   checkout_count?: number;
+  /** Only those since it was last dismissed. */
+  fresh_count?: number;
+  fresh_checkout_count?: number;
+  need?: Need;
   leads: Array<{
     id: string;
     name: string | null;
@@ -1192,7 +1255,9 @@ export interface EndingGuildMember {
 export interface NeedsYouOnlineEvents {
   /** Invites have stopped while an online event is coming up. */
   calendar_disconnected: boolean;
+  calendar_need?: Need | null;
   events: Array<{
+    need?: Need;
     event_id: string;
     event_name: string;
     event_date: string;
@@ -1207,6 +1272,7 @@ export interface NeedsYouInstagramChats {
   oldest_since: string;
   /** Up to three usernames, longest wait first. */
   names: string[];
+  need?: Need;
 }
 
 export interface AdminSummaryResponse {
@@ -1217,13 +1283,18 @@ export interface AdminSummaryResponse {
   needs_you?: {
     total: number;
     late_payments: NeedsYouLatePayment[];
-    disputes: RazorpayDisputeSummary[];
+    failed_refunds?: NeedsYouFailedRefund[];
+    disputes: Array<RazorpayDisputeSummary & { need?: Need }>;
+    enquiries?: NeedsYouEnquiry[];
+    new_members?: NeedsYouMember[];
     waitlist_groups?: NeedsYouWaitlistGroup[];
     drop_off_groups: NeedsYouDropOffGroup[];
     /** Instagram chats the bot left for a person. Null when nobody is waiting. */
     instagram_chats?: NeedsYouInstagramChats | null;
     /** Online events people couldn't join as things stand. Null when all is well. */
     online_events?: NeedsYouOnlineEvents | null;
+    /** Lists that didn't load, so an empty one isn't taken for "all clear". */
+    unchecked?: NeedCheck[];
     rooms: { events: number; people: number; money: number };
   };
   latest_bookings?: LatestBookingItem[];

@@ -126,7 +126,7 @@ describe('Home → Needs you', () => {
     await connected(true);
     expect((await loadOnlineEventNeeds(supabaseOver(db), [card(id, BASE.date, 1)], NOW))!.events[0].problem).toBe('invites_failing');
     await connected(false);
-    expect(await loadOnlineEventNeeds(supabaseOver(db), [card(id, BASE.date, 1)], NOW)).toEqual({ calendar_disconnected: true, events: [] });
+    expect(await loadOnlineEventNeeds(supabaseOver(db), [card(id, BASE.date, 1)], NOW)).toMatchObject({ calendar_disconnected: true, events: [] });
     expect(await loadOnlineEventNeeds(supabaseOver(db), [], NOW)).toBeNull();
   });
 });

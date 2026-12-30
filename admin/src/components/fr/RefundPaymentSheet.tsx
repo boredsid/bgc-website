@@ -10,6 +10,8 @@ export interface RefundSheetTarget {
   razorpayPaymentId: string;
   customerName: string;
   refundablePaise: number;
+  /** Start on this much, when it is less than everything that can be refunded. */
+  defaultPaise?: number;
   methodLabel?: string | null;
   rrnLast4?: string | null;
   contextLine?: string;
@@ -29,8 +31,9 @@ export function RefundPaymentSheet({ target, onClose, onRefunded }: Props) {
 
   useEffect(() => {
     if (!target) return;
-    setAmountMode('full');
-    setPartialRupees(target.refundablePaise / 100);
+    const start = Math.min(target.defaultPaise ?? target.refundablePaise, target.refundablePaise);
+    setAmountMode(start < target.refundablePaise ? 'partial' : 'full');
+    setPartialRupees(start / 100);
     setSpeed('normal');
     setSubmitting(false);
   }, [target]);

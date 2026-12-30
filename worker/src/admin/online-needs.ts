@@ -7,6 +7,8 @@ import type { SummaryCard } from './summary';
 const LINK_WARNING_MS = 48 * 3_600_000;
 
 export interface OnlineEventNeeds {
+  /** When Google was last connected, so a new disconnection can be told from the last one. */
+  calendar_connected_at: string | null;
   /** True when invites have stopped and an online event is coming up. */
   calendar_disconnected: boolean;
   events: Array<{
@@ -30,7 +32,7 @@ export async function loadOnlineEventNeeds(
 
   const [details, connection] = await Promise.all([
     supabase.from('event_online_details').select('event_id, join_url, needs_sync, last_error').in('event_id', online.map((c) => c.event.id)),
-    supabase.from('google_calendar_connection').select('status').single(),
+    supabase.from('google_calendar_connection').select('status, connected_at').single(),
   ]);
   if (details.error || connection.error) throw new Error((details.error ?? connection.error)!.message);
 
@@ -48,5 +50,7 @@ export async function loadOnlineEventNeeds(
     // While disconnected every invite is waiting; one row about that is enough.
     if (row?.last_error && !disconnected) events.push({ ...about, problem: 'invites_failing', detail: row.last_error });
   }
-  return disconnected || events.length ? { calendar_disconnected: disconnected, events } : null;
+  return disconnected || events.length
+    ? { calendar_disconnected: disconnected, calendar_connected_at: connection.data?.connected_at ?? null, events }
+    : null;
 }

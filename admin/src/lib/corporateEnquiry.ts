@@ -40,6 +40,23 @@ export const BUDGET_LABELS: Record<EnquiryBudget, string> = {
   not_sure: 'Not sure yet',
 };
 
+/** The same venues, said about them and not by them. "Not sure" says nothing worth reading. */
+const VENUE_SHORT: Record<EnquiryVenue, string> = {
+  our_office: 'At their office',
+  offsite_venue: 'At a venue they’ve booked',
+  need_venue: 'Needs a venue',
+  not_sure: '',
+};
+
+/** "February 2027 · At their office · ₹1 – 2 lakh", leaving out whatever they weren't sure about. */
+export function enquirySummary(e: Pick<CorporateEnquiry, 'preferred_month' | 'venue' | 'budget_band'>): string {
+  return [
+    e.preferred_month ? formatPreferredMonth(e.preferred_month) : '',
+    VENUE_SHORT[e.venue],
+    e.budget_band === 'not_sure' ? '' : BUDGET_LABELS[e.budget_band],
+  ].filter(Boolean).join(' · ') || 'No month, venue or budget picked yet.';
+}
+
 /** Stages in the order an enquiry moves through them. */
 export const ENQUIRY_STAGES: { value: EnquiryStatus; label: string; tone: ChipTone }[] = [
   { value: 'new', label: 'New', tone: 'pending' },

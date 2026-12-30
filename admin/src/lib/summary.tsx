@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { fetchAdmin } from './api';
 import { useRevalidate } from './revalidate';
 import type { AdminSummaryResponse } from './types';
@@ -7,14 +7,14 @@ interface SummaryContextValue {
   summary: AdminSummaryResponse | null;
   loading: boolean;
   error: string | null;
-  refresh: () => void;
+  refresh: () => Promise<void>;
 }
 
 const SummaryContext = createContext<SummaryContextValue>({
   summary: null,
   loading: true,
   error: null,
-  refresh: () => {},
+  refresh: async () => {},
 });
 
 export function SummaryProvider({ children }: { children: ReactNode }) {
@@ -22,16 +22,21 @@ export function SummaryProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = useCallback(() => {
-    fetchAdmin<AdminSummaryResponse>('/api/admin/summary')
-      .then((res) => {
-        setSummary(res);
-        setError(null);
-      })
-      .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Could not load summary');
-      })
-      .finally(() => setLoading(false));
+  // Refreshes overlap. Only the latest counts, or a slow older answer would undo a newer
+  // one. The first answer always counts, so there is something to show.
+  const latest = useRef(0);
+  const refresh = useCallback(async () => {
+    const mine = ++latest.current;
+    const isLatest = () => mine === latest.current;
+    try {
+      const res = await fetchAdmin<AdminSummaryResponse>('/api/admin/summary');
+      setSummary((current) => (isLatest() || !current ? res : current));
+      if (isLatest()) setError(null);
+    } catch (err) {
+      if (isLatest()) setError(err instanceof Error ? err.message : 'Could not load summary');
+    } finally {
+      if (isLatest()) setLoading(false);
+    }
   }, []);
 
   useEffect(() => {

@@ -73,6 +73,14 @@
   /* Height of BottomTabBar, including the iPhone home-indicator inset. Anything pinned
      above the bar must use this: the inset makes a fixed pixel offset too short. */
   --tab-bar-h: calc(57px + max(0.75rem, env(safe-area-inset-bottom)));
+  /* Toasts sit above the tab bar, which is there below 1024px. */
+  --toast-bottom: calc(var(--tab-bar-h) + 10px);
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --toast-bottom: 24px;
+  }
 }
 
 html, body, #root {
