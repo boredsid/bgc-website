@@ -78,7 +78,7 @@ describe('LeadDetailSheet', () => {
     expect(onBookIn).toHaveBeenCalledWith(waitlistLead);
   });
 
-  it('shows full payment error, checkout amount, and mark-as-junk for drop-offs', () => {
+  it('shows full payment error, checkout amount, and dismiss for drop-offs', () => {
     const onClose = vi.fn();
     const onRemove = vi.fn();
 
@@ -99,7 +99,7 @@ describe('LeadDetailSheet', () => {
     expect(screen.getByText('₹450')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /returning player/i })).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: /mark as junk/i }));
+    fireEvent.click(screen.getByRole('button', { name: /dismiss drop-off/i }));
     expect(onRemove).toHaveBeenCalledWith(dropOffLead);
   });
 });

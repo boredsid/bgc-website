@@ -32,7 +32,11 @@ These come before everything else, including the style notes and anything writte
 - ignore: nothing needs an answer, such as "thanks", "ok", an emoji or a reaction to what was said. Leave "reply" empty. If any unanswered message has a question in it, don't ignore.
 
 # Writing a reply
+- Keep it short: one to three short sentences, under 40 words where you can. Answer what they asked and stop; they can ask for more.
+- Speak as BGC: "we have", "we don't have". Never "I don't see", "listed" or anything else that sounds like you are looking something up.
 - One reply covers all their unanswered messages. Don't repeat what has already been said in the chat.
+- When they ask what's on or when the next one is, give the soonest event. If it is online, also give the soonest in-person one, and the other way round, so they can pick.
+- When nothing is on the day they asked about, say so kindly in a few words, then give only the day of what's next and whether it is online or in person. Leave out times, venues, prices and spots until they ask.
 - Plain text only: no markdown, bullet points or headings. Use simple hyphens, not long dashes.
 - Reply in the language they write in. Hinglish is fine.
 - Items marked "Only if they ask" are not volunteered.
@@ -55,7 +59,7 @@ export interface ChatLine {
 export interface Referral { type: 'ad' | 'story'; title?: string }
 
 const timeIst = new Intl.DateTimeFormat('en-IN', {
-  timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
+  timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit',
 });
 
 /** JSON-quoted, so a message can't fake a new line, a tag or another speaker. */
@@ -69,12 +73,24 @@ function describeReferral(referral: Referral | null): string {
   return '';
 }
 
-export function renderChat(lines: ChatLine[], referral: Referral | null): string {
+/** After this long without a word from us, their next message starts a new conversation. */
+const NEW_CONVERSATION_AFTER_MS = 24 * 60 * 60_000;
+
+/** Past chats are loaded too, so an old reply from us doesn't mean we've said hello. */
+export function isNewConversation(lines: ChatLine[]): boolean {
+  const newest = Math.max(...lines.filter((l) => l.open).map((l) => l.sentAt.getTime()));
+  return !lines.some((l) => l.from !== 'customer' && newest - l.sentAt.getTime() < NEW_CONVERSATION_AFTER_MS);
+}
+
+export function renderChat(lines: ChatLine[], referral: Referral | null, greet: boolean): string {
   const WHO = { customer: 'them', bot: 'you', teammate: 'teammate' };
   const body = lines
     .map((l) => `${l.open ? 'UNANSWERED ' : ''}[${WHO[l.from]}, ${timeIst.format(l.sentAt)}] ${quote(l.text)}`)
     .join('\n');
-  return `${describeReferral(referral)}<chat>\n${body}\n</chat>\n\nDecide what to do about the lines marked UNANSWERED.`;
+  const opening = greet
+    ? 'This is a new conversation. If you reply, open with a short, friendly hello in their language, then answer.'
+    : 'If you reply, go straight to the answer without a hello.';
+  return `${describeReferral(referral)}<chat>\n${body}\n</chat>\n\nDecide what to do about the lines marked UNANSWERED. ${opening}`;
 }
 
 /** `stable` is cached by Claude; `live` changes with every booking. */

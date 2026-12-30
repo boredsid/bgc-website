@@ -3,7 +3,7 @@ import type { Env } from '../index';
 import { checkReply, splitForInstagram } from './checks';
 import type { AlertKind } from './alerts';
 import type { Knowledge } from './knowledge';
-import { buildSystem, HAND_OFF_TOPICS, renderChat, type ChatLine, type HandOffTopic, type Referral } from './prompt';
+import { buildSystem, HAND_OFF_TOPICS, isNewConversation, renderChat, type ChatLine, type HandOffTopic, type Referral } from './prompt';
 import type { BotSettings } from './settings';
 
 // Turns a chat into a decision. Reads nothing and sends nothing, so Admin's
@@ -53,6 +53,10 @@ export interface ReplyInput {
   introduce: boolean;
 }
 
+/** The admin's intro line goes above the reply, so it takes the place of a hello. */
+const introLine = ({ introduce, settings }: ReplyInput): string =>
+  introduce && settings.intro_enabled ? settings.intro_line.trim() : '';
+
 export function costOf(usage: Anthropic.Usage, quality: BotSettings['quality']): Usage {
   const { price } = QUALITY[quality];
   const write = usage.cache_creation_input_tokens ?? 0;
@@ -91,6 +95,7 @@ export async function decideReply(env: Env, input: ReplyInput): Promise<{ decisi
   const { settings, knowledge } = input;
   const quality = QUALITY[settings.quality];
   const system = buildSystem(settings.voice_notes, knowledge);
+  const greet = !introLine(input) && isNewConversation(input.chat);
 
   let message: Anthropic.Message;
   try {
@@ -105,7 +110,7 @@ export async function decideReply(env: Env, input: ReplyInput): Promise<{ decisi
         { type: 'text', text: system.stable, cache_control: { type: 'ephemeral' } },
         { type: 'text', text: system.live },
       ],
-      messages: [{ role: 'user', content: renderChat(input.chat, input.referral) }],
+      messages: [{ role: 'user', content: renderChat(input.chat, input.referral, greet) }],
     });
   } catch (err) {
     return { decision: fromError(err), usage: null };
@@ -136,8 +141,8 @@ function readDecision(message: Anthropic.Message, input: ReplyInput): Decision {
 
   const checked = checkReply(out.reply, input.knowledge);
   if (!checked.ok) return { action: 'hand_off', code: 'reply_check_failed', reason: checked.reason };
-  const intro = input.introduce && input.settings.intro_enabled ? `${input.settings.intro_line.trim()}\n\n` : '';
-  const text = intro + checked.text;
+  const intro = introLine(input);
+  const text = intro ? `${intro}\n\n${checked.text}` : checked.text;
   if (!splitForInstagram(text)) {
     return { action: 'hand_off', code: 'reply_check_failed', reason: 'The bot\'s reply was too long for Instagram.' };
   }

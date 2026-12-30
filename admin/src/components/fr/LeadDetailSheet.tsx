@@ -316,7 +316,7 @@ export function LeadDetailSheet({
                 }}
               >
                 <Trash2 className="h-4 w-4" />
-                {isWaitlist ? 'Remove from waitlist' : 'Mark as junk'}
+                {isWaitlist ? 'Remove from waitlist' : 'Dismiss drop-off'}
               </Button>
             )}
           </div>

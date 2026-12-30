@@ -302,6 +302,15 @@ describe('modes and limits', () => {
     await deliver(dm('m1', 'hi')); await deliver(dm('m2', 'and?'));
     expect(calls.sent[0]).toBe('Hi, I am the BGC bot.\n\nMind Games is on 10 Jan, ₹350 per person.');
     expect(calls.sent[1]).not.toContain('BGC bot');
+    // The intro is the hello, so Claude isn't asked for a second one.
+    expect(calls.claude[0].messages[0].content).not.toContain('friendly hello');
+  });
+
+  it('says hello in the first reply only, however old the past chat is', async () => {
+    past = [{ id: 'p1', created_time: '2024-08-01T05:42:11+0000', from: { id: ACCOUNT }, message: 'Our next event is live' }];
+    await deliver(dm('m1', 'Do you have a game today')); await deliver(dm('m2', 'yes please'));
+    expect(calls.claude[0].messages[0].content).toContain('friendly hello');
+    expect(calls.claude[1].messages[0].content).toContain('without a hello');
   });
 
   it('hands over at the per-person and spending limits', async () => {

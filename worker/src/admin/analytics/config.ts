@@ -49,7 +49,7 @@ export const ADMIN_ACTION_ROUTES: readonly AdminActionRoute[] = [
   { route: '/people/guild', defaultLabel: 'Open Guild Members', whenToUse: 'Manage, confirm, cancel, or edit Guild Path memberships' },
   { route: '/people/hosts', defaultLabel: 'Open Community Hosts', whenToUse: 'Add or remove community hosts' },
   { route: '/people/waitlist', defaultLabel: 'Open Waitlist', whenToUse: 'View and book people from full-event waitlists' },
-  { route: '/people/drop-offs', defaultLabel: 'Open Drop-offs', whenToUse: 'Follow up on incomplete booking drop-offs or mark leads as junk' },
+  { route: '/people/drop-offs', defaultLabel: 'Open Drop-offs', whenToUse: 'Follow up on incomplete booking drop-offs or dismiss ones not worth following up' },
   { route: '/people/giveaways', defaultLabel: 'Open Giveaways', whenToUse: 'Grant or edit free-registration promo giveaways' },
   { route: '/people/instagram', defaultLabel: 'Open Instagram Chats', whenToUse: 'Reply to Instagram DMs, send or discard the bot\'s drafts, or delete a chat' },
   { route: '/people/instagram/settings', defaultLabel: 'Open Bot Settings', whenToUse: 'Switch the Instagram bot on or off, connect Instagram, or change its limits and tone' },

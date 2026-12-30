@@ -206,7 +206,7 @@ export default function EventDetail() {
       if (kind === 'waitlist') setWaitlistRows((cur) => cur.filter((x) => x.id !== l.id));
       else setDropOffRows((cur) => cur.filter((x) => x.id !== l.id));
       refreshSummary();
-      toast.success(kind === 'waitlist' ? 'Removed from waitlist' : 'Marked as junk');
+      toast.success(kind === 'waitlist' ? 'Removed from waitlist' : 'Drop-off dismissed');
     } catch (e) {
       showApiError(e);
     }

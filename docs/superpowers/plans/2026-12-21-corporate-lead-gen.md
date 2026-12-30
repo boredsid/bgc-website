@@ -103,8 +103,15 @@ Capture every interested visitor with enough detail to quote, and know which out
    - **Founder and product communities** (like The Product Folks / Basecamp) that host meetups
 2. For each: company, why now (the trigger), team size, the right role to contact (People Ops / HR / Culture / Office Manager / Founder's office), a public contact route. Names only from public sources; no scraped personal emails.
 3. Add to the `Outbound` tab.
-4. **Draft emails as Gmail drafts** (not sent) from hello@: short, personal, one trigger-specific line, link to `/corporate?source=outreach-jan27` so enquiries are attributed. Siddhant reviews and sends from **Mon 5 Jan 2027**.
+4. **Draft emails as Gmail drafts** (not sent) from hello@: short, personal, one trigger-specific line, link to `/corporate?source=outreach-jan27` so enquiries are attributed. Siddhant reviews and sends from **Tue 5 Jan 2027**.
 5. A one-line follow-up draft per target for ~1 week later.
+
+### Done (2026-12-21)
+
+- `Outbound` tab in the pipeline sheet: 34 targets. 17 Bengaluru startups that raised Oct–Dec 2026 (Spill Games, Astrobase and Mesa School are backed by past clients Elevation and Peak XV), 9 VC funds tied to those rounds, 8 communities and coworking spaces. Each row has why-now, who to contact (role, not a name), the template to use, the phrase to drop in, and a source link.
+- Four template drafts in hello@ Gmail, no recipients: funded startup, VC fund, community/workspace, past client. Links carry `?source=outreach-jan27-startup`, `-vc`, `-community`, `-pastclient`, so the Corporate enquiries page shows which email worked.
+- `Contact email` + `Email found on` columns: 18 of 34 targets publish a usable general inbox on their own site. Grievance, legal and recruitment addresses were skipped and no personal addresses guessed. The other 16 need LinkedIn or a site contact form.
+- Still to do: find a named contact on LinkedIn where possible (a person beats a general inbox), then send from Tue 5 Jan 2027. Follow-up drafts not written yet.
 
 ---
 

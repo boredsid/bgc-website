@@ -240,12 +240,12 @@ export default function Leads() {
     [summary, eventIdFilter],
   );
 
-  async function markJunk(id: string) {
+  async function dismissLead(id: string) {
     try {
       await fetchAdmin(`/api/admin/leads/${id}`, { method: 'PATCH', body: JSON.stringify({ junk: true }) });
       setLeads((cur) => cur.filter((l) => l.id !== id));
       refreshSummary();
-      toast.success('Marked as junk');
+      toast.success('Drop-off dismissed');
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : 'Failed');
     }
@@ -550,7 +550,7 @@ export default function Leads() {
                                 </Button>
                                 <DropdownMenu>
                                   <DropdownMenuTrigger asChild>
-                                    <Button variant="ghost" size="icon" aria-label="More, including mark as junk">
+                                    <Button variant="ghost" size="icon" aria-label="More, including dismiss">
                                       <MoreHorizontal className="w-4 h-4" />
                                     </Button>
                                   </DropdownMenuTrigger>
@@ -570,10 +570,10 @@ export default function Leads() {
                                     </DropdownMenuItem>
                                     <DropdownMenuItem
                                       className="text-[#991B1B]"
-                                      onClick={() => markJunk(l.id)}
+                                      onClick={() => dismissLead(l.id)}
                                     >
                                       <Trash2 className="w-3.5 h-3.5 mr-2" />
-                                      Mark as junk
+                                      Dismiss
                                     </DropdownMenuItem>
                                   </DropdownMenuContent>
                                 </DropdownMenu>
@@ -603,7 +603,7 @@ export default function Leads() {
         isGuest={isGuest}
         onClose={() => setDetailTarget(null)}
         onBookIn={(item) => openConvert(item as Lead)}
-        onRemove={(item) => markJunk(item.id)}
+        onRemove={(item) => dismissLead(item.id)}
       />
 
       {/* Partner quick-convert modal */}
