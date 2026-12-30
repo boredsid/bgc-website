@@ -44,6 +44,7 @@ export const ADMIN_ACTION_ROUTES: readonly AdminActionRoute[] = [
   { route: '/events/corporate/enquiries', defaultLabel: 'Open Corporate Enquiries', whenToUse: 'Follow up on or update the stage of enquiries from the /corporate form' },
   { route: '/events/tournaments/new', defaultLabel: 'Create a tournament', whenToUse: 'Create a new tournament for an event' },
   { route: '/events/tournaments', defaultLabel: 'Open Tournaments', whenToUse: 'Manage tournament rosters, rounds, pairings, or enter table scores' },
+  { route: '/events/quizzes', defaultLabel: 'Open Quizzes', whenToUse: 'Write a quiz, run it, change its scores, or show them on the public page' },
   { route: '/people/everyone', defaultLabel: 'Open People', whenToUse: 'Add or edit a person, adjust store credits, or update profile notes' },
   { route: '/people/guild/new', defaultLabel: 'Sell Guild membership', whenToUse: 'Create or sell a Guild Path membership for someone' },
   { route: '/people/guild', defaultLabel: 'Open Guild Members', whenToUse: 'Manage, confirm, cancel, or edit Guild Path memberships' },

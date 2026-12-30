@@ -31,9 +31,12 @@ export function BigButton({ tone = 'plain', className, ...props }: React.Compone
   );
 }
 
+/** It's known who goes first, but nobody has the floor: it's being read out, or pounces are open. */
+export const notYet = (view: HostView) => view.part === 'pounce' || view.stage === 'reading';
+
 /** Right / Wrong for whoever has the floor, buzzing or out loud. */
 export function Judge({ view, send }: { view: HostView; send: Send }) {
-  const id = view.buzz?.first ?? view.turn?.team;
+  const id = notYet(view) ? undefined : view.buzz?.first ?? view.turn?.team;
   const team = view.teams.find((t) => t.id === id);
   if (!team) return null;
   const aloud = !!view.turn;
@@ -55,7 +58,7 @@ export function Judge({ view, send }: { view: HostView; send: Send }) {
 
 export function NextInLine({ view }: { view: HostView }) {
   const line = view.buzz?.line ?? [];
-  if (view.wager !== null) return null;
+  if (view.wager !== null || notYet(view)) return null;
   if (view.buzz) {
     return (
       <section className="fr-card p-4 space-y-2">
@@ -73,8 +76,8 @@ export function NextInLine({ view }: { view: HostView }) {
 
 /** Out loud: someone else blurted out the answer. */
 export function SomeoneElse({ view, send }: { view: HostView; send: Send }) {
-  const others = view.teams.filter((t) => t.id !== view.turn?.team);
-  if (!view.turn || !others.length) return null;
+  const others = view.teams.filter((t) => t.id !== view.turn?.team && !view.pounced.includes(t.id));
+  if (!view.turn || notYet(view) || !others.length) return null;
   return (
     <section className="fr-card p-4 space-y-2.5">
       <h2 className="text-[15px] font-semibold text-[#5E574C]">Someone else said it? Tap them for {view.worth!.right}</h2>
@@ -95,7 +98,9 @@ export const playingNow = (view: HostView) => (view.tie ? view.teams.filter((t) 
 
 /** Everyone's answers, doubtful ones first. */
 export function Marking({ view, send }: { view: HostView; send: Send }) {
-  if (view.round?.mode !== 'phones' || view.wager !== null || (view.stage !== 'checking' && view.stage !== 'revealed')) return null;
+  const pounce = view.round?.type === 'pounce';
+  const ready = pounce ? view.part === 'bounce' && view.groups.length > 0 : view.round?.mode === 'phones' && view.wager === null && (view.stage === 'checking' || view.stage === 'revealed');
+  if (!view.round || !ready) return null;
   const asks = view.groups.filter((g) => g.right === null).length;
   const answered = view.groups.reduce((n, g) => n + g.teams.length, 0);
   const missing = playingNow(view).filter((t) => !view.groups.some((g) => g.teams.includes(t.id)));
@@ -103,7 +108,7 @@ export function Marking({ view, send }: { view: HostView; send: Send }) {
   return (
     <section className="space-y-2.5">
       <h2 className="sg text-[20px] font-bold" role="status">
-        {nearest && answered ? 'Closest first' : asks ? `${asks} ${asks === 1 ? 'answer needs' : 'answers need'} you` : answered ? 'All marked' : 'Nobody answered'}
+        {pounce && !asks ? `${answered} pounced` : nearest && answered ? 'Closest first' : asks ? `${asks} ${asks === 1 ? 'answer needs' : 'answers need'} you` : answered ? 'All marked' : 'Nobody answered'}
       </h2>
       {view.groups.map((g) => nearest ? (
         <div key={g.key} className={cn('px-3.5 py-2.5 flex items-baseline gap-3', g.right ? 'fr-card-teal' : 'fr-card')}>
@@ -111,7 +116,8 @@ export function Marking({ view, send }: { view: HostView; send: Send }) {
           {g.right && <span className="text-[15px] font-semibold text-[#1F5048]">Closest</span>}
         </div>
       ) : <Group key={g.key} group={g} view={view} send={send} />)}
-      {missing.length > 0 && answered > 0 && <p className="text-[15px] text-[#5E574C]">Nothing from {names(view, missing.map((t) => t.id))}</p>}
+      {pounce && view.stage !== 'revealed' && <p className="text-[15px] text-[#5E574C]">Their points go on when the answer is out.</p>}
+      {!pounce && view.round.type !== 'wall' && missing.length > 0 && answered > 0 && <p className="text-[15px] text-[#5E574C]">Nothing from {names(view, missing.map((t) => t.id))}</p>}
     </section>
   );
 }
@@ -122,7 +128,7 @@ function Group({ group: g, view, send }: { group: MarkGroup; view: HostView; sen
     <div className={cn('p-3.5 space-y-2.5', g.right === null ? 'fr-card-needs' : g.right ? 'fr-card-teal' : 'fr-card')}>
       <div>
         <p className="sg text-[20px] font-bold leading-tight break-words">{g.text}</p>
-        <p className="text-[15px] text-[#5E574C]">{names(view, g.teams)}</p>
+        <p className="text-[15px] text-[#5E574C]">{names(view, g.teams)}{g.about && <> · for <b>{g.about}</b></>}</p>
       </div>
       {g.right === null ? (
         <div className="grid grid-cols-2 gap-2">

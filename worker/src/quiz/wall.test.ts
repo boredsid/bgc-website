@@ -131,8 +131,15 @@ describe('connecting wall', () => {
   it('gives somebody who comes in late a wall of their own', () => {
     next();
     enter('Late');
+    expect(phone('Late').wall).toMatchObject({ tiles: { length: 16 }, picked: [] });
     expect(pick('Late', 'Brick')).toBe('tapped');
     expect(phone('Late').wall!.picked).toHaveLength(1);
+    wait(150_000);
+    enter('Later');
+    expect(phone('Later').wall).toMatchObject({ linking: true, found: { length: 4 } });
+    expect(type('Later', 'Catan resources', false, 0)).toBe(true);
+    next(); next();
+    expect(score('Later')).toBe(10);
   });
   it('says what a wall still needs', () => {
     const data = structuredClone(wanted().data);
@@ -210,7 +217,8 @@ describe('pounce and bounce', () => {
   });
   it('goes to the next side first on the next question', () => {
     next(); next(); ok(host({ type: 'right' })); next();
-    expect(screen().turn).toBeNull();
+    // Known while it's being read out, so they can listen up. Nobody has the floor yet.
+    expect([screen().turn!.team, phone('Zoya').turn, answering(room)]).toEqual([people.Zoya.team, null, null]);
     next();
     expect(screen().turn!.team).toBe(people.Zoya.team);
   });

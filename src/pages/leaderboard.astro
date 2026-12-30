@@ -1,6 +1,7 @@
 ---
 import Layout from '../layouts/Layout.astro';
 import TournamentLeaderboard from '../components/Leaderboard.tsx';
+import QuizLeaderboard from '../components/QuizLeaderboard.tsx';
 ---
 
 <Layout
@@ -22,6 +23,7 @@ import TournamentLeaderboard from '../components/Leaderboard.tsx';
   <section class="pb-20 pt-6">
     <div class="max-w-[1200px] mx-auto px-6">
       <TournamentLeaderboard client:load />
+      <QuizLeaderboard client:load />
     </div>
   </section>
 </Layout>

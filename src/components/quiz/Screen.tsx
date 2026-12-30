@@ -4,6 +4,7 @@ import { cleanCode, PIECE_COLOURS, scoreText, type ScreenView, type TeamView } f
 import { count, Disc, howItWorks, list, Mic, points } from './pieces';
 import { qrPath } from './qr';
 import { Board, Clues, Letters, NumberLine, ScoreTrack } from './ScreenRounds';
+import { PounceStatus, Sound, SoundTile, Uncover, Wall } from './ScreenShows';
 
 const API = (import.meta.env.PUBLIC_WORKER_URL || 'https://api.boardgamecompany.in').replace(/\/$/, '');
 const HOST = 'boardgamecompany.in/play';
@@ -18,7 +19,7 @@ export default function Screen() {
   return (
     <Stage look={view?.quiz.look}>
       {message ? <Plain title={message} /> : view?.role === 'screen' && room.client
-        ? <Show view={view} client={room.client} offline={room.status === 'retrying'} />
+        ? <><Show view={view} client={room.client} offline={room.status === 'retrying'} /><Sound sound={view.sound} /></>
         : <Plain title="Connecting…" />}
     </Stage>
   );
@@ -64,7 +65,7 @@ function Show({ view, client, offline }: { view: ScreenView; client: RoomClient;
     <>
       <Top view={view} middle={whereNow(view)} offline={offline} />
       <div className="s-main">
-        <Fit on={`${view.round?.number}.${view.question?.number}.${view.question?.shown}.${view.stage}.${view.board?.left}`}>
+        <Fit on={`${view.round?.number}.${view.question?.number}.${view.question?.shown}.${view.stage}.${view.part}.${view.board?.left}`}>
           {phase === 'round_intro' ? <Intro view={view} /> : phase === 'board' ? <Board view={view} /> : view.stage === 'wager' ? <Wager view={view} /> : <Question view={view} client={client} />}
         </Fit>
       </div>
@@ -79,6 +80,7 @@ function whereNow(view: ScreenView): string {
   if (phase !== 'question' || !q) return view.quiz.theme ?? view.quiz.name;
   if (view.tie) return view.tie.length > 4 ? `${view.tie.length} level` : list(view.tie.map((id) => view.names[id]));
   if (q.square) return q.square;
+  if (view.round!.type === 'wall') return view.reveal ? 'The answers' : view.part === 'links' ? 'What links each group?' : 'Find four groups of four';
   return view.round!.type === 'missing_vowels' && q.prompt ? `${q.prompt}, ${q.number} of ${q.total}` : `Question ${q.number} of ${q.total}`;
 }
 
@@ -177,7 +179,8 @@ function Lobby({ view }: { view: ScreenView }) {
           )}
         </div>
         <div style={{ alignSelf: 'center', display: 'grid', gridTemplateColumns: roomy ? 'minmax(0, 1fr)' : `repeat(${three ? 3 : 2}, minmax(0, 1fr))`, gap: roomy ? 8 : crowded ? '3px 22px' : '10px 18px' }}>
-          {!teams.length && <p style={{ fontSize: 30, fontWeight: 500, color: 'var(--on-2)', textAlign: 'center' }}>Names show up here as people join</p>}
+          {!teams.length && view.cover_url && <img className="s-img pop" src={view.cover_url} alt="" style={{ width: '100%', height: 400, objectFit: 'cover' }} />}
+          {!teams.length && <p style={{ fontSize: 30, fontWeight: 500, color: 'var(--on-2)', textAlign: 'center', textWrap: 'balance' }}>Names show up here as people join</p>}
           {shown.map((t) => (
             <div key={t.id} className="row pop" style={{ gap: three ? 10 : 14, height: roomy ? 62 : crowded ? 42 : 46, minWidth: 0, borderBottom: roomy ? '2px solid var(--dash)' : 0 }}>
               <Disc team={t} size={roomy ? 46 : crowded || three ? 32 : 36} />
@@ -203,18 +206,22 @@ function Qr({ text }: { text: string }) {
 
 function Intro({ view }: { view: ScreenView }) {
   const r = view.round!;
-  return (
+  const cover = view.cover_url;
+  const big = cover ? (r.label.length > 24 ? 54 : 76) : r.label.length > 24 ? 76 : 116;
+  const words = (
     <div className="col pop" style={{ gap: 20 }}>
       <p style={{ fontSize: 34, fontWeight: 500, color: 'var(--on-2)' }}>Round {r.number} of {r.total}</p>
-      <h1 style={{ fontSize: r.label.length > 24 ? 76 : 116, lineHeight: 1, letterSpacing: '-.035em', textWrap: 'balance' }}>{r.label}</h1>
-      <p style={{ fontSize: 38, fontWeight: 500, lineHeight: 1.25, maxWidth: 980 }}>{howItWorks(r.type, r.mode)}</p>
+      <h1 style={{ fontSize: big, lineHeight: 1, letterSpacing: '-.035em', textWrap: 'balance' }}>{r.label}</h1>
+      <p style={{ fontSize: cover ? 31 : 38, fontWeight: 500, lineHeight: 1.25, maxWidth: 980 }}>{howItWorks(r.type, r.mode)}</p>
       <p style={{ fontSize: 30, fontWeight: 700, color: 'var(--loud)' }}>
-        {r.questions} {r.type === 'clue_board' ? (r.questions === 1 ? 'clue' : 'clues') : r.questions === 1 ? 'question' : 'questions'}
-        {r.type === 'clue_board' || r.type === 'link' || r.type === 'sequence' ? `, worth up to ${points(r.points_right)}` : `, ${points(r.points_right)} ${r.type === 'nearest' ? 'to the closest' : 'each'}`}
-        {r.points_wrong ? `, ${r.points_wrong} off if you're wrong` : ''}
+        {r.questions} {r.type === 'wall' ? (r.questions === 1 ? 'wall' : 'walls') : r.type === 'clue_board' ? (r.questions === 1 ? 'clue' : 'clues') : r.questions === 1 ? 'question' : 'questions'}
+        {r.type === 'clue_board' || r.type === 'link' || r.type === 'sequence' || r.type === 'wall' ? `, worth up to ${points(r.points_right)}` : `, ${points(r.points_right)} ${r.type === 'nearest' ? 'to the closest' : 'each'}`}
+        {r.points_wrong ? `, ${r.points_wrong} off if ${r.type === 'pounce' ? 'you pounce and miss' : 'you’re wrong'}` : ''}
       </p>
     </div>
   );
+  if (!cover) return words;
+  return <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 470px', gap: 48, alignItems: 'center' }}>{words}<img className="s-img pop" src={cover} alt="" style={{ width: 470, height: 440, objectFit: 'cover' }} /></div>;
 }
 
 const fontFor = (text: string, narrow: boolean): number => {
@@ -225,6 +232,8 @@ const fontFor = (text: string, narrow: boolean): number => {
 function Question({ view, client }: { view: ScreenView; client: RoomClient }) {
   const { question: q, reveal, round } = view;
   if (!q) return null;
+  if (round!.type === 'wall') return <Wall view={view} client={client} />;
+  if (q.uncover) return <Uncover view={view} client={client} status={<Buzz view={view} narrow />} />;
   const options = q.options;
   if (reveal?.number !== null && reveal) return <NumberLine view={view} />;
   if (reveal && !options) return <Answer view={view} />;
@@ -240,6 +249,7 @@ function Question({ view, client }: { view: ScreenView; client: RoomClient }) {
         {q.image_url && <img className="s-img" src={q.image_url} alt="" style={{ maxHeight: options ? 210 : 330, justifySelf: 'center' }} />}
       </div>
       {options && <Options view={view} options={options} />}
+      {!reveal && q.sound && <SoundTile playing={view.sound?.playing ?? false} />}
       {!reveal && <Status view={view} client={client} />}
       {reveal && options && <p style={{ fontSize: 30, fontWeight: 700 }}>{reveal.note ?? scoredLine(view)}</p>}
     </>
@@ -249,6 +259,7 @@ function Question({ view, client }: { view: ScreenView; client: RoomClient }) {
 /** Under the question: who's in, who buzzed, or whose turn it is. */
 function Status({ view, client }: { view: ScreenView; client: RoomClient }) {
   const mode = view.round!.mode;
+  if (view.part === 'pounce') return <PounceStatus view={view} client={client} floor={(team, eyebrow) => <Floor team={team} eyebrow={eyebrow} colour="#FFD166" />} />;
   if (mode === 'buzz' || view.wager !== null) return <Buzz view={view} />;
   return mode === 'aloud' ? <Turn view={view} /> : <Progress view={view} client={client} />;
 }
@@ -338,7 +349,7 @@ function Floor({ team, eyebrow, colour, children }: { team: TeamView; eyebrow: s
   );
 }
 
-function Buzz({ view }: { view: ScreenView }) {
+function Buzz({ view, narrow = false }: { view: ScreenView; narrow?: boolean }) {
   const first = nameOf(view, view.buzz?.first);
   if (!first) {
     const { worth, round } = view;
@@ -353,9 +364,9 @@ function Buzz({ view }: { view: ScreenView }) {
     if (view.stage === 'checking') return <p style={{ fontSize: 34, fontWeight: 700 }}>Nobody got it</p>;
     return <p style={{ fontSize: 34, fontWeight: 500, color: 'var(--on-2)' }}>{round!.type === 'missing_vowels' ? 'Thumbs ready' : round!.type === 'link' || round!.type === 'sequence' ? 'The first clue is worth the most' : 'Listen first'}</p>;
   }
-  const line = view.buzz!.line.slice(0, 3);
+  const line = narrow ? [] : view.buzz!.line.slice(0, 3);
   return (
-    <Floor team={first} eyebrow={view.wager !== null ? `Playing for ${points(view.wager)}` : view.buzz!.by ? `First to buzz: ${view.buzz!.by}` : 'First to buzz'} colour="var(--buzzed)">
+    <Floor team={first} eyebrow={view.wager !== null ? `Playing for ${points(view.wager)}` : narrow ? `First, for ${points(view.worth!.right)}` : view.buzz!.by ? `First to buzz: ${view.buzz!.by}` : 'First to buzz'} colour="var(--buzzed)">
       {line.length > 0 && (
         <div className="col num" style={{ width: 380, gap: 8, fontSize: 25, fontWeight: 500 }}>
           {line.map((b) => {
@@ -399,8 +410,9 @@ function Answer({ view }: { view: ScreenView }) {
   const earned = (id: string) => (q.ladder ? r.scored.find((x) => x.team === id)?.points : undefined);
   const picks = r.picks.slice(0, 8);
   const size = r.answer.length <= 14 ? 120 : r.answer.length <= 28 ? 84 : r.answer.length <= 60 ? 58 : 42;
-  return (
-    <>
+  // The picture in full, now that there's nothing left to give away.
+  const picture = q.image_url && !picks.length;
+  const answer = (
       <div className="col pop" style={{ gap: 14 }}>
         {q.clues && <p style={{ fontSize: 28, fontWeight: 500, color: 'var(--on-2)', lineHeight: 1.25 }}>{q.clues.join(', ')}{view.round!.type === 'sequence' ? ', and then' : ''}</p>}
         {q.letters && <p style={{ fontSize: 34, fontWeight: 700, color: 'var(--on-2)', letterSpacing: '.1em' }}>{q.letters}</p>}
@@ -408,6 +420,18 @@ function Answer({ view }: { view: ScreenView }) {
         <h1 style={{ fontSize: picks.length ? Math.min(size, 104) : size, lineHeight: 1.02, letterSpacing: '-.035em', color: 'var(--loud)', overflowWrap: 'anywhere', textWrap: 'balance' }}>{r.answer}</h1>
         {r.note && <p style={{ fontSize: 29, fontWeight: 500, lineHeight: 1.28, maxWidth: 1100 }}>{r.note}</p>}
       </div>
+  );
+  if (picture) {
+    return (
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 44, alignItems: 'center' }}>
+        <div className="col" style={{ gap: 24 }}>{answer}<p style={{ fontSize: 34, fontWeight: 700 }}>{view.round!.mode === 'phones' ? 'Nobody answered' : scoredLine(view)}</p></div>
+        <img className="s-img pop" src={q.image_url!} alt="" style={{ justifySelf: 'center' }} />
+      </div>
+    );
+  }
+  return (
+    <>
+      {answer}
       {picks.length > 0 ? (
         <div style={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(4, Math.max(2, picks.length))}, minmax(0, 1fr))`, gap: 16 }}>
           {picks.map((p) => (
@@ -422,6 +446,7 @@ function Answer({ view }: { view: ScreenView }) {
           ))}
         </div>
       ) : <p style={{ fontSize: 34, fontWeight: 700 }}>{view.round!.mode === 'phones' ? 'Nobody answered' : scoredLine(view)}</p>}
+      {picks.length > 0 && view.round!.type === 'pounce' && <p style={{ fontSize: 30, fontWeight: 700 }}>{scoredLine(view)}</p>}
     </>
   );
 }

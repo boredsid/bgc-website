@@ -6,6 +6,7 @@ import {
   answering, canJoin, hasTeams, keyOf, labelOf, linking, linkKey, maxWager, membersOf, missBy, modeOf, primaryAction, questionOf, ranking, roundOf, squareName, stake, tieToBreak, uncovering,
   type Player, type QuestionState, type RoomState,
 } from './engine';
+import { newWall } from './wall';
 import {
   BOARD_COLS, BOARD_ROWS, CLUES, puzzleOf, readNumber, topPoints, UNCOVER_FROM, wallTiles,
   type BoardView, type BuzzView, type HostView, type MarkGroup, type PickView, type PlayerView, type PlayerWall, type QuestionView,
@@ -81,6 +82,7 @@ function questionView(f: Frame, who: 'host' | 'screen' | 'player'): QuestionView
     unit: q.data.unit || null,
     square: squareName(round, q),
     tiles: round.type === 'wall' && (over || part !== null) ? wallTiles(q).map((t) => t.word) : null,
+    sorted: round.type === 'wall' && (part === 'links' || stage === 'revealed') ? (q.data.groups ?? []).map((g) => g.words) : null,
     uncover: covered ? { id: q.id, shown_ms, since: stage === 'open' ? opened_at : null, from: round.config.uncover_from ?? UNCOVER_FROM, to: round.config.points_right } : null,
     sound: !!q.data.sound_url,
   };
@@ -122,8 +124,10 @@ function buzzView(state: RoomState): BuzzView | null {
 }
 
 function turnView(state: RoomState): ScreenView['turn'] {
-  // While pounces are open nobody is answering yet, but everyone knows who it goes to first.
-  const team = modeOf(state) === 'aloud' && state.question?.wager === null ? (state.question.part === 'pounce' ? (state.question.order[0] ?? null) : answering(state)) : null;
+  const q = state.question;
+  if (!q || modeOf(state) !== 'aloud' || q.wager !== null) return null;
+  // Before it's open, and while pounces are, nobody is answering yet. But everyone knows who it goes to first.
+  const team = q.stage === 'reading' || q.part === 'pounce' ? (q.order[0] ?? null) : answering(state);
   return team ? { team, next: state.question!.order.slice(1, 4) } : null;
 }
 
@@ -233,8 +237,9 @@ function playerBuzz(f: Frame, player: Player): PlayerView['buzz'] {
 function playerWall(f: Frame, player: Player): PlayerWall | null {
   const q = f.state.question;
   const wanted = questionOf(f.state, f.content);
-  const w = q?.walls[player.team];
-  if (!q || !wanted || !w || (q.stage !== 'open' && q.stage !== 'checking')) return null;
+  if (!q || !wanted?.data.groups || !q.part || (q.stage !== 'open' && q.stage !== 'checking')) return null;
+  // Somebody who came in since it went up starts with a fresh one.
+  const w = q.walls[player.team] ?? newWall();
   const tiles = wallTiles(wanted);
   const wordsOf = (group: number) => wanted.data.groups![group].words;
   // Once it's closed there's nothing left to give away, and everyone gets to name all four.
@@ -289,7 +294,7 @@ export function playerView(f: Frame, player: Player, browsing = false): PlayerVi
       can: q.order[0] !== team && !a?.locked_at, first: nameOf(q.order[0] ?? null),
       away: q.order.filter((t) => t === team || !q.answers[t]?.locked_at).indexOf(team),
     } : null,
-    turn: !turn || q!.part === 'pounce' ? null : { you: turn.team === team, name: nameOf(turn.team), away: Math.max(0, q!.order.indexOf(team)) },
+    turn: !turn || q!.part === 'pounce' || q!.stage === 'reading' ? null : { you: turn.team === team, name: nameOf(turn.team), away: Math.max(0, q!.order.indexOf(team)) },
     picking: state.phase === 'board' || q?.stage === 'wager' ? { you: state.picker === team, name: nameOf(state.picker) } : null,
     reveal: shown && wanted ? {
       answer: wanted.answer, option: wanted.data.options ? (wanted.data.correct ?? null) : null,

@@ -27,6 +27,14 @@ const HINT: Partial<Record<RoundType, { about: string; example: string }>> = {
     about: 'Copy from a Google Doc or Sheet. One answer per line, with its vowels in. You can put what kind of thing it is first.',
     example: 'Board games: Ticket to Ride\nBoard games: Carcassonne\nRivers: Brahmaputra',
   },
+  pounce: {
+    about: 'Copy from a Google Doc or Sheet. One question per line, then its answer.',
+    example: 'In 1965 Howrah Bridge was renamed after which Nobel laureate? - Rabindranath Tagore / Tagore',
+  },
+  wall: {
+    about: 'Copy from a Google Doc or Sheet. One group per line: what links it, then its four words. Every four lines make a wall.',
+    example: 'Catan resources: Brick, Ore, Wool, Grain\nCluedo weapons: Rope, Dagger, Spanner, Candlestick\nMonopoly tokens: Iron, Boot, Thimble, Top hat\nRoads in Bengaluru: Brigade, Residency, Richmond, Cunningham',
+  },
   nearest: {
     about: 'Copy from a Google Doc or Sheet. One question per line, then its number.',
     example: 'How tall is the Burj Khalifa, in metres? - 828',
@@ -53,7 +61,7 @@ export function PasteDialog({ open, type, room, onAdd, onClose }: { open: boolea
               const problem = questionProblem(type, q);
               return (
                 <div key={q.id} className={cn('p-3 text-[15px]', problem ? 'fr-card-needs' : 'fr-card-teal')}>
-                  <p className="font-semibold break-words">{q.data.clues ? q.data.clues.filter(Boolean).join(', ') : q.prompt}</p>
+                  <p className="font-semibold break-words">{q.data.groups ? q.data.groups.map((g) => g.link).filter(Boolean).join(', ') : q.data.clues ? q.data.clues.filter(Boolean).join(', ') : q.prompt}</p>
                   {type !== 'multiple_choice' ? <p className="break-words">{[q.answer, ...q.accept].filter(Boolean).join(', ')}</p>
                     : <p className="break-words">{q.data.options!.map((o, i) => <span key={i} className={i === q.data.correct ? 'font-bold' : 'text-[#5E574C]'}>{i > 0 && ' · '}{o}</span>)}</p>}
                   {problem && <p className="text-[#9A3F05] font-semibold">{problem === 'Add the answer' ? 'No answer found. You can add it next.' : `${problem}. You can fix it next.`}</p>}

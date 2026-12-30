@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 
 const PLAYERS = 8;
-const itemsIn = (r: QuizRoundRow) => `${r.questions.length} ${r.type === 'clue_board' ? (r.questions.length === 1 ? 'clue' : 'clues') : r.questions.length === 1 ? 'question' : 'questions'}`;
+const itemsIn = (r: QuizRoundRow) => `${r.questions.length} ${r.type === 'wall' ? (r.questions.length === 1 ? 'wall' : 'walls') : r.type === 'clue_board' ? (r.questions.length === 1 ? 'clue' : 'clues') : r.questions.length === 1 ? 'question' : 'questions'}`;
 const nameOf = (r: QuizRoundRow) => r.title || roundLabel(r.type, r.answer_mode);
 
 export default function QuizBuilder() {
@@ -48,7 +48,7 @@ export default function QuizBuilder() {
   const { rounds } = quiz;
   const perPlayer = rounds.map((r) => pointsPerPlayer(r, PLAYERS));
   const lopsided = lopsidedRound(perPlayer);
-  const minutes = rounds.reduce((n, r) => n + roundMinutes(r.answer_mode, r.config, r.questions.length), 0);
+  const minutes = rounds.reduce((n, r) => n + roundMinutes(r.answer_mode, r.config, r.questions.length, r.type), 0);
   const hasQuestion = rounds.some((r) => readyQuestions(r).length > 0);
 
   async function run(kind: 'live' | 'practice', leave_out_unfinished = false) {
@@ -105,7 +105,7 @@ export default function QuizBuilder() {
   /** The points a new round like this one starts with. */
   function usualPoints(r: QuizRoundRow) {
     const usual = defaultConfig(r.type, r.answer_mode);
-    return r.type === 'clue_board' ? { values: usual.values } : usual.ladder ? { ladder: usual.ladder } : { points_right: usual.points_right };
+    return r.type === 'clue_board' ? { values: usual.values } : usual.ladder ? { ladder: usual.ladder } : r.type === 'wall' ? { points_right: usual.points_right, points_link: usual.points_link, points_all: usual.points_all } : { points_right: usual.points_right };
   }
 
   async function remove() {
@@ -172,7 +172,7 @@ export default function QuizBuilder() {
                   <span className="flex-1 min-w-0">
                     <span className="sg block text-[18px] font-bold truncate">{nameOf(r)}</span>
                     <span className={cn('block text-[15px]', todo ? 'text-[#9A3F05] font-semibold' : 'text-[#5E574C]')}>
-                      {todo ?? `${itemsIn(r)}, about ${roundMinutes(r.answer_mode, r.config, r.questions.length)} min`}
+                      {todo ?? `${itemsIn(r)}, about ${roundMinutes(r.answer_mode, r.config, r.questions.length, r.type)} min`}
                     </span>
                   </span>
                   <span className="hidden sm:flex items-center gap-1.5 text-[15px] text-[#5E574C] w-[180px]"><Icon className="h-4 w-4" />{ANSWER_MODES.find((m) => m.key === r.answer_mode)!.label}</span>
@@ -214,7 +214,7 @@ export default function QuizBuilder() {
                 </div>
               ))}
               {heavy && JSON.stringify({ ...heavy.config, ...usualPoints(heavy) }) !== JSON.stringify(heavy.config) && (
-                <Button variant="outline" size="sm" className="w-full" onClick={() => void evenOut(heavy)}>{heavy.type === 'clue_board' ? 'Use 10 to 50 instead' : heavy.config.ladder ? `Use ${usualPoints(heavy).ladder!.join(', ')} instead` : 'Make it 10 points a question'}</Button>
+                <Button variant="outline" size="sm" className="w-full" onClick={() => void evenOut(heavy)}>{heavy.type === 'clue_board' ? 'Use 10 to 50 instead' : heavy.config.ladder ? `Use ${usualPoints(heavy).ladder!.join(', ')} instead` : heavy.type === 'wall' ? 'Use the usual points' : 'Make it 10 points a question'}</Button>
               )}
             </div>
           )}
@@ -228,6 +228,7 @@ export default function QuizBuilder() {
                 {results.results.slice(0, 5).map((r) => <li key={r.position} className="flex gap-2"><span className="w-5 text-[#5E574C]">{r.place}</span><span className="flex-1 truncate">{r.name}</span><b className="tabular-nums">{scoreText(r.total)}</b></li>)}
               </ol>
               <p className="text-[14px] text-[#5E574C]">{results.session.player_count} {results.session.player_count === 1 ? 'person' : 'people'} played</p>
+              <Link to={`/events/quizzes/${id}/results`} className="inline-block text-[15px] font-semibold underline underline-offset-4">See all the scores</Link>
             </div>
           )}
 

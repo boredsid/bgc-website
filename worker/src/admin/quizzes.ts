@@ -129,6 +129,9 @@ function text(value: unknown, max: number, label: string): string {
   return trimmed;
 }
 
+/** Or a local copy of the storage, when developing. */
+const isUploaded = (url: string) => /^(https:\/\/|http:\/\/(127\.0\.0\.1|localhost):\d+\/)/.test(url);
+
 function wholeNumber(value: unknown, min: number, max: number, label: string): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
     throw new Refusal(`${label} must be a whole number from ${min} to ${max}.`);
@@ -201,7 +204,7 @@ export function parseQuestions(type: RoundType, raw: unknown): QuizQuestion[] {
     const id = typeof q.id === 'string' && UUID.test(q.id) && !seen.has(q.id) ? q.id : crypto.randomUUID();
     seen.add(id);
     const image = text(q.image_url, 500, `${n}'s picture`);
-    if (image && !image.startsWith('https://')) throw new Refusal(`${n}'s picture must be uploaded here.`);
+    if (image && !isUploaded(image)) throw new Refusal(`${n}'s picture must be uploaded here.`);
     const accept = Array.isArray(q.accept) ? q.accept.map((a) => text(a, 200, `${n}'s other answers`)).filter(Boolean).slice(0, 20) : [];
     const out: QuizQuestion = {
       id, prompt: text(q.prompt, 500, n), answer: text(q.answer, 200, `${n}'s answer`), accept,
@@ -246,7 +249,7 @@ export function parseQuestions(type: RoundType, raw: unknown): QuizQuestion[] {
       };
     }
     const sound = SILENT.includes(type) ? '' : text(data.sound_url, 500, `${n}'s sound`);
-    if (sound && !sound.startsWith('https://')) throw new Refusal(`${n}'s sound must be uploaded here.`);
+    if (sound && !isUploaded(sound)) throw new Refusal(`${n}'s sound must be uploaded here.`);
     if (sound) out.data.sound_url = sound;
     return out;
   });
@@ -307,7 +310,7 @@ function parseLook(value: unknown): string {
 
 function parseCover(value: unknown): string | null {
   const url = text(value, 500, 'The cover picture');
-  if (url && !url.startsWith('https://')) throw new Refusal('The cover picture must be uploaded here.');
+  if (url && !isUploaded(url)) throw new Refusal('The cover picture must be uploaded here.');
   return url || null;
 }
 

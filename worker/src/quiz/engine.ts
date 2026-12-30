@@ -1143,8 +1143,9 @@ export function submit(state: RoomState, content: QuizContent, player: Player, q
 }
 
 function submitLinks(q: QuestionState, player: Player, given: GivenAnswer, lock: boolean, now: number): boolean {
-  const w = q.walls[player.team];
-  if (!w || w.locked_at !== null || !linking(q, player.team)) return false;
+  if (!linking(q, player.team)) return false;
+  const w = (q.walls[player.team] ??= newWall());
+  if (w.locked_at !== null) return false;
   if (lock) { w.locked_at = now; w.by = player.id; return true; }
   if (typeof given.text !== 'string' || !Number.isInteger(given.slot) || given.slot! < 0 || given.slot! > 3) return false;
   w.links[given.slot!] = typed(given.text);

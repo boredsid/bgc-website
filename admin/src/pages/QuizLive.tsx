@@ -3,8 +3,8 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Check, Copy, MonitorUp, MoreHorizontal, Smartphone, Undo2 } from 'lucide-react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { MODE_ICONS } from '@/components/quizzes/AddRoundDialog';
-import { BigButton, Disc, Judge, Key, Marking, NextInLine, names, playingNow, ScoresDialog, SomeoneElse, type Send } from '@/components/quizzes/HostParts';
-import { BoardPicker, HostPuzzle, TieCard, WagerForm } from '@/components/quizzes/HostTeams';
+import { BigButton, Disc, Judge, Key, Marking, NextInLine, names, notYet, playingNow, ScoresDialog, SomeoneElse, type Send } from '@/components/quizzes/HostParts';
+import { BoardPicker, HostPuzzle, SoundCard, TieCard, WagerForm, WallKey, WallProgress } from '@/components/quizzes/HostTeams';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
@@ -61,7 +61,7 @@ function Shell({ children }: { children: React.ReactNode }) {
 function Countdown({ view, client }: { view: HostView; client: Parameters<typeof useCountdown>[1] }) {
   const left = useCountdown(view, client);
   if (left === null) return null;
-  return <span className="sg text-[18px] font-bold tabular-nums">{view.timer?.deadline === null ? `Paused at ${left} s` : `${left} ${left === 1 ? 'second' : 'seconds'}`}</span>;
+  return <span className="sg text-[18px] font-bold tabular-nums">{view.timer?.deadline === null ? `Paused at ${left} s` : left > 99 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : `${left} ${left === 1 ? 'second' : 'seconds'}`}</span>;
 }
 
 // ---------------------------------------------------------------------------
@@ -76,10 +76,10 @@ function Host({ view, pass, offline, back, send, countdown }: { view: HostView; 
   useEffect(() => setPicked(null), [board?.left, phase]);
   const square = board?.columns.flatMap((c) => c.squares.map((s) => s && { ...s, label: `${c.name} for ${s.value}` })).find((s) => s?.id === picked) ?? null;
   const showSquare = () => { if (square) send({ type: 'pick', step: view.step, question: square.id }); };
-  const judging = !!(view.buzz || view.turn);
+  const judging = !notYet(view) && !!(view.buzz || view.turn);
 
   const next = () => { if (board) showSquare(); else if (primary && !primary.blocked) send({ type: 'next', step: view.step }); };
-  useShortcuts({ ' ': next, r: () => judging && send({ type: 'right', step: view.step }), w: () => judging && send({ type: 'wrong', step: view.step }), z: () => view.undo && send({ type: 'undo' }) }, !scores && !ending);
+  useShortcuts({ ' ': next, r: () => judging && send({ type: 'right', step: view.step }), w: () => judging && send({ type: 'wrong', step: view.step }), z: () => view.undo && send({ type: 'undo' }), s: () => view.sound && send({ type: 'sound', play: !view.sound.playing }) }, !scores && !ending);
 
   function openScreen() {
     if (pass) window.open(pass.screen_url, 'bgc-big-screen', 'popup,width=1280,height=720');
@@ -97,7 +97,7 @@ function Host({ view, pass, offline, back, send, countdown }: { view: HostView; 
         <div className="flex-1 min-w-0">
           <h1 className="sg text-[18px] lg:text-[20px] font-bold leading-tight truncate">{round && phase !== 'finished' ? round.label : view.quiz.name}</h1>
           <p className="text-[14px] text-[#5E574C] truncate">
-            {[view.practice ? 'Practice' : round && phase !== 'finished' ? `Round ${round.number}` : null, board ? `${board.left} ${board.left === 1 ? 'clue' : 'clues'} left` : view.tie ? 'Tie-break' : question ? question.square ?? `Question ${question.number} of ${question.total}` : view.practice ? null : `Code ${view.code}`].filter(Boolean).join(' · ')}
+            {[view.practice ? 'Practice' : round && phase !== 'finished' ? `Round ${round.number}` : null, board ? `${board.left} ${board.left === 1 ? 'clue' : 'clues'} left` : view.tie ? 'Tie-break' : question ? question.square ?? `${round!.type === 'wall' ? 'Wall' : 'Question'} ${question.number} of ${question.total}` : view.practice ? null : `Code ${view.code}`].filter(Boolean).join(' · ')}
           </p>
         </div>
         <button type="button" onClick={() => setScores(true)} className="min-h-[44px] rounded-[10px] bg-[#E3EFEC] text-[#1F5048] px-3 inline-flex items-center gap-1.5 text-[15px] font-semibold cursor-pointer">
@@ -136,7 +136,7 @@ function Host({ view, pass, offline, back, send, countdown }: { view: HostView; 
             return (
               <div key={i} className={cn('flex items-center gap-3 rounded-[10px] px-2.5 py-2', i === at && !done && 'bg-white ring-1 ring-[#CDBFA9]')}>
                 <span className="sg w-4 text-[17px] font-bold text-[#5E574C]">{i + 1}</span>
-                <span className="flex-1 min-w-0"><span className="block text-[15px] font-semibold truncate">{r.label}</span><span className="block text-[14px] text-[#5E574C]">{i === at && question && !view.tie ? `${r.type === 'clue_board' ? 'Clue' : 'Question'} ${question.number} of ${r.questions}` : items(r)}</span></span>
+                <span className="flex-1 min-w-0"><span className="block text-[15px] font-semibold truncate">{r.label}</span><span className="block text-[14px] text-[#5E574C]">{i === at && question && !view.tie ? `${r.type === 'clue_board' ? 'Clue' : r.type === 'wall' ? 'Wall' : 'Question'} ${question.number} of ${r.questions}` : items(r)}</span></span>
                 {done && <Check className="h-4 w-4 text-[#2B6B61]" strokeWidth={3} aria-label="Done" />}
               </div>
             );
@@ -162,7 +162,7 @@ function Host({ view, pass, offline, back, send, countdown }: { view: HostView; 
                 </>
               )}
               {board && <BigButton tone="go" disabled={!square} onClick={showSquare}>{square ? `Show ${square.label}` : 'Tap a clue above'}<Key>Space</Key></BigButton>}
-              {question && (round!.mode !== 'phones' || view.wager !== null) && (stage === 'open' || stage === 'buzzed') && (
+              {question && (round!.mode !== 'phones' || view.wager !== null) && (stage === 'open' || stage === 'buzzed') && view.part !== 'pounce' && (
                 <Button variant="outline" className="w-full min-h-[50px]" onClick={() => send({ type: 'nobody', step: view.step })}>Nobody got it, show the answer</Button>
               )}
               <div className="flex justify-between gap-2">
@@ -199,7 +199,7 @@ function Host({ view, pass, offline, back, send, countdown }: { view: HostView; 
   );
 }
 
-const items = (r: HostView['run_sheet'][number]) => `${r.questions} ${r.type === 'clue_board' ? (r.questions === 1 ? 'clue' : 'clues') : r.questions === 1 ? 'question' : 'questions'}`;
+const items = (r: HostView['run_sheet'][number]) => `${r.questions} ${r.type === 'wall' ? (r.questions === 1 ? 'wall' : 'walls') : r.type === 'clue_board' ? (r.questions === 1 ? 'clue' : 'clues') : r.questions === 1 ? 'question' : 'questions'}`;
 
 /** What the host needs to read or decide at this moment. */
 function Now({ view, send, countdown, openScreen, openScores, picked, onPick }: { view: HostView; send: Send; countdown: React.ReactNode; openScreen: () => void; openScores: () => void; picked: string | null; onPick: (id: string) => void }) {
@@ -241,7 +241,7 @@ function Now({ view, send, countdown, openScreen, openScores, picked, onPick }: 
       <>
         <p className="text-[16px] text-[#5E574C]">Round {round.number} of {round.total}</p>
         <h2 className="sg text-[32px] font-bold leading-tight">{round.label}</h2>
-        <div className="fr-card p-4 flex items-center gap-3"><Icon className="h-6 w-6" /><div><p className="text-[16px] font-semibold">{mode.label}</p><p className="text-[15px] text-[#5E574C]">{mode.hint}. {['clue_board', 'link', 'sequence'].includes(round.type) ? `Worth up to ${round.points_right} points` : `${round.points_right} points ${round.type === 'nearest' ? 'to the closest' : 'each'}`}{round.points_wrong ? `, ${round.points_wrong} off if wrong` : ''}.</p></div></div>
+        <div className="fr-card p-4 flex items-center gap-3"><Icon className="h-6 w-6" /><div><p className="text-[16px] font-semibold">{round.type === 'pounce' ? 'Phones first, then out loud' : mode.label}</p><p className="text-[15px] text-[#5E574C]">{round.type === 'pounce' ? 'Secret pounces, then it goes round' : mode.hint}. {['clue_board', 'link', 'sequence', 'wall'].includes(round.type) ? `Worth up to ${round.points_right} points` : `${round.points_right} points ${round.type === 'nearest' ? 'to the closest' : 'each'}`}{round.points_wrong ? `, ${round.points_wrong} off ${round.type === 'pounce' ? 'for a wrong pounce' : 'if wrong'}` : ''}.</p></div></div>
         {view.coming_up && <Upcoming text={view.coming_up} label="First question" />}
       </>
     );
@@ -279,36 +279,49 @@ function Now({ view, send, countdown, openScreen, openScores, picked, onPick }: 
       {type !== 'missing_vowels' && question.prompt && <p className="text-[19px] lg:text-[26px] lg:leading-[1.25] font-semibold leading-snug break-words">{question.prompt}</p>}
       {question.options && stage !== 'checking' && stage !== 'revealed' && <ol className="text-[16px] grid sm:grid-cols-2 gap-x-6 gap-y-0.5">{question.options.map((o, i) => <li key={i} className="break-words"><b className="sg">{'ABCDEF'[i]}</b> {o}</li>)}</ol>}
       {(stage === 'reading' || stage === 'open' || stage === 'buzzed') && <HostPuzzle view={view} />}
-      <div className="rounded-[12px] bg-[#1F5048] text-white px-4 py-3">
+      {answer.groups ? stage !== 'checking' && <WallKey groups={answer.groups} /> : <div className="rounded-[12px] bg-[#1F5048] text-white px-4 py-3">
         <p className="text-[15px] text-[#CFE3DE]">{stage === 'revealed' ? 'On the big screen now' : 'Only you can see this'}</p>
         <p className="sg text-[24px] font-bold leading-tight break-words">{answer.text}{type === 'nearest' && question.unit ? ` ${question.unit}` : ''}</p>
         {answer.accept.length > 0 && <p className="text-[15px] text-[#CFE3DE]">Also accept: {answer.accept.join(', ')}</p>}
         {answer.note && <p className="text-[15px] mt-1.5">{answer.note}</p>}
-      </div>
+      </div>}
+      {answer.groups && answer.note && <p className="text-[16px]">{answer.note}</p>}
+      {stage !== 'revealed' && <SoundCard view={view} send={send} />}
 
       {stage === 'reading' && (
         <p className="text-[16px] text-[#5E574C]">
           {type === 'missing_vowels' ? 'Nobody can see the letters yet. The buzzers open as they appear.'
             : question.clues ? `Nobody can see a clue yet. The first is worth ${question.ladder?.[0]} points.`
+              : type === 'wall' ? 'Nobody can see the tiles yet. The clock starts when they appear.'
+              : type === 'pounce' ? `Read it out. It goes to ${view.turn ? names(view, [view.turn.team]) : 'the next side'} first. Everyone else can pounce once you open it.`
+              : question.uncover ? `The picture is covered. It starts at ${question.uncover.from} points, and a tile comes off every three seconds.`
               : `Read it out. ${round!.mode === 'buzz' ? 'Buzzers' : 'Answers'} stay shut until you open them.`}
         </p>
       )}
+      {view.part === 'pounce' && stage === 'open' && (
+        <section className="fr-card p-4 space-y-3">
+          <div className="flex items-baseline justify-between gap-3"><p className="sg text-[20px] font-bold" role="status">{view.pounced.length ? `${view.pounced.length} pounced` : 'Nobody has pounced yet'}</p>{countdown}</div>
+          {view.pounced.length > 0 && <p className="text-[15px] text-[#5E574C]">{names(view, view.pounced)}</p>}
+          {view.turn && <p className="text-[15px]">Then it goes to <b>{names(view, [view.turn.team])}</b>, out loud.</p>}
+        </section>
+      )}
       {round!.mode === 'phones' && stage === 'open' && (
         <section className="fr-card p-4 space-y-3">
-          <div className="flex items-baseline justify-between gap-3"><p className="sg text-[20px] font-bold" role="status">{view.locked.length} of {players.length} in</p>{countdown}</div>
-          {waiting.length > 0 && waiting.length <= 12 && <p className="text-[15px] text-[#5E574C]">Waiting for {names(view, waiting.map((t) => t.id))}</p>}
+          <div className="flex items-baseline justify-between gap-3"><p className="sg text-[20px] font-bold" role="status">{view.part === 'wall' ? `${view.walls?.filter((w) => w.done).length ?? 0} of ${players.length} done` : `${view.locked.length} of ${players.length} in`}</p>{countdown}</div>
+          {view.walls && <WallProgress view={view} />}
+          {!view.walls && waiting.length > 0 && waiting.length <= 12 && <p className="text-[15px] text-[#5E574C]">Waiting for {names(view, waiting.map((t) => t.id))}</p>}
           <div className="flex gap-2">
             <Button variant="outline" size="sm" className="min-h-[44px]" onClick={() => send({ type: 'time', seconds: 15 })}>+15 seconds</Button>
             <Button variant="outline" size="sm" className="min-h-[44px]" onClick={() => send({ type: view.timer?.deadline === null ? 'resume' : 'pause' })}>{view.timer?.deadline === null ? 'Carry on' : 'Pause'}</Button>
           </div>
         </section>
       )}
-      {round!.mode === 'buzz' && stage === 'open' && <div className="fr-card p-4"><p className="sg text-[20px] font-bold" role="status">Waiting for a buzz</p><p className="text-[15px] text-[#5E574C]">Whoever&rsquo;s first shows up here.</p></div>}
+      {round!.mode === 'buzz' && stage === 'open' && <div className="fr-card p-4"><p className="sg text-[20px] font-bold" role="status">Waiting for a buzz</p><p className="text-[15px] text-[#5E574C]">{question.uncover ? 'Tiles are coming off. A buzz stops them.' : 'Whoever’s first shows up here.'}</p></div>}
       <Judge view={view} send={send} />
       <NextInLine view={view} />
       <SomeoneElse view={view} send={send} />
       <Marking view={view} send={send} />
-      {stage === 'revealed' && (round!.mode !== 'phones' || view.wager !== null) && (
+      {stage === 'revealed' && (round!.mode !== 'phones' || view.wager !== null || type === 'wall') && (
         <p className="text-[17px] font-semibold" role="status">{view.reveal?.scored.some((s) => s.points > 0) ? `${names(view, view.reveal.scored.filter((s) => s.points > 0).map((s) => s.team))} got it` : 'Nobody got it'}</p>
       )}
       <TieCard view={view} send={send} />

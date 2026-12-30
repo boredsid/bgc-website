@@ -9,6 +9,7 @@ import { BOARD_COLS, BOARD_ROWS, isEmptySquare, MAX_SUBJECT, questionProblem, ty
 import { blankQuestion, type QuizRoundRow } from '@/lib/quizzes';
 import { cn } from '@/lib/utils';
 import { Picture } from './Picture';
+import { Sound } from './Sound';
 
 const COLS = Array.from({ length: BOARD_COLS }, (_, i) => i);
 const ROWS = Array.from({ length: BOARD_ROWS }, (_, i) => i);
@@ -82,10 +83,10 @@ export function ClueBoardEditor({ round, edit }: { round: QuizRoundRow; edit: (n
           <Input id="clue-answer" className="h-11" maxLength={200} value={current.answer} onChange={(e) => change({ ...current, answer: e.target.value })}
             onKeyDown={(e) => { if (e.key === 'Enter' && !problem && !empty) { e.preventDefault(); next(); } }} />
         </div>
-        <Picture url={current.image_url} onChange={(image_url) => change({ ...current, image_url })} />
+        <div className="flex flex-wrap gap-2"><Picture url={current.image_url} onChange={(image_url) => change({ ...current, image_url })} /><Sound url={current.data.sound_url} onChange={(sound_url) => change({ ...current, data: { ...current.data, sound_url } })} /></div>
         <div className="flex items-start justify-between gap-3">
           <div><Label htmlFor="wager">Secret wager</Label><p className="text-[14px] text-[#5E574C] leading-snug">Whoever picks it bets their own points, then answers alone.</p></div>
-          <Switch id="wager" checked={current.data.wager === true} onCheckedChange={(on) => change({ ...current, data: { col, row, ...(on ? { wager: true } : {}) } })} />
+          <Switch id="wager" checked={current.data.wager === true} onCheckedChange={(on) => change({ ...current, data: { ...current.data, wager: on || undefined } })} />
         </div>
         <div className="space-y-1.5"><Label htmlFor="clue-note">Say this after the answer (optional)</Label><Textarea id="clue-note" rows={2} maxLength={500} value={current.note ?? ''} onChange={(e) => change({ ...current, note: e.target.value || null })} /></div>
         <div className="flex items-center justify-between gap-3">

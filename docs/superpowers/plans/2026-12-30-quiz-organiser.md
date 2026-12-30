@@ -1,7 +1,7 @@
 # Quiz organiser
 
 **Date:** 2026-12-30
-**Status:** Approved 2026-12-30. Phase 1 is live since 2026-12-30 (migration 051, Worker, site and Admin). Phase 2 is built and tested locally on the `quiz-phase-2` branch, not deployed: migration 053, the Worker, the site and Admin still have to go out, in that order. Phase 3 isn't started.
+**Status:** Approved 2026-12-30. Phase 1 is live since 2026-12-30 (migration 051, Worker, site and Admin). Phase 2 is live since the same day (migration 053). Phase 3 is built and tested locally on the `quiz-phase-3` branch, not deployed: migration 054, the Worker, the site and Admin still have to go out, in that order.
 **Designs:** [BGC quiz organiser canvas](https://claude.ai/artifact/7i1fHJ2eeCcG1ifD9fdj33). Start with the first board, which you can click through.
 
 ## Goal
@@ -65,7 +65,7 @@ So "free text" can be typed by everyone or said out loud, with the same question
 | D5 | Can a quiz exist without an event? | Yes, as a draft. Deleting a draft event frees its quiz rather than deleting it |
 | D6 | Where does the question show? | In person: screen and phones for typed and tapped rounds, screen only for buzzers. Online: always on the phone too |
 | D7 | Who can run one? | Full admins, like tournaments (see question 2) |
-| D8 | Public results | Off by default. Team quizzes can go on the leaderboard with team names only. Solo quizzes can't, because they would show people's names |
+| D8 | Public results | Off by default. A quiz can go on the leaderboard once a team has chosen its own name. Only those names show; everyone else is "Solo player" or "Team of 3" |
 
 ### Answered on 2026-12-30
 
@@ -177,7 +177,7 @@ Each running quiz gets one **room**: a Cloudflare Durable Object inside the exis
 **Phase 1: enough for 7 January (live)**
 Room, join, reconnect, big screen, host controls (phone and laptop), solo play. Rounds: Multiple choice, Type the answer, Buzzer, Round the room. Builder, paste a list, pictures, practice run, scores, winners, Undo and Fix scores. All four looks came along too, because each is only a set of colours.
 
-**Phase 2: in person (built)**
+**Phase 2: in person (live)**
 Teams and pieces, the score track, Clue board, Find the link, What comes fourth?, Missing vowels, Nearest number and ties. Settled while building:
 
 - Nobody chooses solo or teams. After typing a name you're in, on your own. "Join a friend" on the phone puts you with someone, and the two of you are "Team Priya", with a playing piece, until one of you renames it. A team that comes down to one person before the start goes back to being that person.
@@ -190,10 +190,18 @@ Teams and pieces, the score track, Clue board, Find the link, What comes fourth?
 - If two guesses are equally close, both get the points.
 - A tie-break settles places without giving points. The quiz can have its own question, and three spare ones are built in.
 
-**Phase 3: the rest**
-Connecting wall, Pounce and bounce, uncovering pictures, sound, cover pictures, results page, leaderboard, Ask AI views (with no player names).
+**Phase 3: the rest (built)**
+Connecting wall, Pounce and bounce, uncovering pictures, sound, cover pictures, results page, leaderboard, Ask AI views (with no player names). Settled while building:
 
-Every round type also works with the other ways of answering, except Nearest number, which needs phones.
+- A wall lasts 150 seconds. Wrong guesses are free until two groups are left, and then there are three tries. Finding three groups gives you the fourth.
+- Then everybody has 45 seconds to name what links each group, including groups they didn't find. A team that finishes the wall early can start on this straight away.
+- Pounces are open for 20 seconds, to everyone except the side the question goes to first. Whoever pounced is left out of the bounce. A miss on the bounce costs nothing.
+- A hidden picture has 24 tiles and loses one every 3 seconds. It drops from 50 to the round's normal points in fives. A buzz freezes it.
+- Sound plays on the big screen only. On a call, the host has to share that window with its sound on.
+- Points can be changed after the quiz, and the places are worked out again.
+- "For next time" on the results page lists what nobody got and what everybody got.
+
+Every round type also works with the other ways of answering, except Nearest number and Connecting wall, which need phones, and Pounce and bounce, which has its own way.
 
 **Release order for each phase:** migration → Worker → site and Admin → a practice run → a rehearsal on real phones → the event.
 

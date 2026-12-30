@@ -307,11 +307,11 @@ export function roundProblem(round: Pick<QuizRound, 'type' | 'config' | 'questio
 }
 
 /** What a right answer can earn on one question, at best. */
-export function topPoints(round: Pick<QuizRound, 'type' | 'config'>, q: Pick<QuizQuestion, 'data'>): number {
+export function topPoints(round: Pick<QuizRound, 'type' | 'config'> & { answer_mode?: AnswerMode }, q: Pick<QuizQuestion, 'data'>): number {
   const { config } = round;
   if (round.type === 'clue_board') return config.values?.[q.data.row ?? 0] ?? config.points_right;
   if (round.type === 'wall') return 4 * (config.points_right + (config.points_link ?? 0)) + (config.points_all ?? 0);
-  if (q.data.uncover) return config.uncover_from ?? UNCOVER_FROM;
+  if (q.data.uncover && round.answer_mode === 'buzz') return config.uncover_from ?? UNCOVER_FROM;
   return round.config.ladder?.[0] ?? round.config.points_right;
 }
 
@@ -372,6 +372,8 @@ export interface QuestionView {
   square: string | null;
   /** Connecting wall: the sixteen words, in place. */
   tiles: string[] | null;
+  /** The same words in their groups, once the wall has closed. */
+  sorted: string[][] | null;
   /** A hidden picture. `since` is when tiles last started coming off, or null while they've stopped. */
   uncover: { id: string; shown_ms: number; since: number | null; from: number; to: number } | null;
   /** There's a sound to play. */

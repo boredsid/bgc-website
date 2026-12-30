@@ -223,6 +223,27 @@
         }
       }
     },
+    "/api/leaderboard/quizzes": {
+      "get": {
+        "operationId": "getQuizResults",
+        "summary": "Results of public quiz nights",
+        "description": "The most recent quiz nights that BGC has chosen to show, newest first. Only names that teams chose for themselves are included: `name` is null for people who played on their own and for teams that never picked a name.",
+        "responses": {
+          "200": {
+            "description": "Public quiz results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": { "quizzes": { "type": "array", "items": { "$ref": "#/components/schemas/QuizResult" } } },
+                  "required": ["quizzes"]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/leaderboard/{tournamentId}": {
       "get": {
         "operationId": "getTournamentLeaderboard",
@@ -388,6 +409,32 @@
           "venue_name": { "type": ["string", "null"] }
         },
         "required": ["name", "date", "end_date", "is_all_day", "venue_name"]
+      },
+      "QuizResult": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "theme": { "type": ["string", "null"] },
+          "played_at": { "type": "string", "format": "date-time" },
+          "rounds": { "type": "array", "items": { "type": "string" }, "description": "Round names, in order" },
+          "people": { "type": "integer" },
+          "standings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "place": { "type": "integer", "description": "Level scores share a place" },
+                "name": { "type": ["string", "null"] },
+                "members": { "type": "integer" },
+                "piece": { "type": ["integer", "null"], "description": "Null for someone who played on their own" },
+                "colour": { "type": "integer" },
+                "total": { "type": "integer" },
+                "round_points": { "type": "array", "items": { "type": "integer" } }
+              }
+            }
+          }
+        }
       },
       "TournamentSummary": {
         "type": "object",

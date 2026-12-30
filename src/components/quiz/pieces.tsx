@@ -23,7 +23,14 @@ const WHAT: Partial<Record<RoundType, string>> = {
   sequence: 'Three clues, one at a time. Work out what comes fourth.',
   missing_vowels: 'The vowels are gone and the gaps have moved.',
   nearest: 'Every answer is a number, and the closest one wins.',
+  wall: 'Sixteen tiles, four groups of four. Find the groups on your phone, then name what links each one.',
+  pounce: 'Sure of it? Pounce with a secret answer on your phone. Otherwise it goes round out loud, and passes on if you miss.',
 };
+
+/** One for each group of a wall. */
+export const GROUP_COLOURS = ['#FFD166', '#A8E6CF', '#C3A6FF', '#9CC9FF'];
+
+export const clock = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 const HOW: Record<AnswerMode, string> = {
   phones: 'Everyone answers on their phone, at the same time.',
   buzz: 'Your phone is a buzzer. First one in says the answer out loud.',
@@ -32,6 +39,7 @@ const HOW: Record<AnswerMode, string> = {
 
 /** What to tell people as a round starts. */
 export function howItWorks(type: RoundType, mode: AnswerMode): string {
+  if (type === 'wall' || type === 'pounce') return WHAT[type]!;
   const how = mode === 'phones' && (type === 'link' || type === 'sequence') ? 'One guess each, worth less with every clue.' : HOW[mode];
   return [WHAT[type], how].filter(Boolean).join(' ');
 }

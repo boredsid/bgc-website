@@ -19,6 +19,7 @@ import QuizzesList from './pages/QuizzesList';
 import QuizDrawer from './pages/QuizDrawer';
 import QuizBuilder from './pages/QuizBuilder';
 import QuizRoundEditor from './pages/QuizRoundEditor';
+import QuizResultsPage from './pages/QuizResultsPage';
 const QuizLive = lazy(() => import('./pages/QuizLive'));
 import Corporate from './pages/Corporate';
 import CalendarSettings from './pages/CalendarSettings';
@@ -105,6 +106,7 @@ function AdminRoutes() {
         <Route path="/events/quizzes/:id" element={<QuizBuilder />} />
         <Route path="/events/quizzes/:id/details" element={<><QuizBuilder /><QuizDrawer mode="edit" /></>} />
         <Route path="/events/quizzes/:id/rounds/:roundId" element={<QuizRoundEditor />} />
+        <Route path="/events/quizzes/:id/results" element={<QuizResultsPage />} />
         <Route path="/events/:id" element={<EventDetail />} />
         <Route path="/events/:id/edit" element={<><EventDetail /><EventDrawer mode="edit" /></>} />
         <Route path="/events/:id/guests" element={<EventGuestsPage />} />
