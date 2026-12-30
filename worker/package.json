@@ -6,7 +6,7 @@
     "deploy": "wrangler deploy",
     "test": "vitest run --passWithNoTests",
     "test:watch": "vitest",
-    "quiz:sync": "cp src/quiz/protocol.ts ../src/lib/quiz-protocol.ts && cp src/quiz/protocol.ts ../admin/src/lib/quizProtocol.ts && sed \"s#'./quiz-protocol'#'./quizProtocol'#\" ../src/lib/quiz-client.ts > ../admin/src/lib/quizClient.ts"
+    "quiz:sync": "cp src/quiz/protocol.ts ../src/lib/quiz-protocol.ts && cp src/quiz/protocol.ts ../admin/src/lib/quizProtocol.ts && sed \"s#'./quiz-protocol'#'./quizProtocol'#\" ../src/lib/quiz-client.ts > ../admin/src/lib/quizClient.ts && sed \"s#'./quiz-protocol'#'./quizProtocol'#\" ../src/lib/quiz-pieces.tsx > ../admin/src/lib/quizPieces.tsx"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",

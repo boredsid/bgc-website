@@ -40,12 +40,14 @@ function base(f: Frame) {
     practice: state.kind === 'practice',
     teams_on: state.teams_on,
     tie: state.tie,
+    names: Object.fromEntries((state.tie ?? []).map((id) => [id, state.teams.find((t) => t.id === id)?.name ?? ''])),
     round: round && state.phase !== 'lobby' ? {
       number: state.round + 1, total: content.rounds.length, label: state.tie ? 'Tie-break' : labelOf(state, content, state.round),
       type: round.type, mode: modeOf(state), questions: round.questions.length,
       points_right: Math.max(...round.questions.map((q) => topPoints(round, q)), 0), points_wrong: round.config.points_wrong,
     } : null,
     worth: stake(state, content),
+    wager: state.question?.wager ?? null,
     board: boardView(f),
   };
 }
@@ -156,7 +158,8 @@ export function screenView(f: Frame): ScreenView {
     ...base(f), role: 'screen', code: f.state.code, question: questionView(f), timer: timerView(q), teams: f.teams,
     // Names only matter where they're read: before the start, and at the end.
     members: f.state.phase === 'lobby' || f.state.phase === 'finished' ? f.members : {}, people: f.state.players.length,
-    locked: q?.stage === 'open' ? lockedTeams(q) : [], buzz: buzzView(f.state), turn: turnView(f.state), reveal: revealView(f),
+    locked: q?.stage === 'open' ? lockedTeams(q) : [], buzz: buzzView(f.state), turn: turnView(f.state),
+    wagering: q?.stage === 'wager' ? f.state.picker : null, reveal: revealView(f),
   };
 }
 
@@ -252,9 +255,10 @@ export function hostView(f: Frame, online: ReadonlySet<string>, saved: boolean |
     buzz: buzzView(state), turn: turnView(state), reveal: revealView(f),
     undo: state.history.length ? state.history[state.history.length - 1].label : null,
     latecomers: state.latecomers,
-    run_sheet: content.rounds.map((r, i) => ({ label: labelOf(state, content, i), mode: state.modes[i], questions: r.questions.length })),
+    run_sheet: content.rounds.map((r, i) => ({ label: labelOf(state, content, i), type: r.type, mode: state.modes[i], questions: r.questions.length })),
     saved,
     can_break_tie: tieToBreak(state, content) !== null,
+    wagering: q?.stage === 'wager' ? state.picker : null,
     max_wager: q?.stage === 'wager' ? maxWager(state, content) : null,
   };
 }

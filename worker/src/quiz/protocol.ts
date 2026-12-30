@@ -345,10 +345,14 @@ interface BaseView {
   teams_on: boolean;
   /** Playing the tie-break, with only these teams. */
   tie: string[] | null;
+  /** Their names, since phones aren't sent everyone's. */
+  names: Record<string, string>;
   round: { number: number; total: number; label: string; type: RoundType; mode: AnswerMode; questions: number; points_right: number; points_wrong: number } | null;
   question: QuestionView | null;
   /** What this question is worth at this moment. */
   worth: { right: number; wrong: number } | null;
+  /** A secret wager, once it's been placed. */
+  wager: number | null;
   board: BoardView | null;
   timer: TimerView | null;
 }
@@ -365,6 +369,8 @@ export interface ScreenView extends BaseView {
   locked: string[];
   buzz: BuzzView | null;
   turn: { team: string; next: string[] } | null;
+  /** The team deciding how much to bet. */
+  wagering: string | null;
   reveal: RevealView | null;
 }
 
@@ -422,12 +428,13 @@ export interface HostView extends BaseView {
   reveal: RevealView | null;
   undo: string | null;
   latecomers: boolean;
-  run_sheet: Array<{ label: string; mode: AnswerMode; questions: number }>;
+  run_sheet: Array<{ label: string; type: RoundType; mode: AnswerMode; questions: number }>;
   /** Null until the quiz is finished. False if the scores couldn't be saved yet. */
   saved: boolean | null;
   /** Level at the top after the last round, so a tie-break is worth offering. */
   can_break_tie: boolean;
-  /** The most the picking team may bet. */
+  /** The team deciding how much to bet, and the most they may. */
+  wagering: string | null;
   max_wager: number | null;
 }
 

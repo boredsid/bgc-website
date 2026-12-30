@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowDown, ArrowUp, Check, ImagePlus, Plus, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, Plus, Shuffle, Trash2, X } from 'lucide-react';
 import { PageHeader } from '@/components/fr';
 import { MODE_ICONS } from '@/components/quizzes/AddRoundDialog';
+import { ClueBoardEditor } from '@/components/quizzes/ClueBoardEditor';
 import { PasteDialog } from '@/components/quizzes/PasteDialog';
+import { Picture } from '@/components/quizzes/Picture';
+import { WholeNumber } from '@/components/quizzes/WholeNumber';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError, fetchAdmin, showApiError } from '@/lib/api';
-import { ANSWER_MODES, MAX_OPTIONS, MAX_QUESTIONS, questionProblem, roundLabel, type QuizQuestion } from '@/lib/quizProtocol';
-import { blankQuestion, preparePicture, type QuizFull, type QuizRoundRow } from '@/lib/quizzes';
+import { ANSWER_MODES, CLUES, isEmptySquare, MAX_CLUE, MAX_OPTIONS, MAX_QUESTIONS, modesFor, puzzleOf, questionProblem, roundLabel, vowelPuzzle, type QuizQuestion, type RoundType } from '@/lib/quizProtocol';
+import { blankQuestion, canPaste, questionName, type QuizFull, type QuizRoundRow } from '@/lib/quizzes';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 
@@ -36,7 +39,7 @@ export default function QuizRoundEditor() {
       if (!r) return setGone(true);
       setQuiz(q);
       // A new round opens ready to type into.
-      setRound(r.questions.length ? r : { ...r, questions: [blankQuestion(r.type)] });
+      setRound(r.questions.length || r.type === 'clue_board' ? r : { ...r, questions: [blankQuestion(r.type)] });
       const first = r.questions.findIndex((x) => questionProblem(r.type, x));
       setOpen(Math.max(0, first));
     } catch (err) {
@@ -53,12 +56,18 @@ export default function QuizRoundEditor() {
   const current = questions[open] ?? null;
   const number = quiz.rounds.findIndex((r) => r.id === roundId) + 1;
   const written = questions.filter((q) => !questionProblem(round.type, q)).length;
+  const board = round.type === 'clue_board';
+  const filled = questions.filter((q) => !isEmptySquare(q)).length;
+  const modes = ANSWER_MODES.filter((m) => modesFor(round.type).includes(m.key));
   const setQuestions = (next: QuizQuestion[]) => edit({ ...round, questions: next });
   const setConfig = (change: Partial<typeof config>) => edit({ ...round, config: { ...config, ...change } });
 
   function add() {
     if (questions.length >= MAX_QUESTIONS) return toast.error(`A round can have at most ${MAX_QUESTIONS} questions.`);
-    setQuestions([...questions, blankQuestion(round!.type)]);
+    const fresh = blankQuestion(round!.type);
+    // The kind of thing is usually the same all the way through.
+    if (round!.type === 'missing_vowels') fresh.prompt = questions[questions.length - 1]?.prompt ?? '';
+    setQuestions([...questions, fresh]);
     setOpen(questions.length);
   }
   function move(to: number) {
@@ -81,7 +90,7 @@ export default function QuizRoundEditor() {
         subtitle={<span role="status">{state === 'saved' ? 'All changes saved' : state === 'failed' ? 'Not saved yet. Trying again…' : state === 'stale' ? 'Not saved' : 'Saving…'}</span>}
         actions={(
           <>
-            <Button variant="outline" onClick={() => setPasting(true)}>Paste a list</Button>
+            {canPaste(round.type) && <Button variant="outline" onClick={() => setPasting(true)}>Paste a list</Button>}
             <Button onClick={async () => { if (await flush()) navigate(`/events/quizzes/${id}`); }}>Done</Button>
           </>
         )}
@@ -94,8 +103,13 @@ export default function QuizRoundEditor() {
         </div>
       )}
 
-      <div className="grid lg:grid-cols-[220px_1fr_270px] gap-5 items-start">
-        <nav aria-label="Questions" className="min-w-0">
+      <div className={cn('grid gap-5 items-start', !board && 'lg:grid-cols-[220px_1fr_270px]')}>
+        {board ? (
+          <div className="min-w-0 space-y-3">
+            <p className="text-[14px] font-semibold text-[#5E574C]">{filled} of 25 squares filled</p>
+            <ClueBoardEditor round={round} edit={edit} />
+          </div>
+        ) : <nav aria-label="Questions" className="min-w-0">
           <p className="text-[14px] font-semibold text-[#5E574C] mb-2">{written} of {questions.length} ready</p>
           <ol className="flex lg:flex-col gap-1.5 overflow-x-auto p-0.5 pb-1">
             {questions.map((q, i) => {
@@ -103,11 +117,11 @@ export default function QuizRoundEditor() {
               return (
                 <li key={q.id} className="shrink-0 lg:shrink">
                   <button type="button" onClick={() => setOpen(i)} aria-current={i === open}
-                    aria-label={`Question ${i + 1}: ${q.prompt || 'empty'}${problem ? `. ${problem}` : ''}`}
+                    aria-label={`Question ${i + 1}: ${questionName(q, round.type)}${problem ? `. ${problem}` : ''}`}
                     className={cn('w-full min-h-[44px] flex items-center gap-2 rounded-[10px] px-3 text-left text-[15px] cursor-pointer',
                       i === open ? 'bg-white ring-1 ring-[#1A1A1A] font-semibold' : 'hover:bg-[#F5EFE5]')}>
                     <span className="tabular-nums text-[#5E574C] w-5">{i + 1}</span>
-                    <span className="hidden lg:block flex-1 min-w-0 truncate">{q.prompt || (q.image_url ? 'Picture' : 'New question')}</span>
+                    <span className="hidden lg:block flex-1 min-w-0 truncate">{questionName(q, round.type)}</span>
                     {problem && <span aria-hidden="true" className="w-2 h-2 rounded-full bg-[#F47B20] shrink-0" />}
                   </button>
                 </li>
@@ -115,9 +129,9 @@ export default function QuizRoundEditor() {
             })}
             <li className="shrink-0"><Button variant="outline" size="sm" className="border-dashed min-h-[44px] lg:w-full" onClick={add}><Plus className="h-4 w-4" />Next question</Button></li>
           </ol>
-        </nav>
+        </nav>}
 
-        {current && (
+        {!board && current && (
           <QuestionForm
             key={current.id} round={round} question={current} number={open + 1}
             onChange={(q) => setQuestions(questions.map((x, i) => (i === open ? q : x)))}
@@ -132,10 +146,10 @@ export default function QuizRoundEditor() {
           />
         )}
 
-        <aside className="space-y-5">
-          <fieldset className="space-y-2">
+        <aside className={board ? 'grid md:grid-cols-2 xl:grid-cols-3 gap-6 items-start border-t border-[#E8DECF] pt-5' : 'space-y-5'}>
+          {modes.length > 1 && <fieldset className="space-y-2">
             <legend className="text-[15px] font-semibold mb-2">How people answer</legend>
-            {ANSWER_MODES.map((m) => {
+            {modes.map((m) => {
               const Icon = MODE_ICONS[m.key];
               const on = round.answer_mode === m.key;
               return (
@@ -146,27 +160,42 @@ export default function QuizRoundEditor() {
                 </button>
               );
             })}
-          </fieldset>
+          </fieldset>}
 
           <div className="space-y-3">
             <h2 className="text-[15px] font-semibold">Points</h2>
-            <div className="grid grid-cols-2 gap-3">
+            {board && (
+              <>
+                <div className="grid grid-cols-5 gap-2">
+                  {config.values!.map((v, i) => <WholeNumber key={i} label={`Value of row ${i + 1}`} value={v} min={1} max={1000} onChange={(n) => setConfig({ values: config.values!.map((x, k) => (k === i ? n : x)) })} />)}
+                </div>
+                <div className="flex items-center justify-between gap-3"><Label htmlFor="lose">Lose the value if wrong</Label><Switch id="lose" checked={config.lose_value === true} onCheckedChange={(v) => setConfig({ lose_value: v })} /></div>
+              </>
+            )}
+            {config.ladder && (
+              <div className="grid grid-cols-4 lg:grid-cols-2 gap-2">
+                {config.ladder.map((v, i) => <div key={i} className="space-y-1"><Label htmlFor={`step-${i}`}>At clue {i + 1}</Label><WholeNumber id={`step-${i}`} value={v} min={1} max={1000} onChange={(n) => setConfig({ ladder: config.ladder!.map((x, k) => (k === i ? n : x)) })} /></div>)}
+              </div>
+            )}
+            {round.type === 'nearest' && <div className="space-y-1"><Label htmlFor="right">For the closest</Label><WholeNumber id="right" value={config.points_right} min={1} max={1000} onChange={(v) => setConfig({ points_right: v })} /></div>}
+            {!board && !config.ladder && round.type !== 'nearest' && <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1"><Label htmlFor="right">Right</Label><WholeNumber id="right" value={config.points_right} min={1} max={1000} onChange={(v) => setConfig({ points_right: v })} /></div>
               <div className="space-y-1"><Label htmlFor="wrong">Lost if wrong</Label><WholeNumber id="wrong" value={config.points_wrong} min={0} max={1000} onChange={(v) => setConfig({ points_wrong: v })} /></div>
-            </div>
+            </div>}
             {round.answer_mode === 'phones' && (
               <>
-                <div className="flex items-center justify-between gap-3"><Label htmlFor="seconds">Seconds to answer</Label><div className="w-[84px]"><WholeNumber id="seconds" value={config.seconds} min={5} max={300} onChange={(v) => setConfig({ seconds: v })} /></div></div>
-                <div className="flex items-center justify-between gap-3"><Label htmlFor="quick">Extra for being quick</Label><Switch id="quick" checked={config.speed_bonus} onCheckedChange={(v) => setConfig({ speed_bonus: v })} /></div>
+                <div className="flex items-center justify-between gap-3"><Label htmlFor="seconds">{config.ladder ? 'Seconds for each clue' : 'Seconds to answer'}</Label><div className="w-[84px]"><WholeNumber id="seconds" value={config.seconds} min={5} max={300} onChange={(v) => setConfig({ seconds: v })} /></div></div>
+                {(round.type === 'multiple_choice' || round.type === 'open') && <div className="flex items-center justify-between gap-3"><Label htmlFor="quick">Extra for being quick</Label><Switch id="quick" checked={config.speed_bonus} onCheckedChange={(v) => setConfig({ speed_bonus: v })} /></div>}
               </>
             )}
           </div>
 
-          <div className="fr-card-teal p-3.5 text-[15px] leading-snug">{inShort(round)}</div>
-
-          <div className="space-y-1">
-            <Label htmlFor="title">Your own name for this round (optional)</Label>
-            <Input id="title" maxLength={80} placeholder={roundLabel(round.type, round.answer_mode)} value={round.title ?? ''} onChange={(e) => edit({ ...round, title: e.target.value || null })} />
+          <div className="space-y-5">
+            <div className="fr-card-teal p-3.5 text-[15px] leading-snug">{inShort(round, quiz.play_as === 'teams')}</div>
+            <div className="space-y-1">
+              <Label htmlFor="title">Your own name for this round (optional)</Label>
+              <Input id="title" maxLength={80} placeholder={roundLabel(round.type, round.answer_mode)} value={round.title ?? ''} onChange={(e) => edit({ ...round, title: e.target.value || null })} />
+            </div>
           </div>
         </aside>
       </div>
@@ -174,7 +203,7 @@ export default function QuizRoundEditor() {
       <PasteDialog open={pasting} type={round.type} room={MAX_QUESTIONS - questions.length} onClose={() => setPasting(false)}
         onAdd={(found) => {
           // Don't leave an untouched blank in front of the pasted ones.
-          const kept = questions.filter((q) => q.prompt.trim() || q.answer.trim() || q.image_url || q.data.options?.some((o) => o.trim()));
+          const kept = questions.filter((q) => q.prompt.trim() || q.answer.trim() || q.image_url || [...(q.data.options ?? []), ...(q.data.clues ?? [])].some((o) => o.trim()));
           setQuestions([...kept, ...found]);
           setOpen(Math.max(0, kept.length + found.findIndex((q) => questionProblem(round.type, q))));
           setPasting(false);
@@ -184,26 +213,26 @@ export default function QuizRoundEditor() {
   );
 }
 
-/** Only passes on numbers that make sense, so "2" on the way to "25" never gets saved. */
-function WholeNumber({ value, min, max, onChange, id }: { id: string; value: number; min: number; max: number; onChange: (v: number) => void }) {
-  const [text, setText] = useState(String(value));
-  const parsed = /^\d+$/.test(text.trim()) ? Number(text) : NaN;
-  const ok = parsed >= min && parsed <= max;
-  return (
-    <Input id={id} inputMode="numeric" className="h-11 tabular-nums" value={text} aria-invalid={!ok}
-      onChange={(e) => { setText(e.target.value); const n = /^\d+$/.test(e.target.value.trim()) ? Number(e.target.value) : NaN; if (n >= min && n <= max && n !== value) onChange(n); }}
-      onBlur={() => { if (!ok) { setText(String(value)); toast.error(`Pick a whole number from ${min} to ${max}.`); } }} />
-  );
-}
-
 /** The settings as one sentence, so nobody has to work out what they add up to. */
-export function inShort({ answer_mode, config: c }: Pick<QuizRoundRow, 'answer_mode' | 'config'>): string {
+export function inShort({ type, answer_mode, config: c }: Pick<QuizRoundRow, 'type' | 'answer_mode' | 'config'>, teams = false): string {
+  const side = teams ? 'team' : 'person';
   const wrong = c.points_wrong ? `lose ${c.points_wrong} if you're wrong` : "nothing lost if you're wrong";
+  if (type === 'nearest') return `In short: everyone has ${c.seconds} seconds to type a number. ${c.points_right} points to the closest, or to each if two are as close.`;
+  if (type === 'clue_board') {
+    const lose = c.lose_value ? 'A wrong answer loses its value' : 'Nothing is lost for a wrong answer';
+    const how = answer_mode === 'phones' ? `everyone types an answer in ${c.seconds} seconds` : answer_mode === 'buzz' ? 'first to buzz answers out loud' : `it goes round, one ${side} at a time`;
+    return `In short: one ${side} picks a square, then ${how}. ${lose}, and whoever gets it right picks next.`;
+  }
+  if (c.ladder) {
+    const drop = `${c.ladder.slice(0, -1).join(', ')} and then ${c.ladder[c.ladder.length - 1]} points`;
+    if (answer_mode === 'phones') return `In short: a new clue every ${c.seconds} seconds. A right answer is worth ${drop}. One guess each.`;
+    return `In short: you show each clue when you're ready. A right answer is worth ${drop}. ${answer_mode === 'buzz' ? 'First to buzz answers.' : `One ${side} at a time, out loud.`}`;
+  }
   if (answer_mode === 'phones') {
     return `In short: everyone has ${c.seconds} seconds. ${c.points_right} points if you're right${c.speed_bonus ? `, plus up to ${Math.round(c.points_right / 2)} for locking in early` : ''}, ${wrong}.`;
   }
   if (answer_mode === 'buzz') return `In short: first to buzz answers out loud. ${c.points_right} points if you're right, ${wrong}, and the next in line gets a go.`;
-  return `In short: one person at a time, out loud. ${c.points_right} points if you're right, ${wrong}, and it passes to the next person.`;
+  return `In short: one ${side} at a time, out loud. ${c.points_right} points if you're right, ${wrong}, and it passes to the next ${side}.`;
 }
 
 // ---------------------------------------------------------------------------
@@ -211,27 +240,11 @@ export function inShort({ answer_mode, config: c }: Pick<QuizRoundRow, 'answer_m
 function QuestionForm({ round, question: q, number, onChange, onNext, tools }: {
   round: QuizRoundRow; question: QuizQuestion; number: number; onChange: (q: QuizQuestion) => void; onNext: () => void; tools: React.ReactNode;
 }) {
-  const [uploading, setUploading] = useState(false);
-  const file = useRef<HTMLInputElement>(null);
-  const latest = useRef(q);
-  latest.current = q;
-  const problem = questionProblem(round.type, q);
-  const touched = !!(q.prompt || q.answer || q.data.options?.some(Boolean));
-
-  async function upload(picked: File | undefined) {
-    if (!picked) return;
-    setUploading(true);
-    try {
-      const { url } = await fetchAdmin<{ url: string }>('/api/admin/quizzes/image', { method: 'POST', body: JSON.stringify(await preparePicture(picked)) });
-      onChange({ ...latest.current, image_url: url });
-    } catch (err) {
-      if (err instanceof ApiError) showApiError(err);
-      else toast.error('That picture couldn’t be read. Try a PNG or JPG.');
-    } finally {
-      setUploading(false);
-      if (file.current) file.current.value = '';
-    }
-  }
+  const { type } = round;
+  const problem = questionProblem(type, q);
+  const touched = !!(q.prompt || q.answer || q.data.options?.some(Boolean) || q.data.clues?.some(Boolean));
+  // Enter in the last box goes to the next question once this one is done.
+  const enter = (e: React.KeyboardEvent) => { if (e.key === 'Enter' && !problem) { e.preventDefault(); onNext(); } };
 
   return (
     <section className="fr-card p-4 lg:p-5 space-y-4 min-w-0" aria-label={`Question ${number}`}>
@@ -239,33 +252,25 @@ function QuestionForm({ round, question: q, number, onChange, onNext, tools }: {
         <h2 className="sg text-[19px] font-bold">Question {number}</h2>
         {tools}
       </div>
-      <div className="space-y-1.5">
-        <Label htmlFor="prompt">Question</Label>
-        <Textarea id="prompt" rows={3} maxLength={500} autoFocus value={q.prompt} onChange={(e) => onChange({ ...q, prompt: e.target.value })} />
-      </div>
-
-      {round.type === 'multiple_choice' ? <Options question={q} onChange={onChange} /> : (
-        <>
-          <div className="space-y-1.5">
-            <Label htmlFor="answer">Answer</Label>
-            <Input id="answer" className="h-11" maxLength={200} value={q.answer} onChange={(e) => onChange({ ...q, answer: e.target.value })}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !problem) { e.preventDefault(); onNext(); } }} />
-          </div>
-          {round.answer_mode === 'phones' && <Accept values={q.accept} onChange={(accept) => onChange({ ...q, accept })} />}
-        </>
-      )}
-
-      {q.image_url ? (
-        <div className="relative inline-block">
-          <img src={q.image_url} alt="Picture for this question" className="max-h-[220px] rounded-[12px] border border-[#E8DECF]" />
-          <Button variant="outline" size="icon-sm" className="absolute top-2 right-2" aria-label="Remove picture" onClick={() => onChange({ ...q, image_url: null })}><X /></Button>
-        </div>
-      ) : (
-        <>
-          <input ref={file} type="file" accept="image/*" className="sr-only" aria-label="Picture" tabIndex={-1} onChange={(e) => void upload(e.target.files?.[0])} />
-          <Button variant="outline" size="sm" disabled={uploading} onClick={() => file.current?.click()}><ImagePlus className="h-4 w-4" />{uploading ? 'Adding…' : 'Add a picture'}</Button>
-        </>
-      )}
+      {CLUES[type] ? <ClueFields question={q} type={type} onChange={onChange} onKeyDown={enter} />
+        : type === 'missing_vowels' ? <VowelFields question={q} onChange={onChange} onKeyDown={enter} /> : (
+          <>
+            <div className="space-y-1.5">
+              <Label htmlFor="prompt">Question</Label>
+              <Textarea id="prompt" rows={3} maxLength={500} autoFocus value={q.prompt} onChange={(e) => onChange({ ...q, prompt: e.target.value })} />
+            </div>
+            {type === 'multiple_choice' ? <Options question={q} onChange={onChange} /> : type === 'nearest' ? (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5"><Label htmlFor="answer">The number</Label><Input id="answer" className="h-11" inputMode="decimal" maxLength={40} value={q.answer} onChange={(e) => onChange({ ...q, answer: e.target.value })} onKeyDown={enter} /></div>
+                <div className="space-y-1.5"><Label htmlFor="unit">Counted in (optional)</Label><Input id="unit" className="h-11" maxLength={20} placeholder="e.g. metres" value={q.data.unit ?? ''} onChange={(e) => onChange({ ...q, data: { unit: e.target.value } })} onKeyDown={enter} /></div>
+              </div>
+            ) : (
+              <div className="space-y-1.5"><Label htmlFor="answer">Answer</Label><Input id="answer" className="h-11" maxLength={200} value={q.answer} onChange={(e) => onChange({ ...q, answer: e.target.value })} onKeyDown={enter} /></div>
+            )}
+          </>
+        )}
+      {round.answer_mode === 'phones' && type !== 'multiple_choice' && type !== 'nearest' && <Accept values={q.accept} onChange={(accept) => onChange({ ...q, accept })} />}
+      {!CLUES[type] && type !== 'missing_vowels' && <Picture url={q.image_url} onChange={(image_url) => onChange({ ...q, image_url })} />}
 
       <div className="space-y-1.5">
         <Label htmlFor="note">Say this after the answer (optional)</Label>
@@ -278,6 +283,48 @@ function QuestionForm({ round, question: q, number, onChange, onNext, tools }: {
         <Button variant="outline" onClick={onNext}>Next question</Button>
       </div>
     </section>
+  );
+}
+
+function ClueFields({ question: q, type, onChange, onKeyDown }: { question: QuizQuestion; type: RoundType; onChange: (q: QuizQuestion) => void; onKeyDown: (e: React.KeyboardEvent) => void }) {
+  const link = type === 'link';
+  const clues = Array.from({ length: CLUES[type]! }, (_, i) => q.data.clues?.[i] ?? '');
+  return (
+    <>
+      <fieldset className="space-y-2">
+        <legend className="text-[15px] font-semibold mb-1.5">{link ? 'Four clues, hardest first' : 'The first three, in order'}</legend>
+        {clues.map((c, i) => (
+          <div key={i} className="flex items-center gap-2">
+            <span className="sg w-6 text-center text-[17px] font-bold text-[#5E574C]">{i + 1}</span>
+            <Input aria-label={`Clue ${i + 1}`} className="h-11" autoFocus={i === 0} maxLength={MAX_CLUE} value={c} onChange={(e) => onChange({ ...q, data: { clues: clues.map((x, k) => (k === i ? e.target.value : x)) } })} />
+          </div>
+        ))}
+      </fieldset>
+      <div className="space-y-1.5"><Label htmlFor="answer">{link ? 'What links them' : 'What comes fourth'}</Label><Input id="answer" className="h-11" maxLength={200} value={q.answer} onChange={(e) => onChange({ ...q, answer: e.target.value })} onKeyDown={onKeyDown} /></div>
+    </>
+  );
+}
+
+function VowelFields({ question: q, onChange, onKeyDown }: { question: QuizQuestion; onChange: (q: QuizQuestion) => void; onKeyDown: (e: React.KeyboardEvent) => void }) {
+  const tries = useRef(0);
+  const puzzle = puzzleOf(q);
+  function shuffle() {
+    for (let i = 0; i < 8; i++) {
+      const next = vowelPuzzle(q.answer, ++tries.current);
+      if (next !== puzzle) return onChange({ ...q, data: { puzzle: next } });
+    }
+  }
+  return (
+    <>
+      <div className="space-y-1.5"><Label htmlFor="answer">Answer, with its vowels in</Label><Input id="answer" className="h-11" autoFocus maxLength={200} placeholder="e.g. Ticket to Ride" value={q.answer} onChange={(e) => onChange({ ...q, answer: e.target.value })} onKeyDown={onKeyDown} /></div>
+      {puzzle && (
+        <div className="fr-card-teal p-3.5 flex items-center gap-3">
+          <div className="flex-1 min-w-0"><p className="text-[14px] text-[#1F5048]">What people see</p><p className="sg text-[22px] font-bold tracking-[.1em] break-words">{puzzle}</p></div>
+          <Button variant="outline" size="sm" className="min-h-[44px]" onClick={shuffle}><Shuffle className="h-4 w-4" />Move the gaps</Button>
+        </div>
+      )}
+      <div className="space-y-1.5"><Label htmlFor="prompt">What kind of thing is it? (optional)</Label><Input id="prompt" className="h-11" maxLength={60} placeholder="e.g. Board games" value={q.prompt} onChange={(e) => onChange({ ...q, prompt: e.target.value })} /><p className="text-[14px] text-[#5E574C]">Shown before the letters appear.</p></div>
+    </>
   );
 }
 

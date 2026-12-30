@@ -207,7 +207,8 @@ export function startTeam(state: RoomState, player: Player, rawName: unknown): O
   if (!canChoose(state, player)) return no('Ask the host to move you.');
   const name = cleanName(rawName, MAX_TEAM_NAME);
   if (!name) return no('Type a name for your team.');
-  if (state.teams.some((t) => t.name.toLowerCase() === name.toLowerCase())) return no(`There's already a team called ${name}. Join it, or pick another name.`);
+  const same = state.teams.find((t) => t.name.toLowerCase() === name.toLowerCase());
+  if (same) return no(`There's already a team called ${same.name}. Join it, or pick another name.`);
   if (state.teams.length >= MAX_TEAMS) return no('There are enough teams. Join one of them.');
   player.team = addTeam(state, name).id;
   dropEmptyTeams(state);

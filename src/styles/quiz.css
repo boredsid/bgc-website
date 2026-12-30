@@ -23,7 +23,6 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 4px solid 
 .grow { flex: 1; min-width: 0; }
 .muted { color: var(--muted); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.disc { flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; border: 2.5px solid var(--ink); color: var(--ink); font-weight: 700; font-family: 'Space Grotesk', system-ui, sans-serif; line-height: 1; }
 
 /* ---------- phones ---------- */
 .ph { min-height: 100dvh; display: flex; flex-direction: column; background: var(--cream); font-size: 16px; line-height: 1.4; }
@@ -55,6 +54,8 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 4px solid 
 .panel { background: var(--paper); border: 2.5px solid var(--ink); border-radius: 16px; padding: 14px 16px; }
 .tile { background: var(--cream); border: 4px solid var(--ink); border-radius: 20px; box-shadow: 5px 5px 0 var(--ink); color: var(--ink); }
 .tile.y { background: var(--yellow); }
+/* A yellow piece would vanish on a yellow tile, and an orange one on Sunset. */
+.tile.y .pc, [data-look="sunset"] .pc, [data-look="daylight"] .s-strip .pc { background: var(--cream); border-radius: 22%; box-shadow: 0 0 0 3px var(--cream); }
 .buzz { width: min(78vw, 320px, 46dvh); aspect-ratio: 1; border-radius: 50%; border: 5px solid var(--ink); display: flex; align-items: center; justify-content: center; font: 700 52px/1 'Space Grotesk', sans-serif; background: var(--orange); color: var(--ink); box-shadow: 0 14px 0 var(--ink); touch-action: none; user-select: none; -webkit-user-select: none; }
 .buzz:active, .buzz.down { transform: translateY(12px); box-shadow: 0 2px 0 var(--ink); }
 .buzz:disabled { background: #D9D0BC; color: #5C574F; border-color: #8F887D; box-shadow: 0 5px 0 #8F887D; transform: none; cursor: default; }
@@ -65,16 +66,25 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 4px solid 
 .code span.next { box-shadow: 0 0 0 4px var(--orange); }
 .code input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; font-size: 16px; }
 
+.ph-clue { border: 2.5px solid var(--ink); border-radius: 14px; background: var(--paper); padding: 12px 16px; font: 700 18px/1.25 'Space Grotesk', sans-serif; overflow-wrap: anywhere; }
+.ph-clue.next { border-style: dashed; border-color: #8F887D; background: transparent; color: var(--muted); font: 500 15px/1.35 Inter, sans-serif; }
+.ph-letters { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+.ph-letters span { background: var(--yellow); border: 2.5px solid var(--ink); border-radius: 12px; padding: 8px 12px; font: 700 28px/1 'Space Grotesk', sans-serif; letter-spacing: .12em; }
+.ph-board { display: grid; gap: 6px; }
+.ph-subject { display: flex; align-items: flex-end; justify-content: center; min-height: 48px; text-align: center; font: 700 14px/1.15 'Space Grotesk', sans-serif; overflow-wrap: anywhere; hyphens: auto; }
+.ph-square { display: flex; align-items: center; justify-content: center; height: 48px; border: 2.5px solid var(--ink); border-radius: 12px; background: var(--yellow); font: 700 20px/1 'Space Grotesk', sans-serif; }
+.ph-square.used { background: transparent; border: 2.5px dashed #8F887D; }
+
 /* ---------- big screen: a 1280×720 stage, scaled to fit ---------- */
 .stage-wrap { position: fixed; inset: 0; overflow: hidden; background: var(--ground); }
 .stage { position: absolute; left: 50%; top: 50%; width: 1280px; height: 720px; transform-origin: 0 0; background: var(--ground); color: var(--on); font-family: 'Space Grotesk', system-ui, sans-serif; display: flex; flex-direction: column; padding: 26px 44px 0; }
 .s-top { display: flex; align-items: center; gap: 16px; height: 46px; flex: none; font-size: 25px; font-weight: 500; color: var(--on-2); white-space: nowrap; }
 .s-top b { color: var(--on); }
 .s-top .grow { overflow: hidden; text-overflow: ellipsis; }
-.s-tag { height: 46px; padding: 0 16px; border-radius: 12px; background: var(--cream); color: var(--ink); border: 3px solid var(--ink); font-weight: 700; display: inline-flex; align-items: center; max-width: 620px; overflow: hidden; text-overflow: ellipsis; }
+.s-tag { height: 46px; padding: 0 16px; border-radius: 12px; background: var(--cream); color: var(--ink); border: 3px solid var(--ink); font-weight: 700; line-height: 40px; max-width: 620px; overflow: hidden; text-overflow: ellipsis; }
 .s-main { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: 24px; padding: 18px 0; }
 .s-fit { display: flex; flex-direction: column; gap: 24px; }
-.s-strip { height: 86px; flex: none; margin: 0 -44px; padding: 0 44px; background: var(--strip); display: flex; align-items: center; gap: 12px; }
+.s-strip { height: 86px; flex: none; margin: 0 -44px; padding: 0 44px; background: var(--strip); display: flex; align-items: center; justify-content: center; gap: 12px; }
 .s-team { flex: 1 1 0; min-width: 0; max-width: 190px; display: flex; align-items: center; justify-content: center; gap: 9px; height: 64px; border-radius: 14px; font-size: 27px; font-weight: 700; line-height: 1; }
 .s-team.on { background: var(--cream); color: var(--ink); border: 3px solid var(--ink); }
 .s-team small { display: block; font-size: 17px; font-weight: 600; line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -93,6 +103,11 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 4px solid 
 .cubes i.x { background: transparent; border: 2.5px dashed var(--dash); box-shadow: none; }
 .s-rank { display: flex; align-items: center; gap: 14px; height: 88px; padding: 0 18px; border-bottom: 2px solid var(--dash); font-weight: 700; }
 .s-rank.top { background: var(--cream); color: var(--ink); border: 4px solid var(--ink); border-radius: 16px; }
+.s-used { border: 3px dashed var(--dash); border-radius: 20px; }
+.s-cell { position: absolute; display: flex; align-items: center; justify-content: center; border: 2.5px solid var(--ink); background: color-mix(in srgb, var(--ground) 84%, #FFFFFF); color: var(--on); font-size: 22px; font-weight: 700; letter-spacing: -.03em; }
+.s-cell.odd { background: color-mix(in srgb, var(--ground) 92%, #FFFFFF); }
+.s-cell.five { background: var(--yellow); color: var(--ink); }
+.s-cell.here { background: var(--cream); }
 .s-full { position: absolute; right: 18px; bottom: 18px; z-index: 5; min-height: 44px; padding: 0 16px; border-radius: 12px; border: 2.5px solid var(--ink); background: var(--cream); color: var(--ink); font: 700 16px 'Space Grotesk', sans-serif; }
 
 @media (prefers-reduced-motion: no-preference) {

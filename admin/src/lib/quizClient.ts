@@ -213,7 +213,7 @@ export function useQuizRoom(options: RoomOptions | null, key: string): RoomSnaps
 
 /** Whole seconds left on a timer, kept up to date. Null when there's no timer. */
 export function useCountdown(view: RoomView | null, client: RoomClient | null): number | null {
-  const timer = view?.timer ?? null;
+  const timer = view && view.role !== 'picker' ? view.timer : null;
   const left = () => (timer ? Math.max(0, Math.ceil((timer.left_ms ?? timer.deadline! - (client?.now() ?? Date.now())) / 1000)) : null);
   const [, redraw] = useState(0);
   const running = timer !== null && timer.deadline !== null;

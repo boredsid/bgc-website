@@ -268,7 +268,7 @@ describe('running it', () => {
     const { code } = await call('POST', `/${quiz}/run`, { kind: 'live', leave_out_unfinished: true });
     const host = await theRoom(code).connect();
     await host.say({ type: 'host', ticket: (await call('POST', `/rooms/${code}/ticket`)).ticket });
-    expect(host.view.run_sheet).toEqual([{ label: 'Type the answer', mode: 'phones', questions: 1 }]);
+    expect(host.view.run_sheet).toEqual([{ label: 'Type the answer', type: 'open', mode: 'phones', questions: 1 }]);
   });
 
   it('practises without leaving a trace', async () => {

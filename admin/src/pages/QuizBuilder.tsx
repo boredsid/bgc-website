@@ -7,13 +7,14 @@ import { AddRoundDialog, MODE_ICONS } from '@/components/quizzes/AddRoundDialog'
 import { Button } from '@/components/ui/button';
 import { ApiError, fetchAdmin, showApiError } from '@/lib/api';
 import { formatEventDateLabel } from '@/lib/eventDate';
-import { ANSWER_MODES, LOOKS, questionProblem, roundLabel, roundMinutes, scoreText, type AnswerMode, type RoundType } from '@/lib/quizProtocol';
-import { lopsidedRound, pointsPerPlayer, type QuizFull, type QuizResults, type QuizRoundRow } from '@/lib/quizzes';
+import { ANSWER_MODES, defaultConfig, LOOKS, questionProblem, readyQuestions, roundLabel, roundMinutes, roundProblem, scoreText, type AnswerMode, type RoundType } from '@/lib/quizProtocol';
+import { everyoneScores, lopsidedRound, pointsPerPlayer, type QuizFull, type QuizResults, type QuizRoundRow } from '@/lib/quizzes';
 import { useRevalidate } from '@/lib/revalidate';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 
 const PLAYERS = 8;
+const itemsIn = (r: QuizRoundRow) => `${r.questions.length} ${r.type === 'clue_board' ? (r.questions.length === 1 ? 'clue' : 'clues') : r.questions.length === 1 ? 'question' : 'questions'}`;
 const nameOf = (r: QuizRoundRow) => r.title || roundLabel(r.type, r.answer_mode);
 
 export default function QuizBuilder() {
@@ -48,7 +49,7 @@ export default function QuizBuilder() {
   const perPlayer = rounds.map((r) => pointsPerPlayer(r, PLAYERS));
   const lopsided = lopsidedRound(perPlayer);
   const minutes = rounds.reduce((n, r) => n + roundMinutes(r.answer_mode, r.config, r.questions.length), 0);
-  const hasQuestion = rounds.some((r) => r.questions.some((q) => !questionProblem(r.type, q)));
+  const hasQuestion = rounds.some((r) => readyQuestions(r).length > 0);
 
   async function run(kind: 'live' | 'practice', leave_out_unfinished = false) {
     setBusy(true);
@@ -92,12 +93,19 @@ export default function QuizBuilder() {
     try {
       await fetchAdmin(`/api/admin/quizzes/${id}/rounds/${r.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ ...r, config: { ...r.config, points_right: 10, points_wrong: Math.min(r.config.points_wrong, 5) } }),
+        body: JSON.stringify({ ...r, config: { ...r.config, ...usualPoints(r), points_wrong: Math.min(r.config.points_wrong, 5) } }),
       });
-      toast.success('Now 10 points a question');
+      toast.success('Points changed');
+      await load();
     } catch (err) {
       showApiError(err);
     }
+  }
+
+  /** The points a new round like this one starts with. */
+  function usualPoints(r: QuizRoundRow) {
+    const usual = defaultConfig(r.type, r.answer_mode);
+    return r.type === 'clue_board' ? { values: usual.values } : usual.ladder ? { ladder: usual.ladder } : { points_right: usual.points_right };
   }
 
   async function remove() {
@@ -156,7 +164,7 @@ export default function QuizBuilder() {
           {rounds.map((r, i) => {
             const Icon = MODE_ICONS[r.answer_mode];
             const left = r.questions.filter((q) => questionProblem(r.type, q)).length;
-            const todo = !r.questions.length ? 'No questions yet' : left ? `${left} of ${r.questions.length} still to finish` : null;
+            const todo = r.questions.length && left ? `${left} of ${r.questions.length} still to finish` : roundProblem(r);
             return (
               <div key={r.id} className={cn('flex items-center gap-2 pr-2', todo ? 'fr-card-needs' : 'fr-card')}>
                 <Link to={`/events/quizzes/${id}/rounds/${r.id}`} className="flex-1 min-w-0 flex items-center gap-3.5 p-3.5">
@@ -164,7 +172,7 @@ export default function QuizBuilder() {
                   <span className="flex-1 min-w-0">
                     <span className="sg block text-[18px] font-bold truncate">{nameOf(r)}</span>
                     <span className={cn('block text-[15px]', todo ? 'text-[#9A3F05] font-semibold' : 'text-[#5E574C]')}>
-                      {todo ?? `${r.questions.length} ${r.questions.length === 1 ? 'question' : 'questions'}, about ${roundMinutes(r.answer_mode, r.config, r.questions.length)} min`}
+                      {todo ?? `${itemsIn(r)}, about ${roundMinutes(r.answer_mode, r.config, r.questions.length)} min`}
                     </span>
                   </span>
                   <span className="hidden sm:flex items-center gap-1.5 text-[15px] text-[#5E574C] w-[180px]"><Icon className="h-4 w-4" />{ANSWER_MODES.find((m) => m.key === r.answer_mode)!.label}</span>
@@ -190,22 +198,24 @@ export default function QuizBuilder() {
               <Link to={`/events/quizzes/${id}/details`} className="text-[15px] font-semibold underline underline-offset-4">Change</Link>
             </div>
             <p className="sg text-[18px] font-bold">{quiz.theme ?? 'No theme yet'}</p>
-            <p className="text-[15px] text-[#5E574C]">{LOOKS.find((l) => l.key === quiz.look)!.label} look</p>
+            <p className="text-[15px] text-[#5E574C]">{LOOKS.find((l) => l.key === quiz.look)!.label} look. {quiz.play_as === 'teams' ? 'Played in teams' : 'Everyone for themselves'}</p>
           </div>
 
           {rounds.length > 1 && (
             <div className={cn('p-4 space-y-3', heavy ? 'fr-card-needs' : 'fr-card')}>
               <div>
                 <h2 className="text-[15px] font-semibold">{heavy ? `${nameOf(heavy)} would decide the night` : 'How the points spread'}</h2>
-                <p className="text-[14px] text-[#5E574C]">Up for grabs for each person, if {PLAYERS} play.</p>
+                <p className="text-[14px] text-[#5E574C]">Up for grabs for each {quiz.play_as === 'teams' ? 'team' : 'person'}, if {PLAYERS} play.</p>
               </div>
               {rounds.map((r, i) => (
                 <div key={r.id} className="space-y-1">
-                  <div className="flex justify-between gap-3 text-[14px]"><span className="truncate">{nameOf(r)}</span><span className="tabular-nums">{r.answer_mode === 'phones' ? '' : 'about '}{perPlayer[i]}</span></div>
+                  <div className="flex justify-between gap-3 text-[14px]"><span className="truncate">{nameOf(r)}</span><span className="tabular-nums">{everyoneScores(r) ? '' : 'about '}{perPlayer[i]}</span></div>
                   <div className="h-2 rounded-full bg-[#EDE3D3]"><div className="h-2 rounded-full" style={{ width: `${Math.max(3, (perPlayer[i] / biggest) * 100)}%`, background: i === lopsided ? '#F47B20' : '#3B362F' }} /></div>
                 </div>
               ))}
-              {heavy && heavy.config.points_right > 10 && <Button variant="outline" size="sm" className="w-full" onClick={() => void evenOut(heavy)}>Make it 10 points a question</Button>}
+              {heavy && JSON.stringify({ ...heavy.config, ...usualPoints(heavy) }) !== JSON.stringify(heavy.config) && (
+                <Button variant="outline" size="sm" className="w-full" onClick={() => void evenOut(heavy)}>{heavy.type === 'clue_board' ? 'Use 10 to 50 instead' : heavy.config.ladder ? `Use ${usualPoints(heavy).ladder!.join(', ')} instead` : 'Make it 10 points a question'}</Button>
+              )}
             </div>
           )}
 
@@ -237,7 +247,7 @@ export default function QuizBuilder() {
       <ConfirmDialog
         open={deleting !== null} destructive confirmLabel="Delete"
         title={deleting === 'quiz' ? `Delete ${quiz.name}?` : deleting ? `Delete ${nameOf(deleting)}?` : ''}
-        description={deleting === 'quiz' ? 'This removes every round, question and past score. It can’t be undone.' : deleting ? `This removes the round and its ${deleting.questions.length} questions. It can’t be undone.` : ''}
+        description={deleting === 'quiz' ? 'This removes every round, question and past score. It can’t be undone.' : deleting ? `This removes the round and its ${itemsIn(deleting)}. It can’t be undone.` : ''}
         onConfirm={() => void remove()} onCancel={() => setDeleting(null)}
       />
     </div>

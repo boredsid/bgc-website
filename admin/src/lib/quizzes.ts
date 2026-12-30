@@ -1,4 +1,4 @@
-import type { QuizContent, QuizLook, QuizQuestion, QuizRound, RoundType } from './quizProtocol';
+import { CLUES, topPoints, type PlayAs, type QuizContent, type QuizLook, type QuizQuestion, type QuizRound, type RoundType } from './quizProtocol';
 
 export interface QuizEvent {
   id: string;
@@ -14,6 +14,7 @@ export interface QuizListItem {
   name: string;
   theme: string | null;
   look: QuizLook;
+  play_as: PlayAs;
   event_id: string | null;
   event: QuizEvent | null;
   updated_at: string;
@@ -21,7 +22,7 @@ export interface QuizListItem {
   questions: number;
   minutes: number;
   unfinished: number;
-  needs_round: { id: string; number: number; label: string; questions: number; unfinished: number } | null;
+  needs_round: { id: string; number: number; label: string; questions: number; unfinished: number; problem: string | null } | null;
   ready: boolean;
   live_code: string | null;
   last_played: string | null;
@@ -54,21 +55,29 @@ export function whatsLeft(q: QuizListItem): string | null {
   const r = q.needs_round;
   if (!r) return null;
   if (!r.questions) return `Round ${r.number} has no questions yet`;
+  if (!r.unfinished) return `Round ${r.number} has a subject with no name`;
   return `Round ${r.number} has ${r.unfinished} unfinished ${r.unfinished === 1 ? 'question' : 'questions'}`;
 }
 
 export function blankQuestion(type: RoundType): QuizQuestion {
   return {
     id: crypto.randomUUID(), prompt: '', answer: '', accept: [], image_url: null, note: null,
-    data: type === 'multiple_choice' ? { options: ['', '', '', ''], correct: null } : {},
+    data: type === 'multiple_choice' ? { options: ['', '', '', ''], correct: null } : CLUES[type] ? { clues: Array(CLUES[type]).fill('') } : {},
   };
 }
 
-/** What each person could win in a round. Buzzed and spoken points are shared out between everyone. */
-export function pointsPerPlayer(round: Pick<QuizRound, 'answer_mode' | 'config' | 'questions'>, players: number): number {
-  const all = round.config.points_right * round.questions.length;
-  return round.answer_mode === 'phones' ? all : Math.round(all / Math.max(1, players));
+/** What to call a question in a list. */
+export function questionName(q: QuizQuestion, type: RoundType): string {
+  const first = type === 'missing_vowels' ? q.answer : CLUES[type] ? q.answer || q.data.clues?.find((c) => c.trim()) : q.prompt;
+  return first?.trim() || (q.image_url ? 'Picture' : 'New question');
 }
+
+/** What each side could win in a round. When only one can score on a question, those points are shared out. */
+export function pointsPerPlayer(round: Pick<QuizRound, 'type' | 'answer_mode' | 'config' | 'questions'>, players: number): number {
+  const all = round.questions.reduce((n, q) => n + topPoints(round, q), 0);
+  return everyoneScores(round) ? all : Math.round(all / Math.max(1, players));
+}
+export const everyoneScores = (round: Pick<QuizRound, 'type' | 'answer_mode'>): boolean => round.answer_mode === 'phones' && round.type !== 'nearest';
 
 /** The one round worth far more than all the others, or -1. */
 export function lopsidedRound(perPlayer: number[]): number {
@@ -92,7 +101,7 @@ export function parsePasted(text: string, type: RoundType): QuizQuestion[] {
   for (const raw of text.split(/\r?\n/)) {
     if (!raw.trim()) continue;
     const last = out[out.length - 1];
-    if (type === 'open' && ANSWER_LINE.test(raw) && last && !last.answer) {
+    if ((type === 'open' || type === 'nearest') && ANSWER_LINE.test(raw) && last && !last.answer) {
       setAnswer(last, raw.replace(ANSWER_LINE, ''));
       continue;
     }
@@ -104,6 +113,16 @@ export function parsePasted(text: string, type: RoundType): QuizQuestion[] {
       const starred = options.findIndex((o) => /^\*|\*$/.test(o));
       q.data = { options: options.filter(Boolean).slice(0, 6).map((o) => o.replace(/^\*\s*|\s*\*$/g, '')), correct: starred === -1 ? null : starred };
       if (!q.data.options!.length) q.data.options = ['', ''];
+    } else if (type === 'missing_vowels') {
+      // Just the answers, or "Board games: Ticket to Ride" with what kind of thing it is.
+      const [, kind, answer] = /^([^:|\t]{2,40})\s*[:|\t]\s*(\S.*)$/.exec(line) ?? [];
+      q.prompt = kind?.trim() ?? '';
+      q.answer = (answer ?? line).trim().slice(0, 200);
+    } else if (CLUES[type]) {
+      const parts = line.split(/\t+|\s*\|\s*/).map((s) => s.trim()).filter(Boolean);
+      const count = CLUES[type]!;
+      q.data = { clues: Array.from({ length: count }, (_, i) => (parts[i] ?? '').slice(0, 80)) };
+      setAnswer(q, parts.slice(count).join(' '));
     } else {
       const mark = line.lastIndexOf('?');
       const afterMark = mark > 0 ? line.slice(mark + 1).replace(/^\s*(?:[-–—|:]|=>)?\s*/, '').trim() : '';
@@ -125,6 +144,9 @@ export function parsePasted(text: string, type: RoundType): QuizQuestion[] {
   }
   return out;
 }
+
+/** Whether "Paste a list" makes sense. A clue board is filled in square by square. */
+export const canPaste = (type: RoundType): boolean => type !== 'clue_board';
 
 function setAnswer(q: QuizQuestion, text: string): void {
   const [answer, ...others] = text.split(/\s+\/\s+|\s*;\s*/).map((s) => s.trim().slice(0, 200)).filter(Boolean);

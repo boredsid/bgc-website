@@ -7,7 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { formatEventDateLabel } from '@/lib/eventDate';
-import { LOOKS, type QuizLook } from '@/lib/quizProtocol';
+import { LOOKS, readNumber, type PlayAs, type QuizLook } from '@/lib/quizProtocol';
 import type { QuizFull } from '@/lib/quizzes';
 import type { Event } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -19,8 +19,14 @@ const SWATCH: Record<QuizLook, { ground: string; strip: string }> = {
   sunset: { ground: '#F47B20', strip: '#FFD166' }, daylight: { ground: '#FFF1CF', strip: '#FFD166' },
 };
 
-interface Form { name: string; event_id: string; theme: string; look: QuizLook; question_on_phones: boolean }
-const BLANK: Form = { name: '', event_id: NO_EVENT, theme: '', look: 'felt', question_on_phones: true };
+interface Form { name: string; event_id: string; theme: string; look: QuizLook; play_as: PlayAs; question_on_phones: boolean; tie: { prompt: string; answer: string; unit: string } }
+const BLANK: Form = { name: '', event_id: NO_EVENT, theme: '', look: 'felt', play_as: 'teams', question_on_phones: true, tie: { prompt: '', answer: '', unit: '' } };
+/** On a call everyone is on their own. In a room they sit in teams. */
+const usualFor = (e: { is_online?: boolean | null } | undefined): PlayAs => (e?.is_online ? 'solo' : 'teams');
+const PLAY_AS: Array<{ key: PlayAs; label: string; hint: string }> = [
+  { key: 'teams', label: 'In teams', hint: 'They pick a team on their phones. One answer each.' },
+  { key: 'solo', label: 'Everyone for themselves', hint: 'Best on a call, or for a small group.' },
+];
 
 /** New quiz, or the name, event, theme and look of one that exists. */
 export default function QuizDrawer({ mode }: { mode: 'create' | 'edit' }) {
@@ -33,6 +39,8 @@ export default function QuizDrawer({ mode }: { mode: 'create' | 'edit' }) {
   const [saving, setSaving] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Follows the event until someone chooses.
+  const [chosePlay, setChosePlay] = useState(mode === 'edit');
   const set = (change: Partial<Form>) => setForm((f) => ({ ...f, ...change }));
 
   useEffect(() => {
@@ -43,7 +51,7 @@ export default function QuizDrawer({ mode }: { mode: 'create' | 'edit' }) {
       const match = mode === 'create' ? all.find((e) => e.id === wanted) : undefined;
       if (match) {
         if (!upcoming.includes(match)) setEvents([match, ...upcoming]);
-        setForm((f) => ({ ...f, event_id: match.id, name: f.name || match.name }));
+        setForm((f) => ({ ...f, event_id: match.id, name: f.name || match.name, play_as: usualFor(match) }));
       }
     }).catch(showApiError);
   }, [mode, params]);
@@ -51,7 +59,7 @@ export default function QuizDrawer({ mode }: { mode: 'create' | 'edit' }) {
   useEffect(() => {
     if (mode !== 'edit' || !id) return;
     fetchAdmin<{ quiz: QuizFull }>(`/api/admin/quizzes/${id}`).then(({ quiz }) => {
-      const now: Form = { name: quiz.name, event_id: quiz.event_id ?? NO_EVENT, theme: quiz.theme ?? '', look: quiz.look, question_on_phones: quiz.question_on_phones };
+      const now: Form = { name: quiz.name, event_id: quiz.event_id ?? NO_EVENT, theme: quiz.theme ?? '', look: quiz.look, play_as: quiz.play_as, question_on_phones: quiz.question_on_phones, tie: { prompt: quiz.tie_break?.prompt ?? '', answer: quiz.tie_break?.answer ?? '', unit: quiz.tie_break?.unit ?? '' } };
       setSaved(now);
       setForm(now);
       // A past event isn't in the upcoming list, but has to stay picked.
@@ -61,15 +69,18 @@ export default function QuizDrawer({ mode }: { mode: 'create' | 'edit' }) {
 
   const event = events.find((e) => e.id === form.event_id);
   const nameError = form.name.trim() ? null : 'Give the quiz a name.';
+  const tieStarted = !!(form.tie.prompt.trim() || form.tie.answer.trim());
+  const tieError = !tieStarted ? null : !form.tie.prompt.trim() ? 'Write the question, or clear the number.' : readNumber(form.tie.answer) === null ? 'The answer has to be a number.' : null;
   const dirty = useMemo(() => JSON.stringify(form) !== JSON.stringify(saved), [form, saved]);
   const back = mode === 'edit' ? `/events/quizzes/${id}` : '/events/quizzes';
 
   async function save() {
     setShowErrors(true);
-    if (nameError) return;
+    if (nameError || tieError) return;
     setSaving(true);
     setError(null);
-    const body = JSON.stringify({ ...form, name: form.name.trim(), event_id: form.event_id === NO_EVENT ? null : form.event_id });
+    const { tie, ...rest } = form;
+    const body = JSON.stringify({ ...rest, name: form.name.trim(), event_id: form.event_id === NO_EVENT ? null : form.event_id, ...(mode === 'edit' ? { tie_break: tieStarted ? tie : null } : {}) });
     try {
       if (mode === 'edit') {
         await fetchAdmin(`/api/admin/quizzes/${id}`, { method: 'PATCH', body });
@@ -89,7 +100,7 @@ export default function QuizDrawer({ mode }: { mode: 'create' | 'edit' }) {
   return (
     <FormDrawer
       open title={mode === 'edit' ? 'Theme and details' : 'New quiz'} dirty={dirty} saving={saving} saveLabel={mode === 'edit' ? 'Save' : 'Create quiz'}
-      onCancel={() => navigate(back)} onSave={save} errorCount={showErrors && nameError ? 1 : 0} errorMessage={error}
+      onCancel={() => navigate(back)} onSave={save} errorCount={showErrors ? Number(!!nameError) + Number(!!tieError) : 0} errorMessage={error}
     >
       <div className="space-y-1.5">
         <Label htmlFor="quiz-event">Event</Label>
@@ -97,7 +108,7 @@ export default function QuizDrawer({ mode }: { mode: 'create' | 'edit' }) {
           const picked = events.find((e) => e.id === v);
           const old = event?.name;
           // Follow the event's name until someone types their own.
-          set({ event_id: v, ...(picked && (!form.name.trim() || form.name === old) ? { name: picked.name } : {}) });
+          set({ event_id: v, ...(picked && (!form.name.trim() || form.name === old) ? { name: picked.name } : {}), ...(picked && !chosePlay ? { play_as: usualFor(picked) } : {}) });
         }}>
           <SelectTrigger id="quiz-event" className="h-11"><SelectValue /></SelectTrigger>
           <SelectContent>
@@ -116,6 +127,17 @@ export default function QuizDrawer({ mode }: { mode: 'create' | 'edit' }) {
         <Input id="quiz-theme" className="h-11" maxLength={120} value={form.theme} onChange={(e) => set({ theme: e.target.value })} placeholder="e.g. Around the World in 80 Games" />
         <p className="text-[14px] text-[#5E574C]">Shown on the big screen all night.</p>
       </div>
+      <fieldset className="space-y-2">
+        <legend className="text-[15px] font-semibold mb-2">Who plays</legend>
+        <div className="grid sm:grid-cols-2 gap-3">
+          {PLAY_AS.map((o) => (
+            <button key={o.key} type="button" aria-pressed={form.play_as === o.key} onClick={() => { setChosePlay(true); set({ play_as: o.key }); }}
+              className={cn('text-left rounded-[12px] p-3 border bg-white cursor-pointer', form.play_as === o.key ? 'border-[#1A1A1A] ring-2 ring-[#1A1A1A]' : 'border-[#E8DECF] hover:bg-[#FBF7F1]')}>
+              <span className="block font-semibold text-[15px]">{o.label}</span><span className="block text-[14px] text-[#5E574C] leading-snug">{o.hint}</span>
+            </button>
+          ))}
+        </div>
+      </fieldset>
       <fieldset className="space-y-2">
         <legend className="text-[15px] font-semibold mb-2">Look</legend>
         <div className="grid grid-cols-2 gap-3">
@@ -147,6 +169,18 @@ export default function QuizDrawer({ mode }: { mode: 'create' | 'edit' }) {
         </div>
         <Switch id="quiz-phones" checked={event?.is_online ? true : form.question_on_phones} disabled={event?.is_online} onCheckedChange={(v) => set({ question_on_phones: v })} />
       </div>
+      {mode === 'edit' && (
+        <fieldset className="fr-card p-4 space-y-3">
+          <legend className="sr-only">Tie-break</legend>
+          <div><p className="text-[15px] font-semibold">Your own tie-break question (optional)</p><p className="text-[14px] text-[#5E574C] leading-snug mt-0.5">For when it ends level. The closest number wins. Leave it empty and we’ll use one of ours.</p></div>
+          <div className="space-y-1.5"><Label htmlFor="tie-q">Question</Label><Input id="tie-q" className="h-11" maxLength={300} placeholder="e.g. How many games are in our library?" value={form.tie.prompt} onChange={(e) => set({ tie: { ...form.tie, prompt: e.target.value } })} /></div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5"><Label htmlFor="tie-a">The number</Label><Input id="tie-a" className="h-11" inputMode="decimal" maxLength={40} value={form.tie.answer} onChange={(e) => set({ tie: { ...form.tie, answer: e.target.value } })} /></div>
+            <div className="space-y-1.5"><Label htmlFor="tie-u">Counted in</Label><Input id="tie-u" className="h-11" maxLength={20} placeholder="e.g. games" value={form.tie.unit} onChange={(e) => set({ tie: { ...form.tie, unit: e.target.value } })} /></div>
+          </div>
+          {showErrors && tieError && <p className="text-[14px] text-[#991B1B]">{tieError}</p>}
+        </fieldset>
+      )}
     </FormDrawer>
   );
 }
