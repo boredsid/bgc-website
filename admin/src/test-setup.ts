@@ -7,3 +7,6 @@ import { vi } from 'vitest';
 // fake-timer path drive vitest's clock instead.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 (globalThis as any).jest = vi;
+
+// jsdom doesn't lay pages out, so it has no scrollIntoView.
+Element.prototype.scrollIntoView ??= () => {};
