@@ -1,7 +1,7 @@
 # Quiz organiser
 
 **Date:** 2026-12-30
-**Status:** Approved 2026-12-30. Phase 1 is live since 2026-12-30 (migration 051, Worker, site and Admin). Phase 2 is live since the same day (migration 053). Phase 3 is built and tested locally on the `quiz-phase-3` branch, not deployed: migration 054, the Worker, the site and Admin still have to go out, in that order.
+**Status:** Approved 2026-12-30. Phase 1 is live since 2026-12-30 (migration 051, Worker, site and Admin). Phases 2 and 3 went live the same day (migrations 053 and 054).
 **Designs:** [BGC quiz organiser canvas](https://claude.ai/artifact/7i1fHJ2eeCcG1ifD9fdj33). Start with the first board, which you can click through.
 
 ## Goal
@@ -190,7 +190,7 @@ Teams and pieces, the score track, Clue board, Find the link, What comes fourth?
 - If two guesses are equally close, both get the points.
 - A tie-break settles places without giving points. The quiz can have its own question, and three spare ones are built in.
 
-**Phase 3: the rest (built)**
+**Phase 3: the rest (live)**
 Connecting wall, Pounce and bounce, uncovering pictures, sound, cover pictures, results page, leaderboard, Ask AI views (with no player names). Settled while building:
 
 - A wall lasts 150 seconds. Wrong guesses are free until two groups are left, and then there are three tries. Finding three groups gives you the fourth.
