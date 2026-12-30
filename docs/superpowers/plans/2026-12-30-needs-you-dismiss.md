@@ -1,7 +1,7 @@
 # Needs you: new callouts and dismiss
 
 **Date:** 2026-12-30
-**Status:** Built and tested on 30 December 2026, following every recommendation in section 2. Not released yet: section 5 is still to do.
+**Status:** Live since 30 December 2026, following every recommendation in section 2. Checked live with a test enquiry: shown, dismissed, put back, marked as junk. A failed refund hasn't been seen for real yet.
 **Mocks:** [Needs you: new callouts and dismiss](https://claude.ai/artifact/XXhn4seVZDY64Hp5JvPhBf) (the first phone screen is clickable; names are invented)
 
 ## Goal
