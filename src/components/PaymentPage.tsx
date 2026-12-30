@@ -5,6 +5,7 @@ import {
   openRazorpayCheckout,
   type RazorpayCheckoutPayload,
 } from '../lib/razorpay-checkout';
+import { BGC_GROUP, type BookingGroup } from '../lib/whatsapp-group';
 
 const WORKER_URL = import.meta.env.PUBLIC_WORKER_URL;
 const RECIPIENT_NAME = 'Board Game Company';
@@ -26,6 +27,7 @@ interface OrderSummary {
     amount_paid_display: string;
     method: string;
   } | null;
+  whatsapp_group?: BookingGroup | null;
   payment_link_url: string | null;
   razorpay: RazorpayCheckoutPayload | null;
 }
@@ -216,13 +218,13 @@ export default function PaymentPage() {
           )}
           <div className="flex flex-col sm:flex-row gap-3 justify-center">
             <a
-              href="https://chat.whatsapp.com/GL1h4jipksfCW4vm7OtZjp"
+              href={(order.whatsapp_group ?? BGC_GROUP).url}
               target="_blank"
               rel="noopener noreferrer"
               className="btn btn-black no-underline text-sm"
-              style={{ background: '#25D366', color: '#1A1A1A' }}
+              style={{ background: '#25D366', color: '#1A1A1A', whiteSpace: 'normal' }}
             >
-              Join BGC WhatsApp Group
+              {order.whatsapp_group?.for_event ? "Join the Event's WhatsApp Group" : 'Join BGC WhatsApp Group'}
             </a>
             <a href="/calendar" className="btn btn-black no-underline text-sm">Browse Events</a>
           </div>

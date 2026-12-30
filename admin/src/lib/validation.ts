@@ -31,6 +31,7 @@ interface EventInput {
   google_photos_url?: string | null;
   is_online?: boolean | null;
   join_url?: string | null;
+  whatsapp_group_url?: string | null;
 }
 
 // The worker has the final say (readOnlineFields in worker/src/admin/events.ts).
@@ -99,6 +100,10 @@ export function validateEvent(e: EventInput): ValidationErrors {
       errs.capacity = `Online events can have up to ${ONLINE_MAX_SEATS} seats, because Google Calendar allows ${ONLINE_MAX_SEATS} guests.`;
     }
     if (e.price != null && e.price < 0) errs.price = 'Price cannot be negative.';
+    // The worker picks the link out of whatever was pasted; this only spots the wrong kind.
+    if (e.whatsapp_group_url?.trim() && !/\bchat\.whatsapp\.com\/\w/i.test(e.whatsapp_group_url)) {
+      errs.whatsapp_group_url = 'Use the group’s invite link, starting with https://chat.whatsapp.com/. In WhatsApp, open the group and choose Invite via link.';
+    }
   }
   if (e.is_online && !e.externally_managed && e.join_url?.trim()) {
     const linkError = joinUrlError(e.join_url);

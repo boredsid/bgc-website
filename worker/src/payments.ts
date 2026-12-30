@@ -1,6 +1,7 @@
 import type { Env } from './index';
 import { getSupabase } from './supabase';
 import { jsonResponse } from './validation';
+import { bookingGroup, bookingGroupForRegistration, type BookingGroup } from './whatsapp-group';
 import {
   cancelRazorpayPaymentLink,
   fetchRazorpayOrderPayments,
@@ -95,6 +96,9 @@ export async function handleVerifyPayment(
       status: 'confirmed',
       entity_type: order.entity_type,
       entity_id: order.entity_type === 'registration' ? order.registration_id : order.guild_member_id,
+      ...(order.entity_type === 'registration' && order.registration_id
+        ? { whatsapp_group: await bookingGroupForRegistration(supabase, env, order.registration_id) }
+        : {}),
       receipt: {
         payment_id: payment.id,
         order_id: orderId,
@@ -334,11 +338,12 @@ export async function handleGetPaymentOrder(
   let bookingStatus = 'pending';
   let receipt: Record<string, unknown> | null = null;
   let underReview = false;
+  let whatsappGroup: BookingGroup | null = null;
 
   if (current.entity_type === 'registration' && current.registration_id) {
     const { data: reg } = await supabase
       .from('registrations')
-      .select('id, name, seats, total_amount, payment_status, razorpay_payment_id, convenience_fee_paise, payment_method, events(name, date, venue_name)')
+      .select('id, event_id, name, seats, total_amount, payment_status, razorpay_payment_id, convenience_fee_paise, payment_method, events(name, date, venue_name)')
       .eq('id', current.registration_id)
       .maybeSingle();
     if (reg) {
@@ -348,6 +353,7 @@ export async function handleGetPaymentOrder(
       firstName = (reg.name || '').trim().split(/\s+/)[0] || '';
       seats = reg.seats;
       bookingStatus = reg.payment_status;
+      if (reg.payment_status === 'confirmed') whatsappGroup = await bookingGroup(supabase, env, reg.event_id);
       if (reg.payment_status === 'confirmed' && reg.razorpay_payment_id) {
         const paidPaise = reg.total_amount * 100 + (reg.convenience_fee_paise || 0);
         receipt = {
@@ -445,6 +451,8 @@ export async function handleGetPaymentOrder(
               : 'pending',
       expires_at: current.expires_at,
       receipt,
+      // Bookings only, and only once confirmed: an event's own group is private.
+      whatsapp_group: whatsappGroup,
       payment_link_url: payable ? current.razorpay_payment_link_url : null,
       razorpay: payable && current.razorpay_order_id
         ? {

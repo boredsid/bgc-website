@@ -11,6 +11,7 @@ import {
 } from './corporate-enquiry-options';
 import { eventPlace, type EventPlace } from './event-place';
 import { currentBangaloreDate } from './finance-date';
+import type { BookingGroup } from './whatsapp-group';
 
 export interface PaymentReceiptInfo {
   payment_id: string;
@@ -50,8 +51,10 @@ export interface EventEmailPayload {
   payment_url: string;
   payment_receipt?: PaymentReceiptInfo | null;
   payment_link?: PaymentLinkEmailInfo | null;
-  /** Online events: whether the calendar invite is on its way yet. A payment receipt implies it. */
+  /** Read it through bookingIsConfirmed: a payment receipt implies it. */
   booking_confirmed?: boolean;
+  /** Added by sendEventRegistrationEmailTracked, for confirmed bookings only. */
+  whatsapp_group?: BookingGroup | null;
 }
 
 export interface GuildPurchaseEmailPayload {
@@ -416,6 +419,20 @@ function onlineInviteHtml(confirmed: boolean, seats: number): string {
     text + group + '</div>';
 }
 
+export function bookingIsConfirmed(payload: EventEmailPayload): boolean {
+  return payload.booking_confirmed ?? Boolean(payload.payment_receipt);
+}
+
+function whatsappGroupHtml(group: BookingGroup): string {
+  return '<div style="margin:24px 0 0 0;">' +
+    '<div style="color:#1A1A1A;font-size:15px;line-height:1.5;margin-bottom:12px;">' +
+      (group.for_event ? 'This event has its own WhatsApp group.' : 'Join the BGC WhatsApp group to stay updated.') +
+    '</div>' +
+    '<a href="' + escapeHtml(group.url) + '" style="display:inline-block;background:#25D366;color:#1A1A1A;text-decoration:none;padding:12px 24px;border-radius:6px;font-weight:bold;font-size:15px;">' +
+      (group.for_event ? 'Join the event group' : 'Join the WhatsApp group') + '</a>' +
+  '</div>';
+}
+
 function whatsappLine(): string {
   return 'Questions? Reply to this email or WhatsApp <a href="https://wa.me/' + WHATSAPP_NUMBER_DIGITS + '" style="color:#F47B20;">' + WHATSAPP_NUMBER_DISPLAY + '</a>.';
 }
@@ -483,10 +500,11 @@ export function buildEventEmailHtml(payload: EventEmailPayload): string {
                   priceIncludesLine +
                 '</td></tr>' +
               '</table>' +
-              (event.is_online ? onlineInviteHtml(payload.booking_confirmed ?? Boolean(payload.payment_receipt), seats) : '') +
+              (event.is_online ? onlineInviteHtml(bookingIsConfirmed(payload), seats) : '') +
               selectionsBlock +
               '<div style="font-family:Verdana,Geneva,sans-serif;font-weight:900;font-size:22px;color:#F47B20;margin:24px 0 0 0;">Total: ' + totalLine + '</div>' +
               paymentBlock +
+              (payload.whatsapp_group ? whatsappGroupHtml(payload.whatsapp_group) : '') +
               '<div style="color:#666;font-size:14px;margin-top:32px;border-top:1px solid #eee;padding-top:16px;">' +
                 whatsappLine() +
               '</div>' +

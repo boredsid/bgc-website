@@ -28,6 +28,8 @@ export interface Event {
   /** Online events only, and only sent to full admins. */
   join_url?: string | null;
   join_instructions?: string | null;
+  /** The event's own group, null for the BGC one. Only sent to full admins. */
+  whatsapp_group_url?: string | null;
   price: number;
   capacity: number;
   custom_questions: CustomQuestion[] | null;

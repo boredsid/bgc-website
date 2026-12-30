@@ -27,6 +27,7 @@ import {
 import { releaseExpiredPaymentHolds, releaseUnpaidHold } from './payment-holds';
 import { advanceCheckoutLead } from './lead-steps';
 import { buildPricingSnapshot } from './partial-cancel';
+import { bookingGroup } from './whatsapp-group';
 
 const WEB_HOLD_TTL_MS = 15 * 60_000; // 15 minutes for live website checkout
 const MCP_LINK_TTL_MS = 2 * 60 * 60_000; // 2 hours for MCP payment links
@@ -641,5 +642,6 @@ export async function handleRegister(request: Request, env: Env, ctx: ExecutionC
     total_amount: totalAmount,
     payment_required: totalAmount > 0,
     payment_mode: totalAmount > 0 ? 'manual_upi' : 'free',
+    ...(paymentStatus === 'confirmed' ? { whatsapp_group: await bookingGroup(supabase, env, body.event_id) } : {}),
   });
 }

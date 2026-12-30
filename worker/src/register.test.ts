@@ -337,6 +337,8 @@ describe('handleRegister guild-path exclusive gate', () => {
     (getSupabase as any).mockReturnValue(buildSupabaseMock({ eventExclusive: true, isMember: true }));
     const res = await handleRegister(makeReq(), mockEnv(), ctx);
     expect(res.status).toBe(200);
+    // Free and confirmed, so they're sent straight to a WhatsApp group.
+    expect(await res.json()).toMatchObject({ payment_mode: 'free', whatsapp_group: { for_event: false } });
   });
 
   it('allows non-member to register for non-exclusive event', async () => {
@@ -446,6 +448,7 @@ describe('handleRegister differential pricing', () => {
 
     expect(response.status).toBe(200);
     expect(capture.insert.payment_status).toBe('pending');
+    expect(await response.json()).not.toHaveProperty('whatsapp_group');
   });
 });
 

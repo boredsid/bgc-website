@@ -21,6 +21,7 @@ import {
   type RazorpayPaymentSuccess,
 } from '../lib/razorpay-checkout';
 import { applyGuildPathSeats, guildBenefitsFrom } from '../lib/guild-pricing';
+import { BGC_GROUP, type BookingGroup } from '../lib/whatsapp-group';
 
 const WORKER_URL = import.meta.env.PUBLIC_WORKER_URL;
 
@@ -134,6 +135,7 @@ export default function RegistrationForm() {
   const [paymentMode, setPaymentMode] = useState<'razorpay' | 'manual_upi'>('manual_upi');
   const [activeOrder, setActiveOrder] = useState<ActiveOrderState | null>(null);
   const [receipt, setReceipt] = useState<VerifiedReceipt | null>(null);
+  const [group, setGroup] = useState<BookingGroup>(BGC_GROUP);
   const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<string | null>(null);
   const [checkingStatus, setCheckingStatus] = useState(false);
@@ -607,6 +609,7 @@ export default function RegistrationForm() {
       if (res.ok && data.success) {
         setRegistrationId(order.registrationId);
         setReceipt(data.receipt || null);
+        setGroup(data.whatsapp_group ?? BGC_GROUP);
         setActiveOrder(null);
         setStep('success');
         return;
@@ -677,6 +680,7 @@ export default function RegistrationForm() {
       // Free / fully covered or worker in manual_upi fallback
       if (!data.payment_required) {
         setRegistrationId(data.registration_id);
+        setGroup(data.whatsapp_group ?? BGC_GROUP);
         setStep('success');
         setSubmitting(false);
         return;
@@ -718,6 +722,7 @@ export default function RegistrationForm() {
       if (ord?.status === 'confirmed') {
         setRegistrationId(activeOrder.registrationId);
         setReceipt(ord.receipt || null);
+        setGroup(ord.whatsapp_group ?? BGC_GROUP);
         setActiveOrder(null);
         setStep('success');
       } else if (ord?.status === 'under_review') {
@@ -797,6 +802,7 @@ export default function RegistrationForm() {
       }
 
       setRegistrationId(data.registration_id);
+      setGroup(data.whatsapp_group ?? BGC_GROUP);
       setStep('success');
     } catch {
       setError('Something went wrong. Please try again.');
@@ -966,13 +972,13 @@ export default function RegistrationForm() {
           </p>
         )}
         <a
-          href="https://chat.whatsapp.com/GL1h4jipksfCW4vm7OtZjp"
+          href={group.url}
           target="_blank"
           rel="noopener noreferrer"
           className="inline-block mt-6 btn btn-black no-underline text-sm max-w-full"
           style={{ background: '#25D366', color: '#1A1A1A', padding: '8px 16px', whiteSpace: 'normal' }}
         >
-          Join the WhatsApp group to stay updated
+          {group.for_event ? "Join this event's WhatsApp group" : 'Join the WhatsApp group to stay updated'}
         </a>
       </div>
     );

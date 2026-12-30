@@ -34,7 +34,7 @@ function defaultEnd(startIso: string | null | undefined, allDay: boolean): strin
 
 const empty: Partial<Event> = {
   name: '', description: '', date: '', end_date: null, is_all_day: false,
-  venue_name: '', venue_area: '', is_online: false, join_url: '', join_instructions: '',
+  venue_name: '', venue_area: '', is_online: false, join_url: '', join_instructions: '', whatsapp_group_url: '',
   price: 0, capacity: 0, custom_questions: [], price_includes: '', llm_notes: '',
   is_published: false, guild_path_exclusive: false, replay_pass_free: false, is_collaboration: false,
   externally_managed: false, external_registration_url: '', google_photos_url: '',
@@ -663,6 +663,16 @@ export default function EventDrawer({ mode }: Props) {
                       className="h-11"
                     />
                   ))}
+                  {field('whatsapp_group_url', 'WhatsApp group link (optional)', (
+                    <Input
+                      inputMode="url"
+                      value={form.whatsapp_group_url || ''}
+                      onChange={(e) => set('whatsapp_group_url', e.target.value)}
+                      placeholder="https://chat.whatsapp.com/…"
+                      aria-label="WhatsApp group link"
+                      className="h-11"
+                    />
+                  ), 'Shown after booking and in the confirmation email. Leave blank to use the BGC group.')}
                 </>
               )}
 

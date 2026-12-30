@@ -38,6 +38,7 @@ function mockSupabase(
           upsert: async (rows: any[]) => { capture.upserted = rows; return { error: null }; },
         };
       }
+      if (table === 'event_whatsapp_groups') return { delete: () => ({ eq: async () => ({ error: null }) }) };
       return null;
     },
   };

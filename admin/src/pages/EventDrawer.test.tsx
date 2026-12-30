@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import EventDrawer from './EventDrawer';
@@ -167,5 +167,47 @@ describe('EventDrawer tournament section', () => {
       expect(screen.getByDisplayValue('Sunday Board Game Meetup')).toBeInTheDocument();
     });
     expect(screen.queryByRole('link', { name: 'Create tournament' })).not.toBeInTheDocument();
+  });
+});
+
+describe('EventDrawer WhatsApp group', () => {
+  const GROUP = 'https://chat.whatsapp.com/HerMove123';
+  const saves = () => mockFetchAdmin.mock.calls.filter(([, init]) => init?.method === 'PATCH').map(([, init]) => JSON.parse(init.body));
+  const open = async (event: Partial<Event> = {}) => {
+    mockFetchAdmin.mockReset();
+    mockFetchAdmin.mockImplementation(async (path: string) =>
+      path.includes('/tournaments') ? { tournaments: [] } : { event: { ...SAMPLE_EVENT, whatsapp_group_url: null, ...event } });
+    renderEditDrawer();
+    await screen.findByDisplayValue('Sunday Board Game Meetup');
+  };
+  const save = () => fireEvent.click(screen.getAllByRole('button', { name: 'Save changes' })[0]);
+
+  it('saves a pasted link', async () => {
+    await open();
+    fireEvent.change(screen.getByLabelText('WhatsApp group link'), { target: { value: `Join my WhatsApp group: ${GROUP}` } });
+    save();
+    // The worker picks the link out of the sentence.
+    await waitFor(() => expect(saves()).toMatchObject([{ whatsapp_group_url: `Join my WhatsApp group: ${GROUP}` }]));
+  });
+
+  it('shows the saved link and can clear it', async () => {
+    await open({ whatsapp_group_url: GROUP });
+    expect(screen.getByLabelText('WhatsApp group link')).toHaveValue(GROUP);
+    fireEvent.change(screen.getByLabelText('WhatsApp group link'), { target: { value: '' } });
+    save();
+    await waitFor(() => expect(saves()).toMatchObject([{ whatsapp_group_url: '' }]));
+  });
+
+  it('explains a link that is not a group, and does not save', async () => {
+    await open();
+    fireEvent.change(screen.getByLabelText('WhatsApp group link'), { target: { value: 'https://wa.me/919606598024' } });
+    save();
+    expect(await screen.findByText(/Use the group’s invite link/)).toBeInTheDocument();
+    expect(saves()).toEqual([]);
+  });
+
+  it('is hidden when a partner takes the bookings', async () => {
+    await open({ externally_managed: true, external_registration_url: 'https://partner.example/register' });
+    expect(screen.queryByLabelText('WhatsApp group link')).not.toBeInTheDocument();
   });
 });

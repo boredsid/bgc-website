@@ -4,6 +4,7 @@ import { getSupabase } from '../supabase';
 import { jsonResponse } from '../validation';
 import { syncCfAccessGroup } from '../guest/cf-access';
 import { normalizeGooglePhotosUrl } from '../google-photos';
+import { readGroupLink } from '../whatsapp-group';
 
 export async function handleListEvents(env: Env): Promise<Response> {
   const supabase = getSupabase(env);
@@ -51,8 +52,16 @@ export async function handleGetEvent(id: string, env: Env, includeGuestAdmins = 
     online = { join_url: details?.join_url ?? null, join_instructions: details?.instructions ?? null };
   }
 
+  // Kept apart for the same reason, and just as easy to wipe by accident.
+  const { data: group, error: groupError } = await supabase
+    .from('event_whatsapp_groups')
+    .select('group_url')
+    .eq('event_id', id)
+    .maybeSingle();
+  if (groupError) return jsonResponse({ error: 'Failed to load the WhatsApp group link' }, 500);
+
   return jsonResponse({
-    event: { ...data, ...online, guest_admins: (guests || []).map((g: { email: string }) => g.email) },
+    event: { ...data, ...online, whatsapp_group_url: group?.group_url ?? null, guest_admins: (guests || []).map((g: { email: string }) => g.email) },
     deletable,
   });
 }
@@ -197,6 +206,46 @@ async function saveOnlineFields(
 
 const LINK_NOT_SAVED = 'The event was saved, but the joining link wasn\'t. Open the event and save it again.';
 
+// ---------------------------------------------------------------------------
+// The event's own WhatsApp group
+//
+// Kept in event_whatsapp_groups, never in `events`, so it only reaches people
+// who are booked. No row means the BGC group.
+// ---------------------------------------------------------------------------
+
+const GROUP_NOT_SAVED = 'The event was saved, but the WhatsApp group link wasn\'t. Open the event and save it again.';
+
+/** `url` is undefined when the request doesn't touch the group. */
+function readGroupField(body: Record<string, unknown>): { url?: string | null } | { error: string } {
+  // A partner takes the bookings, so there is nobody for us to send to a group.
+  if (body.externally_managed === true) return { url: null };
+  if (!('whatsapp_group_url' in body)) return {};
+  const url = readGroupLink(body.whatsapp_group_url);
+  if (url === undefined) {
+    return { error: 'The WhatsApp group link must be the group\'s invite link, starting with https://chat.whatsapp.com/. In WhatsApp, open the group and choose Invite via link.' };
+  }
+  return { url };
+}
+
+async function saveGroup(
+  supabase: ReturnType<typeof getSupabase>,
+  eventId: string,
+  url: string | null | undefined,
+): Promise<boolean> {
+  if (url === undefined) return true;
+  const table = supabase.from('event_whatsapp_groups');
+  const { error } = url === null
+    ? await table.delete().eq('event_id', eventId)
+    : await table.upsert({ event_id: eventId, group_url: url }, { onConflict: 'event_id' });
+  if (error) console.error('[events] WhatsApp group not saved:', error.message);
+  return !error;
+}
+
+function saveWarning(linkSaved: boolean, groupSaved: boolean): { warning?: string } {
+  const warning = [linkSaved ? '' : LINK_NOT_SAVED, groupSaved ? '' : GROUP_NOT_SAVED].filter(Boolean).join(' ');
+  return warning ? { warning } : {};
+}
+
 function normalizeOnlineFields(payload: Partial<Record<EventField, unknown>>): void {
   if (payload.is_online !== true) return;
   payload.venue_area = null;
@@ -283,6 +332,8 @@ export async function handleCreateEvent(
   if (err) return jsonResponse({ error: err }, 400);
   const online = readOnlineFields(body);
   if ('error' in online) return jsonResponse({ error: online.error }, 400);
+  const group = readGroupField(body);
+  if ('error' in group) return jsonResponse({ error: group.error }, 400);
 
   const supabase = getSupabase(env);
   const { data, error } = await supabase
@@ -293,6 +344,8 @@ export async function handleCreateEvent(
   if (error || !data) return jsonResponse({ error: 'Failed to create event' }, 500);
   const linkSaved = payload.is_online !== true
     || await saveOnlineFields(supabase, (data as { id: string }).id, online.fields);
+  // A new event has no group to clear.
+  const groupSaved = !group.url || await saveGroup(supabase, (data as { id: string }).id, group.url);
 
   if (Array.isArray(body.guest_admins) && body.guest_admins.length > 0 && payload.externally_managed !== true) {
     const emails = normalizeEmails(body.guest_admins);
@@ -302,7 +355,7 @@ export async function handleCreateEvent(
     }
   }
 
-  return jsonResponse({ event: data, ...(linkSaved ? {} : { warning: LINK_NOT_SAVED }) }, 201);
+  return jsonResponse({ event: data, ...saveWarning(linkSaved, groupSaved) }, 201);
 }
 
 export async function handleUpdateEvent(
@@ -321,9 +374,11 @@ export async function handleUpdateEvent(
   normalizeOnlineFields(payload);
   const online = readOnlineFields(body);
   if ('error' in online) return jsonResponse({ error: online.error }, 400);
+  const group = readGroupField(body);
+  if ('error' in group) return jsonResponse({ error: group.error }, 400);
   const hasOnline = Object.keys(online.fields).length > 0;
   const hasGuests = 'guest_admins' in body || payload.externally_managed === true;
-  if (Object.keys(payload).length === 0 && !hasGuests && !hasOnline) return jsonResponse({ error: 'No fields to update' }, 400);
+  if (Object.keys(payload).length === 0 && !hasGuests && !hasOnline && group.url === undefined) return jsonResponse({ error: 'No fields to update' }, 400);
 
   const supabase = getSupabase(env);
 
@@ -365,13 +420,14 @@ export async function handleUpdateEvent(
   }
 
   const linkSaved = data?.is_online !== true || await saveOnlineFields(supabase, id, online.fields);
+  const groupSaved = await saveGroup(supabase, id, group.url);
 
   if (hasGuests) {
     await syncEventGuests(supabase, id, normalizeEmails(body.guest_admins), adminEmail);
     ctx.waitUntil(syncCfAccessGroup(env));
   }
 
-  return jsonResponse({ event: data, ...(linkSaved ? {} : { warning: LINK_NOT_SAVED }) });
+  return jsonResponse({ event: data, ...saveWarning(linkSaved, groupSaved) });
 }
 
 /**

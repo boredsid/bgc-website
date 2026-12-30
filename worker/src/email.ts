@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Env } from './index';
 import {
   renderAdminPaymentAlertEmail,
+  bookingIsConfirmed,
   renderBookingSeatsCancelledEmail,
   renderCorporateEnquiryAckEmail,
   renderInstagramAlertEmail,
@@ -30,6 +31,7 @@ import {
   type WaitlistEmailPayload,
 } from './email-templates';
 import { redactEmails, sendViaResend } from './resend';
+import { bookingGroupForRegistration } from './whatsapp-group';
 
 export interface EmailDeliveryResult {
   ok: boolean;
@@ -114,8 +116,8 @@ export async function sendEventRegistrationEmail(
 }
 
 /**
- * Sends a registration confirmation email and records the outcome
- * (`sent` / `failed`, timestamp, and redacted error) on the registration row.
+ * Sends a registration confirmation email, with the WhatsApp group once the
+ * booking is confirmed, and records the outcome (`sent` / `failed`, timestamp, and redacted error) on the registration row.
  * Never throws so it is safe inside `ctx.waitUntil`.
  */
 export async function sendEventRegistrationEmailTracked(
@@ -126,7 +128,10 @@ export async function sendEventRegistrationEmailTracked(
 ): Promise<EmailDeliveryResult> {
   let result: EmailDeliveryResult;
   try {
-    result = await deliver('event_registration', () => renderEventRegistrationEmail(payload), env);
+    const group = bookingIsConfirmed(payload)
+      ? await bookingGroupForRegistration(supabase, env, registrationId)
+      : null;
+    result = await deliver('event_registration', () => renderEventRegistrationEmail({ ...payload, whatsapp_group: group }), env);
   } catch (err) {
     console.error('[email] send error', err);
     const reason = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
