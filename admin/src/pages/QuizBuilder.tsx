@@ -198,14 +198,14 @@ export default function QuizBuilder() {
               <Link to={`/events/quizzes/${id}/details`} className="text-[15px] font-semibold underline underline-offset-4">Change</Link>
             </div>
             <p className="sg text-[18px] font-bold">{quiz.theme ?? 'No theme yet'}</p>
-            <p className="text-[15px] text-[#5E574C]">{LOOKS.find((l) => l.key === quiz.look)!.label} look. {quiz.play_as === 'teams' ? 'Played in teams' : 'Everyone for themselves'}</p>
+            <p className="text-[15px] text-[#5E574C]">{LOOKS.find((l) => l.key === quiz.look)!.label} look</p>
           </div>
 
           {rounds.length > 1 && (
             <div className={cn('p-4 space-y-3', heavy ? 'fr-card-needs' : 'fr-card')}>
               <div>
                 <h2 className="text-[15px] font-semibold">{heavy ? `${nameOf(heavy)} would decide the night` : 'How the points spread'}</h2>
-                <p className="text-[14px] text-[#5E574C]">Up for grabs for each {quiz.play_as === 'teams' ? 'team' : 'person'}, if {PLAYERS} play.</p>
+                <p className="text-[14px] text-[#5E574C]">Up for grabs for each player or team, if there are {PLAYERS}.</p>
               </div>
               {rounds.map((r, i) => (
                 <div key={r.id} className="space-y-1">

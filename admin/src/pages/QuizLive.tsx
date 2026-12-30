@@ -4,7 +4,7 @@ import { ArrowLeft, Check, Copy, MonitorUp, MoreHorizontal, Smartphone, Undo2 } 
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { MODE_ICONS } from '@/components/quizzes/AddRoundDialog';
 import { BigButton, Disc, Judge, Key, Marking, NextInLine, names, playingNow, ScoresDialog, SomeoneElse, type Send } from '@/components/quizzes/HostParts';
-import { BoardPicker, HostPuzzle, PeopleList, TieCard, WagerForm } from '@/components/quizzes/HostTeams';
+import { BoardPicker, HostPuzzle, TieCard, WagerForm } from '@/components/quizzes/HostTeams';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
@@ -72,7 +72,7 @@ function Host({ view, pass, offline, back, send, countdown }: { view: HostView; 
   const [ending, setEnding] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
   const { phase, round, question, stage, primary, board } = view;
-  const everyone = view.teams_on ? view.teams.reduce((n, t) => n + t.members.length, 0) + view.waiting.length : view.teams.length;
+  const everyone = view.teams.reduce((n, t) => n + t.members.length, 0);
   useEffect(() => setPicked(null), [board?.left, phase]);
   const square = board?.columns.flatMap((c) => c.squares.map((s) => s && { ...s, label: `${c.name} for ${s.value}` })).find((s) => s?.id === picked) ?? null;
   const showSquare = () => { if (square) send({ type: 'pick', step: view.step, question: square.id }); };
@@ -150,7 +150,7 @@ function Host({ view, pass, offline, back, send, countdown }: { view: HostView; 
         <div className="h-full flex flex-col min-h-0">
           <main className="flex-1 min-h-0 overflow-y-auto px-4 lg:px-7 py-4 lg:py-6">
             <div className="max-w-[720px] mx-auto space-y-3.5">
-              <Now view={view} send={send} countdown={countdown} openScreen={openScreen} picked={picked} onPick={setPicked} />
+              <Now view={view} send={send} countdown={countdown} openScreen={openScreen} openScores={() => setScores(true)} picked={picked} onPick={setPicked} />
             </div>
           </main>
           <footer className="bg-white border-t border-[#E8DECF] px-4 lg:px-7 pt-3" style={{ paddingBottom: 'max(12px, env(safe-area-inset-bottom))' }}>
@@ -202,11 +202,13 @@ function Host({ view, pass, offline, back, send, countdown }: { view: HostView; 
 const items = (r: HostView['run_sheet'][number]) => `${r.questions} ${r.type === 'clue_board' ? (r.questions === 1 ? 'clue' : 'clues') : r.questions === 1 ? 'question' : 'questions'}`;
 
 /** What the host needs to read or decide at this moment. */
-function Now({ view, send, countdown, openScreen, picked, onPick }: { view: HostView; send: Send; countdown: React.ReactNode; openScreen: () => void; picked: string | null; onPick: (id: string) => void }) {
+function Now({ view, send, countdown, openScreen, openScores, picked, onPick }: { view: HostView; send: Send; countdown: React.ReactNode; openScreen: () => void; openScores: () => void; picked: string | null; onPick: (id: string) => void }) {
   const { phase, round, question, answer, stage } = view;
 
   if (phase === 'lobby') {
     const first = view.run_sheet[0];
+    const teams = view.teams.filter((t) => t.piece !== null);
+    const alone = view.teams.filter((t) => t.piece === null);
     return (
       <>
         <h2 className="sg text-[27px] font-bold leading-tight">{view.teams.length ? 'Ready when you are' : 'Waiting for people'}</h2>
@@ -218,10 +220,10 @@ function Now({ view, send, countdown, openScreen, picked, onPick }: { view: Host
         )}
         <Button variant="outline" className="w-full min-h-[50px]" onClick={openScreen}><MonitorUp />Open the big screen</Button>
         <div className="fr-card p-4">
-          <p className="sg text-[20px] font-bold" role="status">{view.people === 0 && view.teams.length === 0 ? 'Nobody in yet' : `${view.teams_on ? view.people : view.teams.length} ${(view.teams_on ? view.people : view.teams.length) === 1 ? 'person' : 'people'} in${view.teams_on ? `, ${view.teams.length} ${view.teams.length === 1 ? 'team' : 'teams'}` : ''}`}</p>
-          {view.teams_on && view.teams.map((t) => <div key={t.id} className="flex items-center gap-3 mt-2.5"><Disc team={t} size={30} /><div className="min-w-0"><p className="text-[16px] font-semibold truncate">{t.name}</p><p className="text-[14px] text-[#5E574C] truncate">{t.members.map((m) => m.name).join(', ')}</p></div></div>)}
-          {view.waiting.length > 0 && <div className="mt-4 pt-3 border-t border-[#E8DECF] space-y-2"><p className="text-[15px] font-semibold text-[#5E574C]">Still picking a team</p><PeopleList people={view.waiting} on={null} view={view} send={send} /></div>}
-          {!view.teams_on && view.teams.length > 0 && <div className="flex flex-wrap gap-x-4 gap-y-2 mt-2.5">{view.teams.map((t) => <span key={t.id} className={cn('inline-flex items-center gap-1.5 text-[15px]', !t.online && 'text-[#5E574C]')}><Disc team={t} size={26} />{t.name}</span>)}</div>}
+          <p className="sg text-[20px] font-bold" role="status">{!view.teams.length ? 'Nobody in yet' : `${view.people} ${view.people === 1 ? 'person' : 'people'} in${teams.length ? `, ${teams.length} ${teams.length === 1 ? 'team' : 'teams'}` : ''}`}</p>
+          {teams.map((t) => <div key={t.id} className="flex items-center gap-3 mt-2.5"><Disc team={t} size={30} /><div className="min-w-0"><p className="text-[16px] font-semibold truncate">{t.name}</p><p className="text-[14px] text-[#5E574C] truncate">{t.members.map((m) => m.name).join(', ')}</p></div></div>)}
+          {alone.length > 0 && <div className={cn('flex flex-wrap gap-x-4 gap-y-2', teams.length ? 'mt-4' : 'mt-2.5')}>{alone.map((t) => <span key={t.id} className={cn('inline-flex items-center gap-1.5 text-[15px]', !t.online && 'text-[#5E574C]')}><Disc team={t} size={26} />{t.name}</span>)}</div>}
+          <p className="text-[15px] text-[#5E574C] mt-3">Friends make a team by joining each other on their phones. You can move people too: tap <button type="button" className="font-semibold underline underline-offset-4 cursor-pointer" onClick={openScores}>People and scores</button>.</p>
         </div>
         {first && <div className="fr-card p-4"><p className="text-[15px] font-semibold text-[#5E574C]">First up</p><p className="sg text-[20px] font-bold">{first.label}</p><p className="text-[15px] text-[#5E574C]">{items(first)}</p></div>}
         <label className="flex items-center justify-between gap-4 py-1">

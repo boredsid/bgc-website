@@ -107,7 +107,8 @@ export function NumberLine({ view }: { view: ScreenView }) {
   const at = xs[spots.findIndex((s) => !s.guess)];
   const flag = `${show(answer)}${question!.unit ? ` ${question!.unit}` : ''}`;
   const edge = at > LINE - 260 ? { right: LINE - at - 5 } : at < 260 ? { left: at - 5 } : { left: at, transform: 'translateX(-50%)' };
-  const best = near.filter((g) => g.right).flatMap((g) => g.teams).map((id) => teamOf(view, id)?.name ?? '').filter(Boolean);
+  const closest = near.filter((g) => g.right).flatMap((g) => g.teams).map((id) => teamOf(view, id)).filter((t): t is TeamView => !!t);
+  const best = closest.map((t) => t.name);
   const out = away[0];
   return (
     <>
@@ -128,7 +129,7 @@ export function NumberLine({ view }: { view: ScreenView }) {
       </div>
       <p style={{ fontSize: 34, fontWeight: 700, lineHeight: 1.2 }}>
         {!best.length ? 'Nobody guessed'
-          : `${out === 0 ? 'Spot on' : `${show(out)}${question!.unit ? ` ${question!.unit}` : ''} out`}. ${best.length > 3 ? `${best.length} got closest` : `${list(best)} ${best.length > 1 || view.teams_on ? 'are' : 'is'} closest`}${view.tie || !view.reveal!.scored.length ? '' : `, for ${points(view.reveal!.scored[0].points)}${best.length > 1 ? ' each' : ''}`}`}
+          : `${out === 0 ? 'Spot on' : `${show(out)}${question!.unit ? ` ${question!.unit}` : ''} out`}. ${best.length > 3 ? `${best.length} got closest` : `${list(best)} ${best.length > 1 || closest[0].piece !== null ? 'are' : 'is'} closest`}${view.tie || !view.reveal!.scored.length ? '' : `, for ${points(view.reveal!.scored[0].points)}${best.length > 1 ? ' each' : ''}`}`}
       </p>
       {reveal!.note && <p style={{ fontSize: 26, fontWeight: 500, lineHeight: 1.25 }}>{reveal!.note}</p>}
     </>

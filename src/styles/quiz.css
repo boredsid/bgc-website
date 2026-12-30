@@ -42,6 +42,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 4px solid 
 .btn.hot { background: var(--orange); box-shadow: 3px 3px 0 var(--ink); }
 .btn.hot:active { transform: translate(3px, 3px); box-shadow: none; }
 .btn:disabled { border-style: dashed; border-color: #8F887D; background: transparent; color: #6E685F; box-shadow: none; cursor: default; }
+.link { min-height: 48px; width: 100%; border: 0; background: none; font: 600 16px Inter, sans-serif; color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
 .field { min-height: 60px; width: 100%; border: 2.5px solid var(--ink); border-radius: 14px; background: var(--paper); color: var(--ink); padding: 0 16px; font: 600 20px Inter, sans-serif; }
 .field.big { min-height: 66px; font-size: 24px; }
 .opt { width: 100%; min-height: 70px; border-radius: 16px; border: 2.5px solid var(--ink); background: var(--paper); display: flex; align-items: center; gap: 14px; padding: 10px 14px; text-align: left; font: 700 21px/1.2 'Space Grotesk', sans-serif; touch-action: manipulation; overflow-wrap: anywhere; }

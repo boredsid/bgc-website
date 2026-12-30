@@ -58,7 +58,7 @@ So "free text" can be typed by everyone or said out loud, with the same question
 
 | # | Decision | Answer |
 |---|---|---|
-| D1 | Teams or individuals? | Set per quiz. Everyone on a team can use a phone, but the team sends one answer |
+| D1 | Teams or individuals? | Both, in the same quiz, with nothing to set (changed 2026-12-30). Everyone starts on their own. When somebody joins them, they're a team. Everyone on a team can use a phone, but the team sends one answer |
 | D2 | How do people join? | A four-letter code or a QR code, then a name. No login, no phone number |
 | D3 | Are players matched to bookings? | No. It's faster, and it lets in plus-ones and walk-ins |
 | D4 | Theme | A name, a look (four to start with) and an optional cover picture |
@@ -123,7 +123,7 @@ Each running quiz gets one **room**: a Cloudflare Durable Object inside the exis
 
 | Table | Holds |
 |---|---|
-| `quizzes` | Name, event (optional, set to null if the event is deleted), theme name, look, cover, teams or solo, status, `is_public` |
+| `quizzes` | Name, event (optional, set to null if the event is deleted), theme name, look, cover, status, `is_public` |
 | `quiz_rounds` | Order, type, how people answer, points and timing (JSONB, checked per type) |
 | `quiz_questions` | Order, question, answer, also accept, picture or sound, host note, and type-specific parts (options, clues, wall groups, board square) in JSONB |
 | `quiz_sessions` | One row per real run: join code, round names, how many played, started, ended |
@@ -180,8 +180,10 @@ Room, join, reconnect, big screen, host controls (phone and laptop), solo play. 
 **Phase 2: in person (built)**
 Teams and pieces, the score track, Clue board, Find the link, What comes fourth?, Missing vowels, Nearest number and ties. Settled while building:
 
-- A new quiz starts as solo for an online event and as teams for one in person. The admin can change it.
-- Up to 24 teams. After eight, the same pieces come back in other colours.
+- Nobody chooses solo or teams. After typing a name you're in, on your own. "Join a friend" on the phone puts you with someone, and the two of you are "Team Priya", with a playing piece, until one of you renames it. A team that comes down to one person before the start goes back to being that person.
+- Sides are fixed once the quiz starts. The host can still move anyone, and late arrivals can still find their friends until they've scored. Points never move with a person.
+- After eight teams, the same pieces come back in other colours.
+- With more than 24 sides, the scores show as a list instead of on the track.
 - The team that's behind picks first on a clue board. If several are level, one is picked at random, and the host can change it.
 - A secret wager can be anything from 1 to the team's score, or to the biggest square if that's more. Only that team answers.
 - Clues move on by themselves when the time is up, or when the host says so. Once every team is in, the round stops there.

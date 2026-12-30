@@ -7,7 +7,6 @@ export type RoundType = 'multiple_choice' | 'open' | 'clue_board' | 'link' | 'se
 /** How people answer. Kept apart from the type, so one can change without the other. */
 export type AnswerMode = 'phones' | 'buzz' | 'aloud';
 export type QuizLook = 'felt' | 'lights_down' | 'sunset' | 'daylight';
-export type PlayAs = 'solo' | 'teams';
 
 export interface RoundConfig {
   points_right: number;
@@ -66,7 +65,6 @@ export interface QuizContent {
   name: string;
   theme: string | null;
   look: QuizLook;
-  play_as: PlayAs;
   question_on_phones: boolean;
   tie_break: TieBreak | null;
   rounds: QuizRound[];
@@ -121,7 +119,6 @@ export const PIECE_COLOURS = ['#F47B20', '#FFFFFF', '#FFD166', '#C3A6FF', '#4ECD
 export const MAX_OPTIONS = 6;
 export const MAX_QUESTIONS = 60;
 export const MAX_ROUNDS = 20;
-export const MAX_TEAMS = 24;
 export const MAX_TEAM_NAME = 28;
 export const MAX_CLUE = 80;
 export const MAX_SUBJECT = 32;
@@ -270,7 +267,7 @@ export interface TeamView {
   name: string;
   /** Index into the eight piece colours. */
   colour: number;
-  /** Index into the eight playing pieces. Null when people play for themselves. */
+  /** Index into the eight playing pieces. Null for someone playing on their own. */
   piece: number | null;
   score: number;
   /** Ties share a place: 1, 1, 3. */
@@ -342,6 +339,7 @@ interface BaseView {
   stage: Stage | null;
   quiz: { name: string; theme: string | null; look: QuizLook };
   practice: boolean;
+  /** Somebody has joined somebody else, so there's at least one team. */
   teams_on: boolean;
   /** Playing the tie-break, with only these teams. */
   tie: string[] | null;
@@ -362,7 +360,7 @@ export interface ScreenView extends BaseView {
   code: string;
   /** Best first. */
   teams: TeamView[];
-  /** Everyone's names, by team, for the lobby and the winners. */
+  /** Who is on each team, for the lobby and the winners. People on their own aren't in it. */
   members: Record<string, string[]>;
   people: number;
   /** Teams whose answer is locked in. */
@@ -377,7 +375,12 @@ export interface ScreenView extends BaseView {
 export interface PlayerView extends BaseView {
   role: 'player';
   code: string;
+  /** `members` is everyone else on the team, so it's empty for someone on their own. */
   me: { player: string; name: string; team: TeamView; members: string[]; tied_with: number; teams: number };
+  /** They may still join somebody. */
+  can_join: boolean;
+  /** Everyone they could join, only while they're looking at the list. */
+  others: Array<{ id: string; name: string; colour: number; piece: number | null; members: string[] }> | null;
   /** What this team has picked or typed so far. `by` is the teammate who did it, or null if it was you. */
   answer: { text: string; option: number | null; locked: boolean; by: string | null; worth: number | null } | null;
   /** `by` is the teammate who pressed, or null if it was you. */
@@ -386,16 +389,6 @@ export interface PlayerView extends BaseView {
   /** Null while there's nothing to pick. */
   picking: { you: boolean; name: string } | null;
   reveal: { answer: string; option: number | null; right: boolean | null; points: number; nearest: string | null } | null;
-}
-
-/** Someone who has joined a team quiz and still has to pick a team. */
-export interface PickerView {
-  role: 'picker';
-  code: string;
-  name: string;
-  quiz: { name: string; look: QuizLook };
-  teams: Array<{ id: string; name: string; colour: number; piece: number | null; members: string[] }>;
-  can_start: boolean;
 }
 
 export interface MarkGroup {
@@ -418,8 +411,6 @@ export interface HostView extends BaseView {
   answer: { text: string; accept: string[]; note: string | null } | null;
   coming_up: string | null;
   teams: Array<TeamView & { online: boolean; bot: boolean; members: Array<{ id: string; name: string; online: boolean }> }>;
-  /** People in a team quiz who haven't picked a team. */
-  waiting: Array<{ id: string; name: string }>;
   people: number;
   locked: string[];
   groups: MarkGroup[];
@@ -438,7 +429,7 @@ export interface HostView extends BaseView {
   max_wager: number | null;
 }
 
-export type RoomView = ScreenView | PlayerView | PickerView | HostView;
+export type RoomView = ScreenView | PlayerView | HostView;
 
 export type HostAction =
   | { type: 'next'; step: number }
@@ -456,7 +447,8 @@ export type HostAction =
   | { type: 'latecomers'; on: boolean }
   | { type: 'remove'; team: string }
   | { type: 'remove_player'; player: string }
-  | { type: 'move'; player: string; team: string }
+  /** To another side, or null for one of their own. */
+  | { type: 'move'; player: string; team: string | null }
   | { type: 'rename'; team: string; name: string }
   /** Clue board: open a square. */
   | { type: 'pick'; step: number; question: string }
@@ -470,9 +462,12 @@ export type HostAction =
 
 export type ClientMessage =
   | { type: 'join'; token: string; name: string }
+  /** Start or stop looking at who there is to join. */
+  | { type: 'browse'; on: boolean }
+  /** Join someone, or their team. */
   | { type: 'team'; team: string }
-  | { type: 'new_team'; name: string }
   | { type: 'leave_team' }
+  | { type: 'name_team'; name: string }
   | { type: 'screen'; key: string }
   | { type: 'host'; ticket: string }
   /** `echo` is the room time from the pong this one answers, so the room can time the trip. */

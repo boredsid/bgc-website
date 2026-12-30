@@ -11,7 +11,7 @@ export function testContent(): QuizContent {
     config: { points_right: 10, points_wrong: 0, seconds: 30, speed_bonus: false }, ...o,
   });
   return {
-    id: 'quiz', name: 'Side Quest', theme: 'Useless trivia', look: 'felt', play_as: 'solo', question_on_phones: true, tie_break: null,
+    id: 'quiz', name: 'Side Quest', theme: 'Useless trivia', look: 'felt', question_on_phones: true, tie_break: null,
     rounds: [
       round({ type: 'multiple_choice', config: { points_right: 10, points_wrong: 0, seconds: 20, speed_bonus: false }, questions: [
         q({ prompt: 'How many train cars?', answer: 'Forty-five', data: { options: ['Forty', 'Forty-five', 'Fifty'], correct: 1 }, note: 'SECRET-NOTE-1' }),
@@ -40,7 +40,7 @@ export function teamContent(): QuizContent {
   const base = { points_right: 10, points_wrong: 0, seconds: 20, speed_bonus: false };
   const round = (o: Partial<QuizRound>): QuizRound => ({ id: `r${n}`, type: 'open', answer_mode: 'phones', title: null, questions: [], config: base, ...o });
   return {
-    id: 'team-quiz', name: 'BGC Quiz Night', theme: null, look: 'felt', play_as: 'teams', question_on_phones: true,
+    id: 'team-quiz', name: 'BGC Quiz Night', theme: null, look: 'felt', question_on_phones: true,
     tie_break: { prompt: 'How many tiles in Azul?', answer: '100', unit: 'tiles' },
     rounds: [
       round({

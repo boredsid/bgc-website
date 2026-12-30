@@ -2,18 +2,20 @@
 // nearest number and tie-breaks.
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
-  answering, buzz, createRoom, hostAction, join, joinTeam, leaveTeam, nextWake, playing, primaryAction, ranking, results, scores, startTeam, submit,
+  answering, buzz, createRoom, hasTeams, hostAction, join, joinSide, leaveTeam, nameTeam, nextWake, primaryAction, ranking, results, scores, submit,
   tick, tieToBreak, upgradeRoom, type Player, type RoomState,
 } from './engine';
 import { questionProblem, readNumber, readyQuestions, roundProblem, vowelPuzzle, type HostAction, type QuizContent } from './protocol';
 import { teamContent, testContent } from './test-content';
-import { frame, pickerView, playerView, screenView } from './views';
+import { frame, hostView, playerView, screenView } from './views';
 
 let content: QuizContent;
 let room: RoomState;
 let now: number;
 const people: Record<string, Player> = {};
-const team = (name: string) => people[name].team!;
+const team = (name: string) => people[name].team;
+const sides = () => room.teams.map((t) => [t.name, room.players.filter((p) => p.team === t.id).map((p) => p.name)]);
+const view = (name: string, browsing = false) => playerView(frame(room, content), people[name], browsing);
 
 const host = (action: Omit<HostAction, 'step'> & Record<string, unknown>) => hostAction(room, content, { step: room.step, ...action } as HostAction, now);
 const ok = (r: unknown) => expect(r).toEqual({ ok: true });
@@ -41,103 +43,165 @@ beforeEach(() => {
   content = teamContent();
   room = createRoom(content, { kind: 'live', code: 'KLMT' });
   now = 1_000_000;
-  // Priya and Kabir, Zoya and Dev, Meera on her own.
+  // Two teams of two, and Meera on her own.
   ['Priya', 'Kabir', 'Zoya', 'Dev', 'Meera'].forEach(enter);
-  ok(startTeam(room, people.Priya, 'Meeple People'));
-  ok(joinTeam(room, people.Kabir, team('Priya')));
-  ok(startTeam(room, people.Zoya, 'Roll Models'));
-  ok(joinTeam(room, people.Dev, team('Zoya')));
-  ok(startTeam(room, people.Meera, 'The Robbers'));
+  ok(joinSide(room, people.Kabir, team('Priya')));
+  ok(nameTeam(room, people.Priya, 'Meeple People'));
+  ok(joinSide(room, people.Dev, team('Zoya')));
+  ok(nameTeam(room, people.Dev, 'Roll Models'));
 });
 
-describe('teams', () => {
-  it('starts people without one, and shows them who is where', () => {
-    const late = enter('Late');
-    expect(late.team).toBeNull();
-    expect(pickerView(frame(room, content), late)).toMatchObject({
-      role: 'picker', name: 'Late', can_start: true,
-      teams: [{ name: 'Meeple People', members: ['Priya', 'Kabir'] }, { name: 'Roll Models' }, { name: 'The Robbers', members: ['Meera'] }],
-    });
-  });
-  it('gives each team its own piece, and never the same look twice', () => {
-    expect(room.teams.map((t) => t.piece)).toEqual([0, 1, 2]);
-    for (let i = 0; i < 21; i++) { enter(`X${i}`); ok(startTeam(room, people[`X${i}`], `Team ${i}`)); }
-    expect(room.teams).toHaveLength(24);
-    expect(new Set(room.teams.map((t) => `${t.piece}/${t.colour}`)).size).toBe(24);
-    enter('Extra');
-    expect(startTeam(room, people.Extra, 'One more')).toMatchObject({ ok: false });
-  });
-  it('refuses a name that is taken, or empty', () => {
-    enter('Late');
-    expect(startTeam(room, people.Late, ' roll  models ')).toMatchObject({ ok: false, message: expect.stringContaining('already a team') });
-    expect(startTeam(room, people.Late, '  ')).toMatchObject({ ok: false });
-    expect(joinTeam(room, people.Late, 'nope')).toMatchObject({ ok: false });
-  });
-  it('lets people change team until it starts, and clears away empty teams', () => {
-    ok(joinTeam(room, people.Meera, team('Priya')));
-    expect(room.teams.map((t) => t.name)).toEqual(['Meeple People', 'Roll Models']);
-    ok(leaveTeam(room, people.Meera));
-    expect(people.Meera.team).toBeNull();
-    ok(joinTeam(room, people.Meera, team('Zoya')));
-    next();
-    expect(joinTeam(room, people.Meera, team('Priya'))).toMatchObject({ ok: false });
-    ok(host({ type: 'move', player: people.Meera.id, team: team('Priya') }));
-    expect(team('Meera')).toBe(team('Priya'));
-  });
-  it('lets a latecomer pick a team, or start one, after the start', () => {
-    next();
-    enter('Late');
-    ok(startTeam(room, people.Late, 'Better Late'));
-    expect(score('Late')).toBe(0);
-  });
-  it('sends a removed team back to picking, and keeps out a removed person', () => {
-    ok(host({ type: 'remove', team: team('Priya') }));
-    expect([people.Priya.team, people.Kabir.team, room.teams.length]).toEqual([null, null, 2]);
-    ok(host({ type: 'remove_player', player: people.Kabir.id }));
-    expect(join(room, 'token-Kabir', 'Kabir')).toEqual({ refused: 'removed' });
-    expect(join(room, 'token-Priya', 'Priya')).toHaveProperty('player');
-  });
-  it('renames a team, but not to a name in use', () => {
-    ok(host({ type: 'rename', team: team('Zoya'), name: 'Dice Dice Baby' }));
-    expect(room.teams[1].name).toBe('Dice Dice Baby');
-    expect(host({ type: 'rename', team: team('Zoya'), name: 'the robbers' })).toMatchObject({ ok: false });
-  });
-  it("can't start until somebody is on a team", () => {
+describe('solo until somebody joins', () => {
+  it('starts everyone on their own, with nothing to choose', () => {
     room = createRoom(content, { kind: 'live', code: 'KLMT' });
-    enter('Priya');
-    expect(host({ type: 'next' })).toEqual({ ok: false, message: 'Nobody is on a team yet.' });
+    enter('Priya'); enter('Kabir');
+    expect(sides()).toEqual([['Priya', ['Priya']], ['Kabir', ['Kabir']]]);
+    expect(hasTeams(room)).toBe(false);
+    expect(view('Priya')).toMatchObject({ teams_on: false, can_join: true, others: null, me: { team: { name: 'Priya', piece: null }, members: [] } });
+    next();
+    expect(room.phase).toBe('round_intro');
   });
-  it('never waits for a team with nobody on it', () => {
-    goto(1); next(); next();
+  it('makes a team, with a piece and a name, when one joins another', () => {
+    room = createRoom(content, { kind: 'live', code: 'KLMT' });
+    ['Priya', 'Kabir', 'Zoya'].forEach(enter);
+    ok(joinSide(room, people.Priya, team('Kabir')));
+    // Named after the person who was joined, not whoever came first.
+    expect(sides()).toEqual([['Team Kabir', ['Priya', 'Kabir']], ['Zoya', ['Zoya']]]);
+    expect(view('Kabir').me).toMatchObject({ team: { name: 'Team Kabir', piece: 0 }, members: ['Priya'] });
+    expect(view('Zoya')).toMatchObject({ teams_on: true, me: { team: { piece: null } } });
+    ok(joinSide(room, people.Zoya, team('Kabir')));
+    expect(sides()).toEqual([['Team Kabir', ['Priya', 'Kabir', 'Zoya']]]);
+  });
+  it('lists who there is to join only while someone is looking', () => {
+    expect(view('Meera').others).toBeNull();
+    expect(view('Meera', true).others).toMatchObject([{ name: 'Meeple People', piece: 0, members: ['Priya', 'Kabir'] }, { name: 'Roll Models', members: ['Zoya', 'Dev'] }]);
+    expect(view('Priya', true).others!.map((o) => o.name)).toEqual(['Roll Models', 'Meera']);
+  });
+  it('goes back to solo when a team comes down to one', () => {
+    ok(leaveTeam(room, people.Priya));
+    expect(sides()).toEqual([['Kabir', ['Kabir']], ['Roll Models', ['Zoya', 'Dev']], ['Meera', ['Meera']], ['Priya', ['Priya']]]);
+    expect(view('Kabir').me.team.piece).toBeNull();
+    ok(leaveTeam(room, people.Priya)); // already on their own
+    expect(room.teams).toHaveLength(4);
+  });
+  it('renames an unnamed team after whoever is left, and leaves a chosen name alone', () => {
+    ok(joinSide(room, people.Meera, team('Zoya')));
+    ok(leaveTeam(room, people.Zoya));
+    expect(sides()).toContainEqual(['Roll Models', ['Dev', 'Meera']]);
+    room = createRoom(content, { kind: 'live', code: 'KLMT' });
+    ['Priya', 'Kabir', 'Zoya'].forEach(enter);
+    ok(joinSide(room, people.Kabir, team('Priya'))); ok(joinSide(room, people.Zoya, team('Priya')));
+    ok(leaveTeam(room, people.Priya));
+    expect(sides()).toEqual([['Team Kabir', ['Kabir', 'Zoya']], ['Priya', ['Priya']]]);
+  });
+  it('lets anyone on a team name it, but not with a name in use', () => {
+    ok(nameTeam(room, people.Kabir, '  Dice   Dice Baby '));
+    expect(view('Priya').me.team.name).toBe('Dice Dice Baby');
+    for (const bad of ['roll models', 'MEERA', 'zoya', '  ']) expect(nameTeam(room, people.Kabir, bad)).toMatchObject({ ok: false });
+    expect(nameTeam(room, people.Meera, 'Just me')).toMatchObject({ ok: false });
+    next();
+    expect(nameTeam(room, people.Kabir, 'Too late')).toMatchObject({ ok: false });
+  });
+  it('gives no two teams the same look, however many there are', () => {
+    room = createRoom(content, { kind: 'live', code: 'KLMT' });
+    for (let i = 0; i < 100; i++) { enter(`A${i}`); enter(`B${i}`); ok(joinSide(room, people[`B${i}`], team(`A${i}`))); }
+    const looks = room.teams.map((t) => `${t.piece}/${t.colour}`);
+    expect(new Set(looks.slice(0, 64)).size).toBe(64);
+    expect(room.teams).toHaveLength(100);
+  });
+  it('fixes sides at the start, except for late arrivals looking for their friends', () => {
+    next();
+    expect(joinSide(room, people.Meera, team('Priya'))).toMatchObject({ ok: false });
+    expect(leaveTeam(room, people.Kabir)).toMatchObject({ ok: false });
+    enter('Late');
+    expect([view('Late').can_join, view('Meera').can_join]).toEqual([true, false]);
+    ok(joinSide(room, people.Late, team('Priya')));
+    expect(sides()[0]).toEqual(['Meeple People', ['Priya', 'Kabir', 'Late']]);
+    expect(view('Late').can_join).toBe(false);
+  });
+  it("doesn't let a late arrival answer alone and then join, or bring points along", () => {
+    goto(4); next(); next();
+    enter('Late');
+    type('Late', '828');
+    expect(joinSide(room, people.Late, team('Priya'))).toMatchObject({ ok: false, message: expect.stringContaining("when it's over") });
+    next(); next();
+    expect(score('Late')).toBe(10);
+    expect(view('Late').can_join).toBe(false);
+  });
+  it('lets the host move anyone, at any time', () => {
+    next();
+    ok(host({ type: 'adjust', team: team('Meera'), points: 20 }));
     ok(host({ type: 'move', player: people.Meera.id, team: team('Priya') }));
-    expect(playing(room).map((t) => t.name)).toEqual(['Meeple People', 'Roll Models']);
-    type('Priya', 'x'); type('Zoya', 'x');
-    expect(label()).toBe('Close answers');
+    expect(sides()).toEqual([['Meeple People', ['Priya', 'Kabir', 'Meera']], ['Roll Models', ['Zoya', 'Dev']]]);
+    expect(score('Priya')).toBe(0); // her own points don't come along
+    ok(host({ type: 'move', player: people.Dev.id, team: null }));
+    // Under way, a team that's down to one keeps its name and piece.
+    expect(sides()).toEqual([['Meeple People', ['Priya', 'Kabir', 'Meera']], ['Roll Models', ['Zoya']], ['Dev', ['Dev']]]);
+    ok(host({ type: 'move', player: people.Dev.id, team: null }));
+    expect(room.teams).toHaveLength(3);
   });
-  it('sends one answer per team, and says whose it is', () => {
+  it('makes a new team of two people the host puts together after the start', () => {
+    next();
+    enter('Late');
+    ok(host({ type: 'move', player: people.Late.id, team: team('Meera') }));
+    expect(view('Meera').me).toMatchObject({ team: { name: 'Team Meera', piece: 2 }, members: ['Late'] });
+  });
+  it('takes out one person, or everyone on a side', () => {
+    ok(host({ type: 'remove_player', player: people.Kabir.id }));
+    expect(sides()[0]).toEqual(['Priya', ['Priya']]);
+    ok(host({ type: 'remove', team: team('Zoya') }));
+    expect(sides()).toEqual([['Priya', ['Priya']], ['Meera', ['Meera']]]);
+    for (const gone of ['Kabir', 'Zoya', 'Dev']) expect(join(room, `token-${gone}`, gone)).toEqual({ refused: 'removed' });
+    ok(host({ type: 'remove_player', player: people.Meera.id }));
+    expect(room.teams).toHaveLength(1);
+  });
+  it('renames a person or a team from the host controls', () => {
+    ok(host({ type: 'rename', team: team('Meera'), name: 'Mira' }));
+    expect(people.Meera.name).toBe('Mira');
+    ok(host({ type: 'rename', team: team('Zoya'), name: 'Dice Dice Baby' }));
+    expect(people.Zoya.name).toBe('Zoya');
+    expect(host({ type: 'rename', team: team('Zoya'), name: 'mira' })).toMatchObject({ ok: false });
+  });
+  it('passes the floor on when the only person on a side is moved away', () => {
+    goto(3); next(); next();
+    press('Meera'); now += 10; press('Zoya'); wait(300);
+    expect(answering(room)).toBe(team('Meera'));
+    ok(host({ type: 'move', player: people.Meera.id, team: team('Priya') }));
+    expect(answering(room)).toBe(team('Zoya'));
+    expect(score('Priya')).toBe(0);
+  });
+  it('sends one answer per side, and says whose it is', () => {
     goto(1); next(); next();
     expect(type('Priya', 'Games', false)).toBe(true);
     expect(type('Kabir', 'Spiel winners', false)).toBe(true);
-    const f = frame(room, content);
-    expect(playerView(f, people.Priya).answer).toMatchObject({ text: 'Spiel winners', by: 'Kabir', locked: false });
-    expect(playerView(f, people.Kabir).answer).toMatchObject({ by: null });
-    expect(playerView(f, people.Zoya).answer).toBeNull();
+    expect(view('Priya').answer).toMatchObject({ text: 'Spiel winners', by: 'Kabir', locked: false });
+    expect(view('Kabir').answer).toMatchObject({ by: null });
+    expect(view('Zoya').answer).toBeNull();
     expect(type('Priya', 'Spiel des Jahres winners')).toBe(true);
     expect(type('Kabir', 'Changed my mind')).toBe(false);
+    type('Meera', 'Alone'); type('Dev', 'x');
+    expect(label()).toBe('Close answers');
+    expect(view('Meera').answer).toMatchObject({ by: null });
   });
-  it('lets a whole team buzz, once', () => {
+  it('lets a whole team buzz, once, and says who did', () => {
     goto(3); next(); next();
-    expect([press('Kabir'), press('Priya'), press('Zoya')]).toEqual([true, false, true]);
+    expect([press('Kabir'), press('Priya'), press('Meera')]).toEqual([true, false, true]);
     wait(300);
-    const f = frame(room, content);
-    expect(screenView(f).buzz).toMatchObject({ first: team('Priya'), by: 'Kabir', line: [{ team: team('Zoya') }] });
-    expect(playerView(f, people.Priya).buzz).toMatchObject({ state: 'first', by: 'Kabir' });
-    expect(playerView(f, people.Kabir).buzz).toMatchObject({ state: 'first', by: null });
+    expect(screenView(frame(room, content)).buzz).toMatchObject({ first: team('Priya'), by: 'Kabir', line: [{ team: team('Meera') }] });
+    expect(view('Priya').buzz).toMatchObject({ state: 'first', by: 'Kabir' });
+    expect(view('Kabir').buzz).toMatchObject({ state: 'first', by: null });
+    ok(host({ type: 'wrong' }));
+    expect(screenView(frame(room, content)).buzz).toMatchObject({ first: team('Meera'), by: null });
   });
-  it('fills a practice run with four teams of two', () => {
+  it('shows the host who is on every side', () => {
+    const { teams } = hostView(frame(room, content), new Set([people.Dev.id]), null);
+    expect(teams.map((t) => [t.name, t.piece, t.online, t.members.map((m) => [m.name, m.online])])).toEqual([
+      ['Meeple People', 0, false, [['Priya', false], ['Kabir', false]]], ['Roll Models', 1, true, [['Zoya', false], ['Dev', true]]], ['Meera', null, false, [['Meera', false]]],
+    ]);
+  });
+  it('mixes teams and people in a practice run', () => {
     room = createRoom(content, { kind: 'practice', code: 'KLMT' });
-    expect(room.teams).toHaveLength(4);
-    expect(room.teams.every((t) => room.players.filter((p) => p.team === t.id).length === 2)).toBe(true);
+    expect(sides().map(([name, members]) => [name, members.length])).toEqual([['Meeple People', 3], ['Quizzly Bears', 2], ['Zoya', 1], ['Farah', 1], ['Rohan', 1]]);
   });
 });
 
@@ -404,11 +468,11 @@ describe('ties', () => {
     type('Priya', '90'); type('Zoya', '104');
     expect(label()).toBe('Close answers');
     next(); next();
-    expect(ranking(room).map((r) => [r.team.name, r.place, r.score])).toEqual([['Roll Models', 1, 50], ['Meeple People', 2, 50], ['The Robbers', 3, 0]]);
+    expect(ranking(room).map((r) => [r.team.name, r.place, r.score])).toEqual([['Roll Models', 1, 50], ['Meeple People', 2, 50], ['Meera', 3, 0]]);
     expect(label()).toBe('Show the winners');
     next();
     expect(room).toMatchObject({ phase: 'finished', tie: null });
-    expect(results(room, content).map((r) => [r.name, r.place, r.total])).toEqual([['Roll Models', 1, 50], ['Meeple People', 2, 50], ['The Robbers', 3, 0]]);
+    expect(results(room, content).map((r) => [r.name, r.place, r.total])).toEqual([['Roll Models', 1, 50], ['Meeple People', 2, 50], ['Meera', 3, 0]]);
   });
   it('can be played again when they are still level, and undone', () => {
     level();
@@ -444,15 +508,17 @@ it('opens a room saved before teams existed', () => {
   hostAction(saved, old, { type: 'next', step: saved.step }, 0);
   hostAction(saved, old, { type: 'next', step: saved.step }, 0);
   const plain = JSON.parse(JSON.stringify(saved)) as Record<string, any>;
-  for (const key of ['teams_on', 'used', 'picker', 'tie', 'tie_rank', 'tie_used']) delete plain[key];
-  delete plain.question.clue; delete plain.question.wager; delete plain.teams[0].piece;
+  for (const key of ['used', 'picker', 'tie', 'tie_rank', 'tie_used']) delete plain[key];
+  delete plain.question.clue; delete plain.question.wager;
+  for (const key of ['piece', 'lead', 'named']) delete plain.teams[0][key];
+  delete plain.players[0].late;
   delete (old as Partial<QuizContent>).tie_break;
   const again = plain as RoomState;
   upgradeRoom(again, old);
   hostAction(again, old, { type: 'next', step: again.step }, 0);
   expect(submit(again, old, again.players[0], old.rounds[0].questions[0].id, { option: 1 }, true, 5)).toBe(true);
   hostAction(again, old, { type: 'next', step: again.step }, 10);
-  expect(scores(again).get(again.players[0].team!)).toBe(10);
+  expect(scores(again).get(again.players[0].team)).toBe(10);
 });
 
 describe('what is ready to play', () => {

@@ -5,7 +5,7 @@ import type { Env } from '../index';
 import {
   BOARD_COLS, BOARD_ROWS, cleanCode, CLUES, defaultConfig, isEmptySquare, LOOKS, MAX_CLUE, MAX_OPTIONS, MAX_QUESTIONS, MAX_ROUNDS, MAX_SUBJECT,
   modesFor, puzzleOf, questionProblem, readNumber, readyQuestions, roundLabel, roundMinutes, roundProblem,
-  type AnswerMode, type PlayAs, type QuizContent, type QuizQuestion, type QuizRound, type RoundConfig, type RoundType, type TieBreak,
+  type AnswerMode, type QuizContent, type QuizQuestion, type QuizRound, type RoundConfig, type RoundType, type TieBreak,
 } from '../quiz/protocol';
 import { openRoom, roomFor } from '../quiz/live';
 import { getSupabase } from '../supabase';
@@ -220,7 +220,7 @@ function summary(quiz: QuizRow) {
   const questions = quiz.rounds.reduce((n, r) => n + r.questions.length, 0);
   const firstUnfinished = quiz.rounds.findIndex((r) => roundProblem(r) !== null || problemsIn(r) > 0);
   return {
-    id: quiz.id, name: quiz.name, theme: quiz.theme, look: quiz.look, play_as: quiz.play_as, event_id: quiz.event_id, event: quiz.event, updated_at: quiz.updated_at,
+    id: quiz.id, name: quiz.name, theme: quiz.theme, look: quiz.look, event_id: quiz.event_id, event: quiz.event, updated_at: quiz.updated_at,
     rounds: quiz.rounds.length, questions,
     minutes: quiz.rounds.reduce((n, r) => n + roundMinutes(r.answer_mode, r.config, r.questions.length), 0),
     unfinished: quiz.rounds.reduce((n, r) => n + problemsIn(r), 0),
@@ -266,18 +266,12 @@ function parseLook(value: unknown): string {
   return value as string;
 }
 
-function parsePlayAs(value: unknown): PlayAs {
-  if (value !== 'solo' && value !== 'teams') throw new Refusal('Pick teams, or everyone for themselves.');
-  return value;
-}
-
 async function createQuiz({ request, env, email }: Context): Promise<Response> {
   const b = await body(request);
   const name = text(b.name, 120, 'The name');
   if (!name) throw new Refusal('Give the quiz a name.');
   const row = {
     name, theme: text(b.theme, 120, 'The theme') || null, look: b.look === undefined ? 'felt' : parseLook(b.look),
-    play_as: b.play_as === undefined ? 'solo' : parsePlayAs(b.play_as),
     event_id: b.event_id === undefined ? null : await eventId(env, b.event_id), created_by: email, updated_by: email,
   };
   const { data, error } = await getSupabase(env).from('quizzes').insert(row).select('id').single();
@@ -294,7 +288,6 @@ async function updateQuiz({ id, request, env, email }: Context): Promise<Respons
   }
   if (b.theme !== undefined) update.theme = text(b.theme, 120, 'The theme') || null;
   if (b.look !== undefined) update.look = parseLook(b.look);
-  if (b.play_as !== undefined) update.play_as = parsePlayAs(b.play_as);
   if (b.tie_break !== undefined) update.tie_break = parseTieBreak(b.tie_break);
   if (b.event_id !== undefined) update.event_id = await eventId(env, b.event_id);
   if (b.question_on_phones !== undefined) update.question_on_phones = b.question_on_phones === true;
@@ -414,7 +407,7 @@ async function liveCode(env: Env, quiz: QuizRow): Promise<string | null> {
 /** Only finished questions are played. Rounds with none are left out. */
 export function playable(quiz: QuizRow): QuizContent {
   return {
-    id: quiz.id, name: quiz.event?.name ?? quiz.name, theme: quiz.theme ?? (quiz.event ? quiz.name : null), look: quiz.look, play_as: quiz.play_as,
+    id: quiz.id, name: quiz.event?.name ?? quiz.name, theme: quiz.theme ?? (quiz.event ? quiz.name : null), look: quiz.look,
     // On a video call the shared screen runs behind, so the question has to be on the phone.
     question_on_phones: quiz.question_on_phones || quiz.event?.is_online === true, tie_break: quiz.tie_break ?? null,
     rounds: quiz.rounds

@@ -191,7 +191,7 @@ export default function QuizRoundEditor() {
           </div>
 
           <div className="space-y-5">
-            <div className="fr-card-teal p-3.5 text-[15px] leading-snug">{inShort(round, quiz.play_as === 'teams')}</div>
+            <div className="fr-card-teal p-3.5 text-[15px] leading-snug">{inShort(round)}</div>
             <div className="space-y-1">
               <Label htmlFor="title">Your own name for this round (optional)</Label>
               <Input id="title" maxLength={80} placeholder={roundLabel(round.type, round.answer_mode)} value={round.title ?? ''} onChange={(e) => edit({ ...round, title: e.target.value || null })} />
@@ -214,25 +214,24 @@ export default function QuizRoundEditor() {
 }
 
 /** The settings as one sentence, so nobody has to work out what they add up to. */
-export function inShort({ type, answer_mode, config: c }: Pick<QuizRoundRow, 'type' | 'answer_mode' | 'config'>, teams = false): string {
-  const side = teams ? 'team' : 'person';
+export function inShort({ type, answer_mode, config: c }: Pick<QuizRoundRow, 'type' | 'answer_mode' | 'config'>): string {
   const wrong = c.points_wrong ? `lose ${c.points_wrong} if you're wrong` : "nothing lost if you're wrong";
   if (type === 'nearest') return `In short: everyone has ${c.seconds} seconds to type a number. ${c.points_right} points to the closest, or to each if two are as close.`;
   if (type === 'clue_board') {
     const lose = c.lose_value ? 'A wrong answer loses its value' : 'Nothing is lost for a wrong answer';
-    const how = answer_mode === 'phones' ? `everyone types an answer in ${c.seconds} seconds` : answer_mode === 'buzz' ? 'first to buzz answers out loud' : `it goes round, one ${side} at a time`;
-    return `In short: one ${side} picks a square, then ${how}. ${lose}, and whoever gets it right picks next.`;
+    const how = answer_mode === 'phones' ? `everyone types an answer in ${c.seconds} seconds` : answer_mode === 'buzz' ? 'first to buzz answers out loud' : 'it goes round, one at a time';
+    return `In short: someone picks a square, then ${how}. ${lose}, and whoever gets it right picks next.`;
   }
   if (c.ladder) {
     const drop = `${c.ladder.slice(0, -1).join(', ')} and then ${c.ladder[c.ladder.length - 1]} points`;
     if (answer_mode === 'phones') return `In short: a new clue every ${c.seconds} seconds. A right answer is worth ${drop}. One guess each.`;
-    return `In short: you show each clue when you're ready. A right answer is worth ${drop}. ${answer_mode === 'buzz' ? 'First to buzz answers.' : `One ${side} at a time, out loud.`}`;
+    return `In short: you show each clue when you're ready. A right answer is worth ${drop}. ${answer_mode === 'buzz' ? 'First to buzz answers.' : 'One at a time, out loud.'}`;
   }
   if (answer_mode === 'phones') {
     return `In short: everyone has ${c.seconds} seconds. ${c.points_right} points if you're right${c.speed_bonus ? `, plus up to ${Math.round(c.points_right / 2)} for locking in early` : ''}, ${wrong}.`;
   }
   if (answer_mode === 'buzz') return `In short: first to buzz answers out loud. ${c.points_right} points if you're right, ${wrong}, and the next in line gets a go.`;
-  return `In short: one ${side} at a time, out loud. ${c.points_right} points if you're right, ${wrong}, and it passes to the next ${side}.`;
+  return `In short: one at a time, out loud. ${c.points_right} points if you're right, ${wrong}, and it passes to the next.`;
 }
 
 // ---------------------------------------------------------------------------

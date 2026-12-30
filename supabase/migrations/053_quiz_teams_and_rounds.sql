@@ -1,7 +1,9 @@
 -- 053_quiz_teams_and_rounds.sql
 --
 -- Quizzes, phase 2: five more kinds of round, and a question for breaking ties.
--- Teams need nothing here: quizzes.play_as has allowed them since 051.
+-- Teams need nothing here. Everyone starts on their own and becomes a team when
+-- somebody joins them, so there is no setting for it. That makes 051's play_as
+-- column wrong as well as unused (every row still has its default), and it goes.
 --
 --   clue_board      Five subjects, five values. Squares are quiz_questions with
 --                   data { col, row }; the round's config holds the subjects.
@@ -30,8 +32,8 @@ declare
   v_round record;
   v_new_round uuid;
 begin
-  insert into public.quizzes (name, theme, look, play_as, question_on_phones, tie_break, created_by, updated_by)
-  select p_name, theme, look, play_as, question_on_phones, tie_break, p_actor, p_actor
+  insert into public.quizzes (name, theme, look, question_on_phones, tie_break, created_by, updated_by)
+  select p_name, theme, look, question_on_phones, tie_break, p_actor, p_actor
     from public.quizzes where id = p_quiz_id
   returning id into v_new;
   if v_new is null then raise exception 'quiz_not_found'; end if;
@@ -47,6 +49,8 @@ begin
   return v_new;
 end;
 $$;
+
+alter table public.quizzes drop column if exists play_as;
 
 -- create or replace keeps existing grants, but a fresh database needs them.
 revoke all on function public.quiz_copy(uuid, text, text) from public, anon, authenticated;

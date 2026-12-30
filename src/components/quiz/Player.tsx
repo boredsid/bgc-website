@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { useCountdown, useQuizRoom, type RoomClient } from '../../lib/quiz-client';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCountdown, useQuizRoom, type RoomClient, type RoomSnapshot } from '../../lib/quiz-client';
 import { cleanCode, placeName, readNumber, scoreText, type PlayerView } from '../../lib/quiz-protocol';
-import { PickTeam } from './PhoneTeams';
-import { Disc, howItWorks, list, Mic, points, sides } from './pieces';
+import { JoinFriend, Lobby } from './PhoneTeams';
+import { Disc, howItWorks, list, Mic, Middle, points } from './pieces';
 
 const API = (import.meta.env.PUBLIC_WORKER_URL || 'https://api.boardgamecompany.in').replace(/\/$/, '');
 const NAME_KEY = 'bgc_quiz_name';
@@ -43,7 +43,7 @@ export default function Player() {
     seat ? `${seat.code}:${seat.token}` : '',
   );
   const { view, refusal } = room;
-  useAwake(seat !== null && view !== null && !(view.role !== 'picker' && view.phase === 'finished'));
+  useAwake(seat !== null && view !== null && view.phase !== 'finished');
 
   useEffect(() => {
     // "Finished" and "no such quiz" both mean start again, with a reason.
@@ -67,11 +67,10 @@ export default function Player() {
       />
     );
   }
-  if (view?.role === 'picker' && room.client) return <PickTeam view={view} client={room.client} offline={room.status === 'retrying'} problem={room.problem} />;
   if (!view || view.role !== 'player' || !room.client) {
     return <div className="ph dark"><div className="ph-in ph-body"><div className="ph-mid"><p className="ph-h1" role="status">Joining…</p></div></div></div>;
   }
-  return <Game view={view} question={room.question} client={room.client} offline={room.status === 'retrying'} />;
+  return <Game view={view} question={room.question} client={room.client} offline={room.status === 'retrying'} problem={room.problem} />;
 }
 
 // ---------------------------------------------------------------------------
@@ -122,10 +121,15 @@ function JoinForm({ code: linked, error, onJoin }: { code: string; error: string
 
 // ---------------------------------------------------------------------------
 
-interface GameProps { view: PlayerView; question: string | null; client: RoomClient; offline: boolean }
+interface GameProps { view: PlayerView; question: string | null; client: RoomClient; offline: boolean; problem: RoomSnapshot['problem'] }
 
-function Game({ view, question, client, offline }: GameProps) {
-  const { me, round, phase, teams_on, picking, tie } = view;
+function Game({ view, question, client, offline, problem }: GameProps) {
+  const { me, round, phase, picking, tie } = view;
+  const isTeam = me.team.piece !== null;
+  const together = me.members.length > 0;
+  const [browsing, setBrowsing] = useState(false);
+  // Joined somebody, or somebody joined them first, or it's too late now.
+  useEffect(() => { setBrowsing(false); }, [me.team.id, together, view.can_join]);
   const watching = tie !== null && !tie.includes(me.team.id);
   const where = round && phase !== 'finished' ? (tie ? 'Tie-break' : `Round ${round.number} · ${round.label}`) : view.quiz.name;
   return (
@@ -135,16 +139,15 @@ function Game({ view, question, client, offline }: GameProps) {
         <div className="ph-in">
           <Disc team={me.team} size={42} />
           <div className="grow">
-            <div className="name">{teams_on ? me.team.name : me.name}</div>
-            <div className="sub">{teams_on && phase === 'lobby' ? list([me.name, ...me.members]) : where}</div>
+            <div className="name">{isTeam ? me.team.name : me.name}</div>
+            <div className="sub">{isTeam && phase === 'lobby' ? list([me.name, ...me.members]) : where}</div>
           </div>
           <div className="score num" aria-label={points(me.team.score)}>{scoreText(me.team.score)}</div>
         </div>
       </header>
       <div className="ph-in ph-body">
-        {phase === 'lobby' && (teams_on ? <Lobby view={view} client={client} /> : (
-          <Middle title={`You're in, ${me.name}`}>Look for your name on the big screen. {me.teams > 1 ? `${me.teams}\u00a0people have joined.` : ''}</Middle>
-        ))}
+        {browsing ? <JoinFriend view={view} client={client} problem={problem} onClose={() => setBrowsing(false)} /> : <>
+        {phase === 'lobby' && <Lobby view={view} client={client} problem={problem} onBrowse={() => setBrowsing(true)} />}
         {phase === 'round_intro' && round && (
           <Middle eyebrow={`Round ${round.number} of ${round.total}`} title={round.label}>{howItWorks(round.type, round.mode)}</Middle>
         )}
@@ -156,20 +159,10 @@ function Game({ view, question, client, offline }: GameProps) {
         {phase === 'question' && !picking && !watching && question && <Question key={question} view={view} question={question} client={client} />}
         {phase === 'scores' && <Standing view={view} />}
         {phase === 'finished' && <Standing view={view} final />}
+        {phase !== 'lobby' && view.can_join && me.teams > 1 && <button type="button" className="link" onClick={() => setBrowsing(true)}>Here with friends? Join them</button>}
+        </>}
       </div>
     </div>
-  );
-}
-
-function Lobby({ view, client }: { view: PlayerView; client: RoomClient }) {
-  const { me } = view;
-  return (
-    <>
-      <Middle title={`You're in, ${me.name}`} picture={<Disc team={me.team} size={104} />}>
-        {me.members.length ? `You're with ${list(me.members)}.` : 'Tell your friends to pick the same team.'} This is your piece on the big screen.
-      </Middle>
-      <button type="button" className="btn" onClick={() => client.send({ type: 'leave_team' })}>Change team</button>
-    </>
   );
 }
 
@@ -198,22 +191,8 @@ function Board({ view }: { view: PlayerView }) {
   );
 }
 
-function Middle({ title, eyebrow, picture, children }: { title: string; eyebrow?: string; picture?: ReactNode; children?: ReactNode }) {
-  return (
-    <div className="ph-mid" role="status">
-      {picture}
-      <div className="col" style={{ gap: 8 }}>
-        {eyebrow && <p className="muted" style={{ fontWeight: 600 }}>{eyebrow}</p>}
-        <p className="ph-h1">{title}</p>
-      </div>
-      {children && <p className="muted" style={{ maxWidth: 340 }}>{children}</p>}
-    </div>
-  );
-}
-
 function Standing({ view, final = false }: { view: PlayerView; final?: boolean }) {
   const { team, tied_with, teams } = view.me;
-  const others = view.teams_on ? (tied_with === 1 ? 'other team' : 'other teams') : tied_with === 1 ? 'other person' : 'others';
   const won = final && team.place === 1 && team.score > 0;
   return (
     <div className="ph-mid" role="status">
@@ -223,7 +202,7 @@ function Standing({ view, final = false }: { view: PlayerView; final?: boolean }
         <span style={{ fontSize: 17 }}>{points(team.score)}</span>
       </div>
       <p className="muted" style={{ maxWidth: 320 }}>
-        {tied_with > 0 ? `Level with ${tied_with} ${others}, out of ${teams}.` : `Out of ${teams} ${sides(view.teams_on, teams)}.`}{' '}
+        {tied_with > 0 ? `Level with ${tied_with} ${tied_with === 1 ? 'other' : 'others'}, out of ${teams}.` : `Out of ${teams}.`}{' '}
         {final ? `Thanks for playing ${view.quiz.name}.` : 'The next round starts soon.'}
       </p>
     </div>
@@ -279,7 +258,8 @@ function Clues({ view }: { view: PlayerView }) {
 const ASK: Record<string, string> = { link: 'What’s the link?', sequence: 'What comes fourth?', nearest: 'Your number', missing_vowels: 'What is it?' };
 
 function Answer({ view, question, client }: { view: PlayerView; question: string; client: RoomClient }) {
-  const { question: q, answer, stage, teams_on, worth } = view;
+  const { question: q, answer, stage, worth } = view;
+  const together = view.me.members.length > 0;
   const kind = view.round!.type;
   const [text, setText] = useState(answer?.text ?? '');
   const [option, setOption] = useState<number | null>(answer?.option ?? null);
@@ -299,13 +279,12 @@ function Answer({ view, question, client }: { view: PlayerView; question: string
     return () => clearTimeout(quiet);
   }, [theirs]);
   const locked = answer?.locked ?? false;
-  const everyone = teams_on ? 'the other teams' : 'everyone else';
   const picked = locked ? (answer?.option ?? null) : option;
 
   if (stage === 'reading' && !q?.options) return <Middle title="Get ready">{q?.clues ? 'The first clue is worth the most.' : 'You can type as soon as the host opens answers.'}</Middle>;
   if (stage === 'checking') {
     const mine = answer && (answer.option !== null ? q?.options?.[answer.option] : answer.text);
-    return <Middle title={mine ? `${teams_on ? 'Your team' : 'You'} said ${mine}` : 'No answer sent'}>The answer is coming up.</Middle>;
+    return <Middle title={mine ? `${together ? 'Your team' : 'You'} said ${mine}` : 'No answer sent'}>The answer is coming up.</Middle>;
   }
 
   if (q?.options) {
@@ -321,13 +300,13 @@ function Answer({ view, question, client }: { view: PlayerView; question: string
           ))}
         </div>
         {stage === 'reading' ? <p className="muted" role="status">Answers open in a moment.</p>
-          : locked ? <p className="panel" role="status"><b>{answer!.by ? `${answer!.by} locked it in.` : 'Locked in.'}</b> Waiting for {everyone}.</p>
+          : locked ? <p className="panel" role="status"><b>{answer!.by ? `${answer!.by} locked it in.` : 'Locked in.'}</b> Waiting for everyone else.</p>
             : (
               <>
                 <button type="button" className="btn hot" disabled={option === null} onClick={() => client.send({ type: 'lock', question, option: option! })}>
                   {option === null ? 'Pick one' : `Lock in ${'ABCDEF'[option]}`}
                 </button>
-                <p className="muted">{answer?.by ? `${answer.by} picked that. ` : ''}You can change it until {teams_on ? 'someone locks' : 'you lock'} it in. If time runs out first, we send what&rsquo;s picked.</p>
+                <p className="muted">{answer?.by ? `${answer.by} picked that. ` : ''}You can change it until {together ? 'someone locks' : 'you lock'} it in. If time runs out first, we send what&rsquo;s picked.</p>
               </>
             )}
       </>
@@ -337,7 +316,7 @@ function Answer({ view, question, client }: { view: PlayerView; question: string
   if (locked) {
     return (
       <Middle title={`Locked in: ${answer!.text}`}>
-        {answer!.by ? `${answer!.by} sent it. ` : ''}{answer!.worth !== null ? `Worth ${answer!.worth} if it's right. ` : ''}Waiting for {everyone}.
+        {answer!.by ? `${answer!.by} sent it. ` : ''}{answer!.worth !== null ? `Worth ${answer!.worth} if it's right. ` : ''}Waiting for everyone else.
       </Middle>
     );
   }
@@ -345,9 +324,9 @@ function Answer({ view, question, client }: { view: PlayerView; question: string
   const ready = number ? readNumber(text) !== null : !!text.trim();
   return (
     <form className="col" style={{ gap: 12 }} onSubmit={(e) => { e.preventDefault(); clearTimeout(draft.current); if (ready) client.send({ type: 'lock', question, text }); }}>
-      <label htmlFor="quiz-answer" style={{ fontWeight: 700 }}>{ASK[kind] ?? (teams_on ? 'Your team’s answer' : 'Your answer')}{number && q?.unit ? `, in ${q.unit}` : ''}</label>
+      <label htmlFor="quiz-answer" style={{ fontWeight: 700 }}>{ASK[kind] ?? (together ? 'Your team’s answer' : 'Your answer')}{number && q?.unit ? `, in ${q.unit}` : ''}</label>
       <input
-        id="quiz-answer" className="field big" value={text} maxLength={120} autoFocus={!teams_on} autoComplete="off" autoCorrect="off" spellCheck={false} enterKeyHint="send"
+        id="quiz-answer" className="field big" value={text} maxLength={120} autoFocus={!together} autoComplete="off" autoCorrect="off" spellCheck={false} enterKeyHint="send"
         inputMode={number ? 'decimal' : undefined}
         onChange={(e) => {
           const next = e.target.value;
@@ -400,12 +379,12 @@ function Buzzer({ view, question, client }: { view: PlayerView; question: string
     );
   }
   if (view.wager !== null) return <Middle title={`${buzz.first ?? 'One team'} bet ${view.wager}`}>Only they can answer this one.</Middle>;
-  if (buzz.state === 'out') return <Middle title="You sit out the rest of this one">{view.teams_on ? 'Your team has' : 'You’ve'} had your go. The others can still buzz.</Middle>;
+  if (buzz.state === 'out') return <Middle title="You sit out the rest of this one">{view.me.members.length ? 'Your team has' : 'You’ve'} had your go. The others can still buzz.</Middle>;
   if (buzz.state === 'line' || buzz.state === 'other') {
     return (
       <Middle title={`${buzz.first} got there first`}>
         {buzz.state === 'line'
-          ? `${view.teams_on ? 'Your team is' : "You're"} ${buzz.place === 1 ? 'next' : placeName(buzz.place)} in line, ${(buzz.gap_ms / 1000).toFixed(2)} s behind. If they're wrong, ${buzz.place === 1 ? "it's your turn" : 'it moves along'}.`
+          ? `${view.me.members.length ? 'Your team is' : "You're"} ${buzz.place === 1 ? 'next' : placeName(buzz.place)} in line, ${(buzz.gap_ms / 1000).toFixed(2)} s behind. If they're wrong, ${buzz.place === 1 ? "it's your turn" : 'it moves along'}.`
           : "If they're wrong, you may get another chance."}
       </Middle>
     );
@@ -441,7 +420,7 @@ function Result({ view }: { view: PlayerView }) {
   const mine = view.answer && (view.answer.option !== null ? view.question?.options?.[view.answer.option] : view.answer.text);
   const nearest = view.round!.type === 'nearest';
   const title = r.right ? (nearest ? 'Closest' : 'Right') : r.right === false ? 'Not this time' : view.round!.mode === 'phones' && view.wager === null ? 'No answer sent' : 'The answer';
-  const said = view.teams_on ? 'Your team said' : 'You said';
+  const said = view.me.members.length ? 'Your team said' : 'You said';
   const level = view.me.tied_with === 1 ? '1 other' : `${view.me.tied_with} others`;
   return (
     <div className="col" style={{ gap: 14 }} role="status">

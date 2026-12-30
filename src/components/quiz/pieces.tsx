@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { scoreText, type AnswerMode, type RoundType } from '../../lib/quiz-protocol';
 
 export { Disc } from '../../lib/quiz-pieces';
@@ -35,5 +36,24 @@ export function howItWorks(type: RoundType, mode: AnswerMode): string {
   return [WHAT[type], how].filter(Boolean).join(' ');
 }
 
-/** "teams" or "people", whichever is playing. */
-export const sides = (teamsOn: boolean, n: number): string => (teamsOn ? (n === 1 ? 'team' : 'teams') : n === 1 ? 'person' : 'people');
+/** "3 teams", "3 people", or "3 of you" when it's some of each. */
+export function count(sides: Array<{ piece: number | null } | undefined>): string {
+  const n = sides.length;
+  const teams = sides.filter((s) => s && s.piece !== null).length;
+  if (teams === n) return `${n} ${n === 1 ? 'team' : 'teams'}`;
+  return teams ? `${n} of you` : `${n} ${n === 1 ? 'person' : 'people'}`;
+}
+
+/** A phone screen with one thing to say. */
+export function Middle({ title, eyebrow, picture, children }: { title: string; eyebrow?: string; picture?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="ph-mid" role="status">
+      {picture}
+      <div className="col" style={{ gap: 8 }}>
+        {eyebrow && <p className="muted" style={{ fontWeight: 600 }}>{eyebrow}</p>}
+        <p className="ph-h1">{title}</p>
+      </div>
+      {children && <p className="muted" style={{ maxWidth: 340 }}>{children}</p>}
+    </div>
+  );
+}

@@ -162,20 +162,19 @@ describe('rounds', () => {
   });
 });
 
-describe('team quizzes and the newer rounds', () => {
+describe('ties and the newer rounds', () => {
   const board = { ...config, categories: ['Rivers', 'Bengaluru', '', '', ''], values: [10, 20, 30, 40, 50], lose_value: true };
   const save = (quiz: string, round: string, type: string, mode: string, cfg: object, questions: unknown[], version = 1) =>
     call('PATCH', `/${quiz}/rounds/${round}`, { type, answer_mode: mode, version, config: cfg, questions });
   const add = async (quiz: string, type: string, mode: string) => (await call('POST', `/${quiz}/rounds`, { type, answer_mode: mode })).id as string;
 
-  it('sets teams and a tie-break question, and copies both', async () => {
-    const quiz = await newQuiz({ play_as: 'teams' });
-    expect((await call('PATCH', `/${quiz}`, { play_as: 'pairs' })).error).toMatch(/Pick teams/);
+  it('sets a tie-break question, and copies it', async () => {
+    const quiz = await newQuiz();
     expect((await call('PATCH', `/${quiz}`, { tie_break: { prompt: 'How many?', answer: 'lots' } })).error).toBe('The tie-break answer has to be a number.');
     const tie_break = { prompt: 'How many tiles in Azul?', answer: '100', unit: 'tiles' };
     expect((await call('PATCH', `/${quiz}`, { tie_break })).status).toBe(200);
     const copy = await call('POST', `/${quiz}/copy`);
-    expect((await call('GET', `/${copy.id}`)).quiz).toMatchObject({ play_as: 'teams', tie_break });
+    expect((await call('GET', `/${copy.id}`)).quiz).toMatchObject({ tie_break });
     await call('PATCH', `/${quiz}`, { tie_break: { prompt: '', answer: '' } });
     expect((await call('GET', `/${quiz}`)).quiz.tie_break).toBeNull();
   });
