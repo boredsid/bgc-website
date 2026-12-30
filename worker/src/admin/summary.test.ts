@@ -157,6 +157,11 @@ describe('handleSummary waitlist_groups and needs_you', () => {
                   last_step: 'checkout_started', waitlist_at: null, created_at: new Date(now - 3600_000).toISOString(),
                   events: evFull,
                 },
+                {
+                  id: 'd2', phone: '9555555555', name: 'Other Drop', seats: 1, event_id: 'ev-open',
+                  last_step: 'phone_entered', waitlist_at: null, created_at: new Date(now - 3600_000).toISOString(),
+                  events: evSpotOpened,
+                },
               ],
             });
           }
@@ -193,13 +198,13 @@ describe('handleSummary waitlist_groups and needs_you', () => {
     expect(res.status).toBe(200);
     const body = await res.json() as any;
 
-    // 2 upcoming waitlist groups + 1 drop-off group = 3 people needs items
+    // 2 upcoming waitlist groups + all drop-offs as one row = 3 people needs items
     expect(body.needs_you.waitlist_groups).toHaveLength(2);
-    expect(body.needs_you.drop_off_groups).toHaveLength(1);
+    expect(body.needs_you.drop_off_groups).toHaveLength(2);
     expect(body.needs_you.rooms.people).toBe(3);
     expect(body.needs_you.total).toBe(3);
     expect(body.counts.waitlist_count).toBe(2);
-    expect(body.counts.open_drop_offs).toBe(1);
+    expect(body.counts.open_drop_offs).toBe(2);
 
     // Event with open spots bubbles ahead of full event
     expect(body.needs_you.waitlist_groups[0]).toMatchObject({

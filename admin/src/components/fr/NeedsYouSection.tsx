@@ -1,13 +1,13 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { StatusChip } from './StatusChip';
 import { SeatLatePayerSheet } from './SeatLatePayerSheet';
 import { RefundPaymentSheet, type RefundSheetTarget } from './RefundPaymentSheet';
 import { formatInr, formatPaise } from '@/lib/currency';
-import { formatEventDateLabel as formatEventDate } from '@/lib/eventDate';
 import { waitingFor } from '@/lib/instagram';
-import { copyWhatsAppBroadcast, formatPhoneDisplay } from '@/lib/whatsapp';
+import { formatPhoneDisplay } from '@/lib/whatsapp';
 import type {
   AdminSummaryResponse,
   NeedsYouDropOffGroup,
@@ -41,6 +41,112 @@ function formatShortDate(iso: string | null | undefined): string {
   }).format(d);
 }
 
+const DROP_OFFS_OPEN_KEY = 'admin.needsYou.dropOffsOpen';
+
+/** Remembered for this browser tab, so the list is still open on the way back from an event's drop-offs. */
+function readDropOffsOpen(): boolean {
+  try {
+    return sessionStorage.getItem(DROP_OFFS_OPEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function dropOffsHref(eventId: string): string {
+  return `/people/drop-offs?event_id=${encodeURIComponent(eventId)}`;
+}
+
+function dropOffDetails(g: NeedsYouDropOffGroup): string {
+  return [
+    formatShortDate(g.event_date),
+    g.is_full ? 'Full now' : '',
+    g.checkout_count ? `${g.checkout_count} reached checkout` : '',
+  ].filter(Boolean).join(' · ');
+}
+
+/** Every event's drop-offs in one row that opens into a list. A single event has nothing to open, so it links straight there. */
+function DropOffsRow({ groups, showRoomPrefix }: { groups: NeedsYouDropOffGroup[]; showRoomPrefix: boolean }) {
+  const [open, setOpen] = useState(readDropOffsOpen);
+  const listId = useId();
+  if (groups.length === 0) return null;
+
+  const label = `${showRoomPrefix ? 'People · ' : ''}Drop-offs`;
+
+  if (groups.length === 1) {
+    const g = groups[0];
+    return (
+      <Link to={dropOffsHref(g.event_id)} className="p-4 flex items-center gap-3 hover:bg-[#FBF7F1] transition-colors">
+        <span className="min-w-0 flex-1 space-y-0.5">
+          <span className="fr-lbl block">{label}</span>
+          <span className="block text-[17px] font-semibold text-[#1A1A1A] leading-snug">
+            {g.count} {g.count === 1 ? 'person' : 'people'} stopped booking {g.event_name}
+          </span>
+          <span className="block text-[15px] text-[#5E574C]">{dropOffDetails(g)}</span>
+        </span>
+        <ChevronRight className="h-5 w-5 shrink-0 text-[#5E574C]" aria-hidden="true" />
+      </Link>
+    );
+  }
+
+  const count = groups.reduce((sum, g) => sum + g.count, 0);
+  const checkoutCount = groups.reduce((sum, g) => sum + (g.checkout_count ?? 0), 0);
+
+  function toggle() {
+    const next = !open;
+    setOpen(next);
+    try {
+      sessionStorage.setItem(DROP_OFFS_OPEN_KEY, next ? '1' : '0');
+    } catch {
+      // Storage can be blocked; the row still opens and closes.
+    }
+  }
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={toggle}
+        aria-expanded={open}
+        aria-controls={listId}
+        className="w-full p-4 flex items-center gap-3 text-left cursor-pointer hover:bg-[#FBF7F1] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#F47B20]"
+      >
+        <span className="min-w-0 flex-1 space-y-0.5">
+          <span className="fr-lbl block">{label}</span>
+          <span className="block text-[17px] font-semibold text-[#1A1A1A] leading-snug">{count} drop-offs</span>
+          <span className="block text-[15px] text-[#5E574C]">
+            Across {groups.length} events{checkoutCount > 0 ? ` · ${checkoutCount} reached checkout` : ''}
+          </span>
+        </span>
+        <ChevronDown
+          className={`h-5 w-5 shrink-0 text-[#5E574C] transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`}
+          aria-hidden="true"
+        />
+      </button>
+
+      <ul id={listId} hidden={!open} className="border-t border-[#F0E8DC] divide-y divide-[#F0E8DC] bg-[#FBF7F1]">
+        {groups.map((g) => (
+          <li key={g.event_id}>
+            <Link
+              to={dropOffsHref(g.event_id)}
+              className="min-h-[60px] py-2.5 pl-7 pr-4 flex items-center gap-3 hover:bg-[#F5EFE5] transition-colors"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block text-[16px] font-semibold text-[#1A1A1A] leading-snug">{g.event_name}</span>
+                <span className="block text-[14px] text-[#5E574C]">{dropOffDetails(g)}</span>
+              </span>
+              <span className="sg text-[18px] font-bold text-[#1A1A1A]">
+                {g.count}
+                <span className="sr-only"> {g.count === 1 ? 'drop-off' : 'drop-offs'}</span>
+              </span>
+              <ChevronRight className="h-5 w-5 shrink-0 text-[#5E574C]" aria-hidden="true" />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 interface NeedsYouSectionProps {
   /** Optional shorthand: pass summary + scope instead of explicit arrays. */
   summary?: AdminSummaryResponse | null;
@@ -51,8 +157,8 @@ interface NeedsYouSectionProps {
   dropOffGroups?: NeedsYouDropOffGroup[];
   instagramChats?: NeedsYouInstagramChats | null;
   onlineEvents?: NeedsYouOnlineEvents | null;
-  /** Emphasize the first people action as orange (used on People room when people items are primary). */
-  orangeDropOff?: boolean;
+  /** Emphasize the first waitlist action as orange (used on People room when people items are primary). */
+  orangeFirstWaitlist?: boolean;
   /** Prefix category in small label (e.g. "Money · late payment" on Home vs "Late payment" inside Money). */
   showRoomPrefix?: boolean;
   heading?: string;
@@ -71,7 +177,7 @@ export function NeedsYouSection({
   dropOffGroups: dropOffsProp,
   instagramChats: instagramProp,
   onlineEvents: onlineProp,
-  orangeDropOff: orangeDropOffProp,
+  orangeFirstWaitlist: orangeFirstWaitlistProp,
   showRoomPrefix: showPrefixProp,
   heading = 'Needs you',
   id,
@@ -87,11 +193,11 @@ export function NeedsYouSection({
   const dropOffGroups = dropOffsProp ?? (scope === 'money' ? [] : summary?.needs_you?.drop_off_groups ?? []);
   const instagramChats = instagramProp ?? (scope === 'money' ? null : summary?.needs_you?.instagram_chats ?? null);
   const onlineEvents = onlineProp ?? (scope === 'all' ? summary?.needs_you?.online_events ?? null : null);
-  const orangeDropOff = orangeDropOffProp ?? scope === 'people';
+  const orangeFirstWaitlist = orangeFirstWaitlistProp ?? scope === 'people';
   const showRoomPrefix = showPrefixProp ?? scope === 'all';
   const handleResolved = onResolved ?? onActionDone ?? (() => {});
 
-  const total = latePayments.length + disputes.length + waitlistGroups.length + dropOffGroups.length + (instagramChats ? 1 : 0)
+  const total = latePayments.length + disputes.length + waitlistGroups.length + (dropOffGroups.length > 0 ? 1 : 0) + (instagramChats ? 1 : 0)
     + (onlineEvents ? onlineEvents.events.length + (onlineEvents.calendar_disconnected ? 1 : 0) : 0);
   if (total === 0) return null;
 
@@ -279,7 +385,7 @@ export function NeedsYouSection({
             const first = g.entries[0];
             const firstName = first?.name?.trim() || (first ? formatPhoneDisplay(first.phone) : null);
             const hasOpenSpots = g.spots_open > 0;
-            const emphasize = hasOpenSpots || (orangeDropOff && idx === 0);
+            const emphasize = hasOpenSpots || (orangeFirstWaitlist && idx === 0);
             const waitlistHref = `/people/waitlist?event_id=${encodeURIComponent(g.event_id)}`;
 
             return (
@@ -319,56 +425,7 @@ export function NeedsYouSection({
             );
           })}
 
-          {dropOffGroups.map((g, idx) => {
-            const msg = g.suggested_event
-              ? `Hi! Saw you tried booking ${g.event_name} — it filled up, so we'd love to save you a spot at ${g.suggested_event.name} on ${formatEventDate({ date: g.suggested_event.date })} instead! Book here: https://boardgamecompany.in/calendar`
-              : `Hi! Saw you started booking ${g.event_name} — seats are still open if you'd like to finish your booking: https://boardgamecompany.in/calendar`;
-            const emphasizeDropOff = orangeDropOff && waitlistGroups.length === 0 && idx === 0;
-
-            return (
-              <div
-                key={g.event_id}
-                className={`${emphasizeDropOff ? 'bg-[#FFF4EA]' : 'bg-white'} p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3`}
-              >
-                <Link to={`/people/drop-offs?event_id=${encodeURIComponent(g.event_id)}`} className="min-w-0 flex-1 space-y-0.5 hover:opacity-90">
-                  <div className="fr-lbl">
-                    {showRoomPrefix ? 'People · ' : ''}Drop-offs
-                  </div>
-                  <div className="text-[17px] font-semibold text-[#1A1A1A] leading-snug">
-                    {g.count} {g.count === 1 ? 'person' : 'people'} stopped booking {g.event_name}
-                  </div>
-                  <div className="text-[15px] text-[#5E574C]">
-                    {g.is_full && g.suggested_event
-                      ? `It is full now. Offer them ${g.suggested_event.name} on ${formatShortDate(g.suggested_event.date)}.`
-                      : g.is_full
-                        ? 'It is full now. Let them know about the next session.'
-                        : (g.checkout_count ?? 0) > 0
-                          ? g.checkout_count === g.count
-                            ? `${g.checkout_count} reached checkout and didn’t finish payment.`
-                            : `${g.checkout_count} reached checkout · ${g.count - (g.checkout_count ?? 0)} stopped on the form.`
-                          : 'Started booking but didn’t finish.'}
-                  </div>
-                </Link>
-
-                <div className="shrink-0">
-                  <Button
-                    type="button"
-                    variant={emphasizeDropOff ? 'decision' : 'outline'}
-                    className="w-full lg:w-auto"
-                    onClick={() =>
-                      copyWhatsAppBroadcast(
-                        g.leads.map((l) => l.phone),
-                        msg,
-                        `Copied ${g.count} ${g.count === 1 ? 'number' : 'numbers'} + follow-up message`,
-                      )
-                    }
-                  >
-                    Message {g.count === 1 ? 'on WhatsApp' : `all ${g.count} on WhatsApp`}
-                  </Button>
-                </div>
-              </div>
-            );
-          })}
+          <DropOffsRow groups={dropOffGroups} showRoomPrefix={showRoomPrefix} />
         </div>
       </section>
 

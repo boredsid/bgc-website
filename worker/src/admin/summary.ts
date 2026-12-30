@@ -438,7 +438,8 @@ export async function handleSummary(env: Env): Promise<Response> {
   const onlineNeedsCount = onlineNeeds ? onlineNeeds.events.length + (onlineNeeds.calendar_disconnected ? 1 : 0) : 0;
 
   const moneyNeedsCount = latePayments.length + openDisputes.length;
-  const peopleNeedsCount = waitlistGroups.length + dropOffGroups.length + (instagramChats ? 1 : 0);
+  // Admin shows every event's drop-offs as one row, so they count once.
+  const peopleNeedsCount = waitlistGroups.length + (dropOffGroups.length > 0 ? 1 : 0) + (instagramChats ? 1 : 0);
   const eventsNeedsCount = latePayments.filter((p) => Boolean(p.registration_id)).length + onlineNeedsCount;
 
   return jsonResponse({

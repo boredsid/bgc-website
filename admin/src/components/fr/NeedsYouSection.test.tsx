@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { beforeEach, describe, it, expect } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { NeedsYouSection } from './NeedsYouSection';
 import type { AdminSummaryResponse, NeedsYouDropOffGroup, NeedsYouWaitlistGroup } from '@/lib/types';
@@ -47,7 +47,58 @@ const dropOffGroup: NeedsYouDropOffGroup = {
   suggested_event: null,
 };
 
+const fullDropOffGroup: NeedsYouDropOffGroup = {
+  ...dropOffGroup,
+  event_id: 'ev-4',
+  event_name: 'Side Quest',
+  event_date: '2026-12-30T19:00:00+05:30',
+  is_full: true,
+  count: 3,
+  checkout_count: 0,
+};
+
 describe('NeedsYouSection', () => {
+  beforeEach(() => sessionStorage.clear());
+
+  it('folds drop-offs from several events into one row that opens into links', () => {
+    const ui = (
+      <MemoryRouter>
+        <NeedsYouSection dropOffGroups={[dropOffGroup, fullDropOffGroup]} showRoomPrefix />
+      </MemoryRouter>
+    );
+    const { unmount } = render(ui);
+
+    expect(screen.getByText('1')).toBeInTheDocument();
+    const row = screen.getByRole('button', { name: /5 drop-offs/i });
+    expect(row).toHaveTextContent('Across 2 events · 1 reached checkout');
+    expect(row).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
+
+    fireEvent.click(row);
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('link', { name: /Saturday Social.*1 reached checkout.*2 drop-offs/i }))
+      .toHaveAttribute('href', '/people/drop-offs?event_id=ev-3');
+    expect(screen.getByRole('link', { name: /Side Quest.*Full now.*3 drop-offs/i }))
+      .toHaveAttribute('href', '/people/drop-offs?event_id=ev-4');
+    expect(screen.queryByText(/whatsapp/i)).toBeNull();
+
+    // Coming back to the page keeps it open.
+    unmount();
+    render(ui);
+    expect(screen.getByRole('button', { name: /5 drop-offs/i })).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('links straight to the event when only one has drop-offs', () => {
+    render(
+      <MemoryRouter>
+        <NeedsYouSection dropOffGroups={[dropOffGroup]} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByRole('link', { name: /2 people stopped booking Saturday Social/i }))
+      .toHaveAttribute('href', '/people/drop-offs?event_id=ev-3');
+  });
+
   it('renders waitlist groups alongside drop-offs and includes them in the Needs you badge count', () => {
     render(
       <MemoryRouter>
