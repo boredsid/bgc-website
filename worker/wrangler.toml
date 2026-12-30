@@ -51,6 +51,15 @@ INSTAGRAM_APP_ID = "912784161787685"
 [ai]
 binding = "AI"
 
+# Live quizzes: one room per join code (src/quiz/room.ts).
+[[durable_objects.bindings]]
+name = "QUIZ_ROOM"
+class_name = "QuizRoom"
+
+[[migrations]]
+tag = "v1-quiz-rooms"
+new_sqlite_classes = ["QuizRoom"]
+
 # Set secrets via: wrangler secret put SUPABASE_SERVICE_KEY
 # Razorpay secrets:
 #   wrangler secret put RAZORPAY_KEY_SECRET

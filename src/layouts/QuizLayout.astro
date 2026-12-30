@@ -1,0 +1,31 @@
+---
+// Bare page for the live quiz: no menu, sale strip, footer or site styles.
+import '../styles/quiz.css';
+
+interface Props {
+  title: string;
+  description?: string;
+  themeColor: string;
+}
+const { title, description = 'Join a live quiz by Board Game Company.', themeColor } = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="description" content={description} />
+    <meta name="robots" content="noindex" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="theme-color" content={themeColor} />
+    <title>{title}</title>
+    <link rel="icon" type="image/png" href="/bgc-logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  </head>
+  <body>
+    <main><slot /></main>
+  </body>
+</html>

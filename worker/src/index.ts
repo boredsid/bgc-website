@@ -104,6 +104,9 @@ import {
 } from './admin/corporate-events';
 import { handleListCorporateEnquiries, handleUpdateCorporateEnquiry } from './admin/corporate-enquiries';
 import { handleInstagramAdmin } from './admin/instagram';
+import { handleQuizAdmin } from './admin/quizzes';
+import { handleQuizSocket } from './quiz/live';
+import { QuizRoom } from './quiz/room';
 import { handleSummary } from './admin/summary';
 import { handleDismissNeeds, handleRestoreNeeds } from './admin/needs-you';
 import { handleSearch } from './admin/search';
@@ -207,7 +210,12 @@ export interface Env {
   GOOGLE_CALENDAR_CLIENT_ID?: string;
   GOOGLE_CALENDAR_CLIENT_SECRET?: string;
   GOOGLE_CALENDAR_TOKEN_KEY?: string;
+  // Live quizzes: one room per join code (worker/src/quiz/room.ts).
+  QUIZ_ROOM: DurableObjectNamespace<QuizRoom>;
 }
+
+// The Workers runtime finds Durable Object classes among the entry file's exports.
+export { QuizRoom };
 
 export type AdminContext =
   | { email: string; role: 'admin' }
@@ -272,6 +280,8 @@ export default {
     }
 
     try {
+      if (url.pathname === '/api/quiz/live') return await handleQuizSocket(url, request, env);
+
       let response: Response;
 
       if (url.pathname === '/api/lookup-phone' && request.method === 'POST') {
@@ -717,6 +727,10 @@ export default {
 
           if (!adminResponse) {
             adminResponse = await handleInstagramAdmin(url, request, env, gate.admin.email);
+          }
+
+          if (!adminResponse) {
+            adminResponse = await handleQuizAdmin(url, request, env, gate.admin.email);
           }
 
           if (!adminResponse && url.pathname === '/api/admin/community-hosts') {

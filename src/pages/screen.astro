@@ -1,0 +1,10 @@
+---
+// The projector, or the window shared on a call. Its address carries a private
+// key after the #, which browsers never send to a server.
+import QuizLayout from '../layouts/QuizLayout.astro';
+import Screen from '../components/quiz/Screen.tsx';
+---
+
+<QuizLayout title="BGC big screen" themeColor="#1E4D45">
+  <Screen client:only="react" />
+</QuizLayout>

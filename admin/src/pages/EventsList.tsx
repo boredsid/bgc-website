@@ -270,6 +270,13 @@ export default function EventsList() {
               </div>
               <ChevronRight className="h-5 w-5 text-[#5E574C] shrink-0" />
             </Link>
+            <Link to="/events/quizzes" className="fr-row fr-row-interactive">
+              <div className="flex-1 min-w-0">
+                <div className="text-[17px] font-semibold">Quizzes</div>
+                <div className="text-[14px] text-[#5E574C]">Write rounds, practise, and run them live</div>
+              </div>
+              <ChevronRight className="h-5 w-5 text-[#5E574C] shrink-0" />
+            </Link>
             <Link to="/events/past" className="fr-row fr-row-interactive">
               <div className="flex-1 min-w-0">
                 <div className="text-[17px] font-semibold">Past events</div>

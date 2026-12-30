@@ -15,6 +15,11 @@ import ManualRegistrationDrawer from './pages/ManualRegistrationDrawer';
 import TournamentsList from './pages/TournamentsList';
 import CreateTournamentDrawer from './pages/CreateTournamentDrawer';
 import TournamentDetail from './pages/TournamentDetail';
+import QuizzesList from './pages/QuizzesList';
+import QuizDrawer from './pages/QuizDrawer';
+import QuizBuilder from './pages/QuizBuilder';
+import QuizRoundEditor from './pages/QuizRoundEditor';
+const QuizLive = lazy(() => import('./pages/QuizLive'));
 import Corporate from './pages/Corporate';
 import CalendarSettings from './pages/CalendarSettings';
 import CorporateEnquiries from './pages/CorporateEnquiries';
@@ -71,6 +76,8 @@ function LegacyIdRedirect({ prefix, suffix = '' }: { prefix: string; suffix?: st
 function AdminRoutes() {
   return (
     <Routes>
+      {/* Host controls fill the screen: no menu to tap by accident mid-quiz. */}
+      <Route path="/events/quizzes/:id/live" element={<Suspense fallback={null}><QuizLive /></Suspense>} />
       <Route element={<Layout />}>
         {/* Home */}
         <Route path="/" element={<Dashboard />} />
@@ -93,6 +100,11 @@ function AdminRoutes() {
         <Route path="/events/tournaments" element={<TournamentsList />} />
         <Route path="/events/tournaments/new" element={<><TournamentsList /><CreateTournamentDrawer /></>} />
         <Route path="/events/tournaments/:id" element={<TournamentDetail />} />
+        <Route path="/events/quizzes" element={<QuizzesList />} />
+        <Route path="/events/quizzes/new" element={<><QuizzesList /><QuizDrawer mode="create" /></>} />
+        <Route path="/events/quizzes/:id" element={<QuizBuilder />} />
+        <Route path="/events/quizzes/:id/details" element={<><QuizBuilder /><QuizDrawer mode="edit" /></>} />
+        <Route path="/events/quizzes/:id/rounds/:roundId" element={<QuizRoundEditor />} />
         <Route path="/events/:id" element={<EventDetail />} />
         <Route path="/events/:id/edit" element={<><EventDetail /><EventDrawer mode="edit" /></>} />
         <Route path="/events/:id/guests" element={<EventGuestsPage />} />

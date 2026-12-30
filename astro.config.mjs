@@ -9,7 +9,7 @@ export default defineConfig({
   integrations: [
     react(),
     sitemap({
-      filter: (page) => !page.includes('/pay') && !page.includes('/discord') && !page.includes('/feetpics'),
+      filter: (page) => !page.includes('/pay') && !page.includes('/play') && !page.includes('/screen') && !page.includes('/discord') && !page.includes('/feetpics'),
     }),
     markdownPages(),
   ],
