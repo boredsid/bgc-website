@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ChevronRight, Copy, ExternalLink, MessageCircle, Phone, Plus, Search, Trophy } from 'lucide-react';
+import { ChevronRight, Copy, ExternalLink, MessageCircle, MessageCircleQuestion, Phone, Plus, Search, Trophy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { useRevalidate } from '@/lib/revalidate';
@@ -19,6 +19,7 @@ import { NeedsYouSection } from '@/components/fr/NeedsYouSection';
 import { OnlineInviteCard } from '@/components/OnlineInviteCard';
 import { RelativeDate } from '@/components/RelativeDate';
 import { eventPlace } from '@/lib/onlineEvent';
+import { quizStatus, whatsLeft, type QuizListItem } from '@/lib/quizzes';
 import type {
   Event,
   FinanceTransaction,
@@ -93,6 +94,7 @@ export default function EventDetail() {
   const [dropOffRows, setDropOffRows] = useState<LeadRow[]>([]);
   const [waitlistRows, setWaitlistRows] = useState<LeadRow[]>([]);
   const [tournaments, setTournaments] = useState<TournamentListItem[]>([]);
+  const [quiz, setQuiz] = useState<QuizListItem | null>(null);
   const [txns, setTxns] = useState<FinanceTransaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [guestSearch, setGuestSearch] = useState('');
@@ -113,14 +115,16 @@ export default function EventDetail() {
       fetchAdmin<{ leads: LeadRow[] }>(`/api/admin/leads?waitlist=only&event_id=${encodeURIComponent(id)}`).catch(() => ({ leads: [] })),
       fetchAdmin<{ tournaments: TournamentListItem[] }>(`/api/admin/tournaments?event_id=${encodeURIComponent(id)}`).catch(() => ({ tournaments: [] })),
       fetchAdmin<{ transactions: FinanceTransaction[] }>(`/api/admin/finance/transactions?event_id=${encodeURIComponent(id)}&limit=50`).catch(() => ({ transactions: [] })),
+      fetchAdmin<{ quizzes: QuizListItem[] }>(`/api/admin/quizzes?event_id=${encodeURIComponent(id)}`).catch(() => ({ quizzes: [] })),
     ])
-      .then(([evRes, regRes, dropOffRes, waitlistRes, tourRes, txnRes]) => {
+      .then(([evRes, regRes, dropOffRes, waitlistRes, tourRes, txnRes, quizRes]) => {
         setEvent(evRes.event);
         setRegs(regRes.registrations || []);
         setDropOffRows(dropOffRes.leads || []);
         setWaitlistRows(waitlistRes.leads || []);
         setTournaments(tourRes.tournaments || []);
         setTxns(txnRes.transactions || []);
+        setQuiz(quizRes.quizzes?.[0] ?? null);
       })
       .catch(showApiError)
       .finally(() => setLoading(false));
@@ -245,6 +249,8 @@ export default function EventDetail() {
   }
 
   const primaryTournament = tournaments[0] ?? null;
+  const quizLink = !quiz ? `/events/quizzes/new?event=${event.id}` : quiz.live_code ? `/events/quizzes/${quiz.id}/live?room=${quiz.live_code}` : `/events/quizzes/${quiz.id}`;
+  const quizLine = quiz ? `${quiz.theme ?? quiz.name} · ${whatsLeft(quiz) ?? quizStatus(quiz).label}` : 'Write a quiz for this event';
   const partners = event.guest_admins ?? [];
 
   return (
@@ -363,6 +369,14 @@ export default function EventDetail() {
                   ? `${primaryTournament.name} · ${primaryTournament.game_count} games · ${primaryTournament.active_player_count} players`
                   : 'Create a tournament for this event'}
               </div>
+            </div>
+            <ChevronRight className="h-5 w-5 text-[#5E574C] shrink-0" />
+          </Link>
+
+          <Link to={quizLink} className="fr-row fr-row-interactive">
+            <div className="flex-1 min-w-0">
+              <div className="text-[17px] font-semibold">Quiz</div>
+              <div className="text-[14px] text-[#5E574C] truncate">{quizLine}</div>
             </div>
             <ChevronRight className="h-5 w-5 text-[#5E574C] shrink-0" />
           </Link>
@@ -620,6 +634,19 @@ export default function EventDetail() {
                     <Link to={primaryTournament ? `/tournaments/${primaryTournament.id}` : `/tournaments/new?event=${event.id}`}>
                       <Trophy className="h-4 w-4" />
                       {primaryTournament ? 'Open tournament' : 'Create tournament'}
+                    </Link>
+                  </Button>
+                </div>
+
+                <div className="h-px bg-[#F0E8DC]" />
+
+                <div className="space-y-2">
+                  <span className="fr-lbl">Quiz</span>
+                  <p className="text-[15px] text-[#3B362F]">{quizLine}</p>
+                  <Button asChild variant="outline" size="sm">
+                    <Link to={quizLink}>
+                      <MessageCircleQuestion className="h-4 w-4" />
+                      {quiz?.live_code ? 'Open host controls' : quiz ? 'Open quiz' : 'Create quiz'}
                     </Link>
                   </Button>
                 </div>

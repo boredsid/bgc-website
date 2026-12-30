@@ -1,0 +1,8 @@
+---
+import QuizLayout from '../layouts/QuizLayout.astro';
+import Player from '../components/quiz/Player.tsx';
+---
+
+<QuizLayout title="Join the quiz — Board Game Company" themeColor="#1E4D45">
+  <Player client:only="react" />
+</QuizLayout>
