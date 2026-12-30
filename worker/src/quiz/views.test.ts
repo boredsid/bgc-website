@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { answering, buzz, createRoom, hostAction, join, joinSide, primaryAction, questionOf, submit, tick, type Player } from './engine';
+import { answering, buzz, createRoom, hostAction, join, joinSide, primaryAction, questionOf, submit, tap, tick, type Player } from './engine';
 import type { AnswerMode, HostAction, QuizContent } from './protocol';
-import { teamContent, testContent } from './test-content';
+import { teamContent, testContent, wallContent } from './test-content';
+import { wallTiles } from './protocol';
 import { frame, hostView, playerView, screenView } from './views';
 
 /** Plays a whole quiz, handing every step to `look`. */
@@ -18,12 +19,23 @@ function play(content: QuizContent, withTeam: boolean, look: (at: { revealed: bo
   };
   const host = (a: Partial<HostAction>) => { const r = hostAction(room, content, { step: room.step, ...a } as HostAction, now); expect(r).toEqual({ ok: true }); show(); };
   show();
+  let solving = 0;
   for (let i = 0; i < 200 && room.phase !== 'finished'; i++) {
     now += 100;
     const q = room.question;
     const wanted = q && questionOf(room, content);
     if (room.phase === 'board') { host({ type: 'pick', question: content.rounds[room.round].questions.find((x) => !room.used.includes(x.id))!.id }); continue; }
     if (q?.stage === 'wager') { host({ type: 'wager', points: 10 }); continue; }
+    if (q?.stage === 'open' && q.part === 'wall' && solving < 3) {
+      // One side finds its groups while the others look on.
+      wallTiles(wanted!).forEach((t, at) => { if (t.group === solving) { tap(room, content, people[0], wanted!.id, at); show(); } });
+      solving++;
+      continue;
+    }
+    if (q?.stage === 'open' && q.part === 'pounce' && !Object.keys(q.answers).length) {
+      people.forEach((p, k) => submit(room, content, p, wanted!.id, { text: ['Paris', 'Rome', 'Oslo'][k] }, true, now));
+      show();
+    }
     const typed = content.rounds[room.round].type === 'nearest' ? ['555', '666'] : ['Paris', 'Rome'];
     if (q?.stage === 'open' && room.modes[room.round] === 'phones' && !Object.keys(q.answers).length) {
       submit(room, content, people[0], wanted!.id, { text: typed[0], option: 1 }, false, now); show();
@@ -43,9 +55,9 @@ function play(content: QuizContent, withTeam: boolean, look: (at: { revealed: bo
 }
 
 describe('secrecy', () => {
-  const each = (['as written', 'phones', 'buzz', 'aloud'] as const).flatMap((mode) => [['solo', mode], ['teams', mode]] as const);
+  const each = [...(['as written', 'phones', 'buzz', 'aloud'] as const).flatMap((mode) => [['solo', mode], ['teams', mode]] as const), ['walls', 'as written'] as const];
   it.each(each)('phones and the big screen never get an answer early (%s, %s)', (kind, mode) => {
-    const content = kind === 'teams' ? teamContent() : testContent();
+    const content = kind === 'walls' ? wallContent() : kind === 'teams' ? teamContent() : testContent();
     if (mode !== 'as written') content.rounds.forEach((r) => { if (r.type !== 'nearest') r.answer_mode = mode as AnswerMode; });
     let steps = 0;
     const seen = new Set<string>();
@@ -61,7 +73,15 @@ describe('secrecy', () => {
             if (here) seen.add(q.id);
             if (q.note && !out) expect(text).not.toContain(q.note);
             // For multiple choice the text is one of the options, so check nothing marks it out.
-            if (r.type !== 'multiple_choice' && !out) expect(text).not.toContain(q.answer);
+            if (r.type !== 'multiple_choice' && q.answer && !out) expect(text).not.toContain(q.answer);
+            // Which tiles go together, and why, stay in the room. Only the side that found a group sees it.
+            for (const g of q.data.groups ?? []) {
+              if (!out) expect(text).not.toContain(g.link);
+              if (!out && text !== phones[0] && view.part !== 'links') expect(text).not.toContain(JSON.stringify(g.words).slice(1, -1));
+              if (!here) expect(text).not.toContain(g.words[0]);
+            }
+            if (q.data.uncover && !out) for (const phone of phones) expect(phone).not.toContain(q.image_url);
+            if (q.data.sound_url) for (const phone of phones) expect(phone).not.toContain(q.data.sound_url);
             if (r.type === 'multiple_choice' && here && !revealed) expect(text).not.toMatch(/"correct"|"right":true/);
             // Clues come one at a time, squares are blank until they're picked, and bets go in blind.
             (q.data.clues ?? []).forEach((c, i) => { if (!out && !(here && i <= clue)) expect(text).not.toContain(c); });

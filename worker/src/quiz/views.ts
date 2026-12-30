@@ -3,13 +3,13 @@
 // hidden on the page, they aren't sent. views.test.ts checks every step.
 
 import {
-  answering, canJoin, hasTeams, keyOf, labelOf, maxWager, membersOf, missBy, modeOf, primaryAction, questionOf, ranking, roundOf, squareName, stake, tieToBreak,
+  answering, canJoin, hasTeams, keyOf, labelOf, linking, linkKey, maxWager, membersOf, missBy, modeOf, primaryAction, questionOf, ranking, roundOf, squareName, stake, tieToBreak, uncovering,
   type Player, type QuestionState, type RoomState,
 } from './engine';
 import {
-  BOARD_COLS, BOARD_ROWS, CLUES, puzzleOf, readNumber, topPoints,
-  type BoardView, type BuzzView, type HostView, type MarkGroup, type PickView, type PlayerView, type QuestionView,
-  type QuizContent, type RevealView, type ScreenView, type TeamView, type TimerView,
+  BOARD_COLS, BOARD_ROWS, CLUES, puzzleOf, readNumber, topPoints, UNCOVER_FROM, wallTiles,
+  type BoardView, type BuzzView, type HostView, type MarkGroup, type PickView, type PlayerView, type PlayerWall, type QuestionView,
+  type QuizContent, type QuizQuestion, type RevealView, type ScreenView, type TeamView, type TimerView,
 } from './protocol';
 
 /** Worked out once per change and shared by everyone's view. */
@@ -37,6 +37,7 @@ function base(f: Frame) {
   return {
     phase: state.phase,
     stage: state.question?.stage ?? null,
+    part: state.question?.part ?? null,
     quiz: { name: content.name, theme: content.theme, look: content.look },
     practice: state.kind === 'practice',
     teams_on: hasTeams(state),
@@ -53,12 +54,14 @@ function base(f: Frame) {
   };
 }
 
-/** `all` is for the host, who may read ahead. Everyone else gets only what's been shown. */
-function questionView(f: Frame, all = false): QuestionView | null {
+/** The host may read ahead. Everyone else gets only what's been shown. */
+function questionView(f: Frame, who: 'host' | 'screen' | 'player'): QuestionView | null {
+  const all = who === 'host';
   const q = questionOf(f.state, f.content);
   const round = roundOf(f.state, f.content);
   if (!q || !round) return null;
-  const { stage, clue } = f.state.question!;
+  const { stage, clue, part, shown_ms, opened_at } = f.state.question!;
+  const covered = uncovering(f.state, f.content) && stage !== 'revealed';
   const over = all || stage === 'revealed';
   // They bet before they see it.
   const hidden = stage === 'wager' && !all;
@@ -68,7 +71,8 @@ function questionView(f: Frame, all = false): QuestionView | null {
     total: f.state.tie ? 1 : round.questions.length,
     prompt: hidden ? '' : q.prompt,
     options: round.type === 'multiple_choice' ? (q.data.options ?? []) : null,
-    image_url: hidden ? null : q.image_url,
+    // The whole picture would be on the phone to look at, so a covered one stays on the big screen.
+    image_url: hidden || (covered && who === 'player') ? null : q.image_url,
     clues: count ? Array.from({ length: count }, (_, i) => (over || i <= clue ? (q.data.clues?.[i] ?? '') : null)) : null,
     shown: count ? clue + 1 : 0,
     ladder: count ? (round.config.ladder ?? null) : null,
@@ -76,6 +80,9 @@ function questionView(f: Frame, all = false): QuestionView | null {
     letters: round.type === 'missing_vowels' && (over || stage !== 'reading') ? puzzleOf(q) : null,
     unit: q.data.unit || null,
     square: squareName(round, q),
+    tiles: round.type === 'wall' && (over || part !== null) ? wallTiles(q).map((t) => t.word) : null,
+    uncover: covered ? { id: q.id, shown_ms, since: stage === 'open' ? opened_at : null, from: round.config.uncover_from ?? UNCOVER_FROM, to: round.config.points_right } : null,
+    sound: !!q.data.sound_url,
   };
 }
 
@@ -115,25 +122,54 @@ function buzzView(state: RoomState): BuzzView | null {
 }
 
 function turnView(state: RoomState): ScreenView['turn'] {
-  const team = modeOf(state) === 'aloud' && state.question?.wager === null ? answering(state) : null;
+  // While pounces are open nobody is answering yet, but everyone knows who it goes to first.
+  const team = modeOf(state) === 'aloud' && state.question?.wager === null ? (state.question.part === 'pounce' ? (state.question.order[0] ?? null) : answering(state)) : null;
   return team ? { team, next: state.question!.order.slice(1, 4) } : null;
 }
 
-const lockedTeams = (q: QuestionState | null) =>
-  (q ? Object.entries(q.answers).filter(([, a]) => a.locked_at !== null).sort((a, b) => a[1].locked_at! - b[1].locked_at!).map(([t]) => t) : []);
+const lockedTeams = (q: QuestionState | null): string[] =>
+  (q ? [...Object.entries(q.answers), ...Object.entries(q.walls)].filter(([, a]) => a.locked_at !== null).sort((a, b) => a[1].locked_at! - b[1].locked_at!).map(([t]) => t) : []);
+const pouncers = (state: RoomState): string[] => (state.question?.part === 'pounce' || state.question?.part === 'bounce' ? lockedTeams(state.question) : []);
+
+/** How far each side has got with its wall. Counts only, so nobody learns which group. */
+function wallsView(f: Frame): ScreenView['walls'] {
+  const q = f.state.question;
+  if (!q || q.stage !== 'open' || !q.part || !Object.keys(q.walls).length) return null;
+  return f.teams.filter((t) => q.walls[t.id]).map((t) => ({ team: t.id, found: q.walls[t.id].found.length, done: q.part === 'links' ? q.walls[t.id].locked_at !== null : q.walls[t.id].found.length === 4 }))
+    .sort((a, b) => Number(b.done) - Number(a.done) || b.found - a.found);
+}
+
+/** What they called each group of a wall, doubtful ones first. */
+function linkGroups(f: Frame, q: QuestionState, wanted: QuizQuestion): MarkGroup[] {
+  const byKey = new Map<string, MarkGroup>();
+  for (const [team, w] of Object.entries(q.walls)) {
+    w.links.forEach((text, i) => {
+      if (!text.trim()) return;
+      const key = linkKey(i, text);
+      const group = byKey.get(key);
+      if (group) group.teams.push(team);
+      else byKey.set(key, { key, text: text.trim(), teams: [team], right: w.marks[i], auto: !w.hand[i], about: wanted.data.groups?.[i]?.link ?? null });
+    });
+  }
+  const rank = (g: MarkGroup) => (g.right === null ? 0 : g.right ? 1 : 2);
+  return [...byKey.values()].sort((a, b) => rank(a) - rank(b) || Number(a.key[0]) - Number(b.key[0]));
+}
 
 function groups(f: Frame): MarkGroup[] {
   const q = f.state.question;
   const wanted = questionOf(f.state, f.content);
-  if (!q || !wanted || modeOf(f.state) !== 'phones') return [];
-  const nearest = roundOf(f.state, f.content)!.type === 'nearest';
+  if (!q || !wanted) return [];
+  const { type } = roundOf(f.state, f.content)!;
+  if (type === 'wall') return linkGroups(f, q, wanted);
+  if (modeOf(f.state) !== 'phones' && type !== 'pounce') return [];
+  const nearest = type === 'nearest';
   const byKey = new Map<string, MarkGroup>();
   for (const [team, a] of Object.entries(q.answers)) {
     const key = keyOf(a);
     const text = a.option !== null ? (wanted.data.options?.[a.option] ?? '') : nearest ? String(readNumber(a.text) ?? '') : a.text.trim();
     const group = byKey.get(key);
     if (group) group.teams.push(team);
-    else byKey.set(key, { key, text, teams: [team], right: a.right, auto: a.auto });
+    else byKey.set(key, { key, text, teams: [team], right: a.right, auto: a.auto, about: null });
   }
   if (nearest) return [...byKey.values()].sort((a, b) => missBy(a, wanted) - missBy(b, wanted));
   const rank = (g: MarkGroup) => (g.right === null ? 0 : g.right ? 1 : 2);
@@ -145,24 +181,32 @@ function revealView(f: Frame): RevealView | null {
   const q = f.state.question;
   const wanted = questionOf(f.state, f.content);
   if (!q || !wanted || q.stage !== 'revealed') return null;
-  const picks: PickView[] = groups(f).map((g) => ({
+  const { type } = roundOf(f.state, f.content)!;
+  const picks: PickView[] = type === 'wall' ? [] : groups(f).map((g) => ({
     text: g.text, option: g.key.startsWith('#') ? Number(g.key.slice(1)) : null, teams: g.teams, right: g.right === true,
   }));
   return {
     answer: wanted.answer, option: wanted.data.options ? (wanted.data.correct ?? null) : null, note: wanted.note, picks,
     scored: Object.entries(q.given).filter(([, points]) => points !== 0).map(([team, points]) => ({ team, points })),
-    number: roundOf(f.state, f.content)!.type === 'nearest' ? readNumber(wanted.answer) : null,
+    number: type === 'nearest' ? readNumber(wanted.answer) : null,
+    groups: type === 'wall' ? (wanted.data.groups ?? []).map((g, i) => ({
+      link: g.link, words: g.words,
+      found: Object.entries(q.walls).filter(([, w]) => w.found.includes(i)).map(([t]) => t),
+      named: Object.entries(q.walls).filter(([, w]) => w.marks[i] === true).map(([t]) => t),
+    })) : null,
   };
 }
 
 export function screenView(f: Frame): ScreenView {
   const q = f.state.question;
+  const sound = questionOf(f.state, f.content)?.data.sound_url;
   return {
-    ...base(f), role: 'screen', code: f.state.code, question: questionView(f), timer: timerView(q), teams: f.teams,
+    ...base(f), role: 'screen', code: f.state.code, question: questionView(f, 'screen'), timer: timerView(q), teams: f.teams,
     // Names only matter where they're read: before the start, and at the end.
     members: f.state.phase === 'lobby' || f.state.phase === 'finished' ? f.members : {}, people: f.state.players.length,
     locked: q?.stage === 'open' ? lockedTeams(q) : [], buzz: buzzView(f.state), turn: turnView(f.state),
-    wagering: q?.stage === 'wager' ? f.state.picker : null, reveal: revealView(f),
+    wagering: q?.stage === 'wager' ? f.state.picker : null, reveal: revealView(f), cover_url: f.content.cover_url,
+    pounced: pouncers(f.state), walls: wallsView(f), sound: sound && q?.stage !== 'wager' ? { url: sound, ...f.state.sound } : null,
   };
 }
 
@@ -185,6 +229,26 @@ function playerBuzz(f: Frame, player: Player): PlayerView['buzz'] {
   return { state: 'other', first, by: null, place: 0, gap_ms: 0 };
 }
 
+/** A side's own wall. What's still to find is only words: which go together never leaves the room. */
+function playerWall(f: Frame, player: Player): PlayerWall | null {
+  const q = f.state.question;
+  const wanted = questionOf(f.state, f.content);
+  const w = q?.walls[player.team];
+  if (!q || !wanted || !w || (q.stage !== 'open' && q.stage !== 'checking')) return null;
+  const tiles = wallTiles(wanted);
+  const wordsOf = (group: number) => wanted.data.groups![group].words;
+  // Once it's closed there's nothing left to give away, and everyone gets to name all four.
+  const known = q.part === 'links' ? [...w.found, ...[0, 1, 2, 3].filter((g) => !w.found.includes(g))] : w.found;
+  const by = w.last && w.last.by !== player.id ? teammate(f.state, w.last.by) : null;
+  return {
+    tiles: tiles.map((t, i) => ({ i, word: t.word, group: t.group })).filter((t) => !known.includes(t.group)).map(({ i, word }) => ({ i, word })),
+    picked: w.picked, found: known.map((group) => ({ group, words: wordsOf(group) })),
+    tries: w.found.length === 2 && q.part === 'wall' ? w.tries : null, misses: w.misses,
+    last: by ? { by, word: tiles[w.last!.tile].word, on: w.last!.on } : null,
+    linking: linking(q, player.team), links: w.links, sent: w.locked_at !== null,
+  };
+}
+
 /** Who they could join: teams first, then people on their own. */
 function othersView(f: Frame, player: Player): PlayerView['others'] {
   return f.state.teams.filter((t) => t.id !== player.team)
@@ -203,11 +267,12 @@ export function playerView(f: Frame, player: Player, browsing = false): PlayerVi
   const turn = turnView(state);
   const shown = q?.stage === 'revealed';
   const nameOf = (id: string | null) => state.teams.find((t) => t.id === id)?.name ?? '';
-  const typed = mode === 'phones' && q?.wager === null;
+  const type = roundOf(state, content)?.type;
+  const typed = (mode === 'phones' || (type === 'pounce' && !!a)) && q?.wager === null;
   const nearest = shown && roundOf(state, content)!.type === 'nearest' ? groups(f)[0] : undefined;
   return {
     ...base(f), role: 'player', code: state.code,
-    question: mode === 'phones' || content.question_on_phones ? questionView(f) : null,
+    question: mode === 'phones' || type === 'pounce' || content.question_on_phones ? questionView(f, 'player') : null,
     timer: timerView(q),
     me: {
       player: player.id, name: player.name, team: mine, members: membersOf(state, team).filter((p) => p !== player).map((p) => p.name), teams: f.teams.length,
@@ -215,17 +280,26 @@ export function playerView(f: Frame, player: Player, browsing = false): PlayerVi
     },
     can_join: canJoin(state, player), others: browsing && canJoin(state, player) ? othersView(f, player) : null,
     answer: a && {
-      text: a.text, option: a.option, locked: a.locked_at !== null || q!.stage !== 'open',
+      text: a.text, option: a.option, locked: a.locked_at !== null || q!.stage !== 'open' || q!.part === 'bounce',
       by: a.by === player.id ? null : teammate(state, a.by), worth: a.worth,
     },
     buzz: playerBuzz(f, player),
-    turn: turn && { you: turn.team === team, name: nameOf(turn.team), away: Math.max(0, q!.order.indexOf(team)) },
+    wall: playerWall(f, player),
+    pounce: q?.part === 'pounce' && q.stage === 'open' ? {
+      can: q.order[0] !== team && !a?.locked_at, first: nameOf(q.order[0] ?? null),
+      away: q.order.filter((t) => t === team || !q.answers[t]?.locked_at).indexOf(team),
+    } : null,
+    turn: !turn || q!.part === 'pounce' ? null : { you: turn.team === team, name: nameOf(turn.team), away: Math.max(0, q!.order.indexOf(team)) },
     picking: state.phase === 'board' || q?.stage === 'wager' ? { you: state.picker === team, name: nameOf(state.picker) } : null,
     reveal: shown && wanted ? {
       answer: wanted.answer, option: wanted.data.options ? (wanted.data.correct ?? null) : null,
-      right: typed ? (a ? a.right === true : null) : (q!.given[team] ?? 0) > 0 ? true : q!.tried.includes(team) ? false : null,
+      right: type === 'wall' ? (q!.walls[team] ? (q!.given[team] ?? 0) > 0 : null)
+        : typed ? (a ? a.right === true : null) : (q!.given[team] ?? 0) > 0 ? true : q!.tried.includes(team) ? false : null,
       points: q!.given[team] ?? 0,
       nearest: nearest ? nearest.text : null,
+      groups: type === 'wall' ? (wanted.data.groups ?? []).map((g, i) => ({
+        link: g.link, words: g.words, found: q!.walls[team]?.found.includes(i) ?? false, said: q!.walls[team]?.links[i].trim() ?? '', right: q!.walls[team]?.marks[i] === true,
+      })) : null,
     } : null,
   };
 }
@@ -241,22 +315,26 @@ export function hostView(f: Frame, online: ReadonlySet<string>, saved: boolean |
   const live = new Set(state.players.filter((p) => p.bot || online.has(p.id)).map((p) => p.team));
   const bots = new Set(state.players.filter((p) => p.bot).map((p) => p.team));
   return {
-    ...base(f), role: 'host', code: state.code, question: questionView(f, true), timer: timerView(q),
+    ...base(f), role: 'host', code: state.code, question: questionView(f, 'host'), timer: timerView(q),
     primary: primaryAction(state, content), step: state.step,
-    answer: wanted && { text: wanted.answer, accept: wanted.accept, note: wanted.note },
-    coming_up: upcoming ? upcoming.prompt || upcoming.data.clues?.[0] || upcoming.answer : nextRound ? `Round ${state.round + 2}: ${labelOf(state, content, state.round + 1)}` : null,
+    answer: wanted && {
+      text: wanted.data.groups ? wanted.data.groups.map((g) => g.link).join(', ') : wanted.answer, accept: wanted.accept, note: wanted.note,
+      groups: wanted.data.groups?.map(({ link, words }) => ({ link, words })) ?? null,
+    },
+    coming_up: upcoming ? upcoming.prompt || upcoming.data.clues?.[0] || upcoming.answer || upcoming.data.groups?.map((g) => g.link).join(', ') || '' : nextRound ? `Round ${state.round + 2}: ${labelOf(state, content, state.round + 1)}` : null,
     teams: f.teams.map((t) => ({
       ...t, online: live.has(t.id), bot: bots.has(t.id),
       members: membersOf(state, t.id).map((p) => ({ id: p.id, name: p.name, online: p.bot || online.has(p.id) })),
     })),
     people: state.players.filter((p) => p.bot || online.has(p.id)).length,
     locked: q?.stage === 'open' ? lockedTeams(q) : [],
-    groups: q && (q.stage === 'checking' || q.stage === 'revealed') ? groups(f) : [],
+    groups: q && (q.stage === 'checking' || q.stage === 'revealed' || q.part === 'bounce') ? groups(f) : [],
     buzz: buzzView(state), turn: turnView(state), reveal: revealView(f),
     undo: state.history.length ? state.history[state.history.length - 1].label : null,
     latecomers: state.latecomers,
     run_sheet: content.rounds.map((r, i) => ({ label: labelOf(state, content, i), type: r.type, mode: state.modes[i], questions: r.questions.length })),
     saved,
+    pounced: pouncers(state), walls: wallsView(f), sound: wanted?.data.sound_url ? { playing: state.sound.playing } : null,
     can_break_tie: tieToBreak(state, content) !== null,
     wagering: q?.stage === 'wager' ? state.picker : null,
     max_wager: q?.stage === 'wager' ? maxWager(state, content) : null,

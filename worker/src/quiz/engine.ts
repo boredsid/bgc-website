@@ -6,9 +6,11 @@
 
 import { markTyped, normalise } from './marking';
 import {
-  CLUES, MAX_TEAM_NAME, modesFor, readNumber, roundLabel, TIE_BREAKS, topPoints,
-  type AnswerMode, type HostAction, type Phase, type QuizContent, type QuizQuestion, type QuizRound, type RefusalReason, type Stage,
+  CLUES, LINK_SECONDS, MAX_TEAM_NAME, modesFor, readNumber, roundLabel, TIE_BREAKS, tilesOff, topPoints, UNCOVER_FROM, uncoverWorth,
+  type AnswerMode, type HostAction, type Part, type Phase, type QuizContent, type QuizQuestion, type QuizRound, type RefusalReason, type Stage,
 } from './protocol';
+
+import { markLinks, newWall, solved, tapTile, wallPoints, type WallState } from './wall';
 
 export const MAX_PLAYERS = 200;
 export const MAX_NAME = 24;
@@ -54,7 +56,7 @@ export interface Answer {
   /** What it was worth when it went in, for rounds where that drops with each clue. */
   worth: number | null;
 }
-interface BotMove { at: number; team: string; kind: 'lock' | 'buzz'; text: string; option: number | null }
+interface BotMove { at: number; team: string; kind: 'lock' | 'buzz' | 'wall'; text: string; option: number | null }
 
 export interface QuestionState {
   stage: Stage;
@@ -78,8 +80,20 @@ export interface QuestionState {
   clue: number;
   /** A secret wager: what the picking team bet. Only they get a go. */
   wager: number | null;
+  /** Which half of a wall, or of a pounce-and-bounce question. */
+  part: Part | null;
+  walls: Record<string, WallState>;
+  /** How long a hidden picture has been uncovering, up to the last buzz. */
+  shown_ms: number;
   bots: BotMove[];
 }
+const freshQuestion = (seconds: number): QuestionState => ({
+  stage: 'reading', opened_at: null, deadline: null, left_ms: null, total_ms: seconds * 1000,
+  answers: {}, queue: [], settle_at: null, resolved_at: null, tried: [], order: [], given: {}, clue: -1, wager: null, part: null, walls: {}, shown_ms: 0, bots: [],
+});
+
+/** How many got a question, for the results page. */
+export interface QuestionStat { round: number; number: number; right: number; of: number; mode: AnswerMode }
 
 /** Where a clue board or a tie-break has got to. */
 interface Progress {
@@ -92,9 +106,12 @@ interface Progress {
   /** Settles level scores. Lower is better. */
   tie_rank: Record<string, number>;
   tie_used: number;
+  /** By question, once its answer is out. */
+  stats: Record<string, QuestionStat>;
 }
-const newProgress = (): Progress => ({ used: [], picker: null, tie: null, tie_rank: {}, tie_used: 0 });
-const progressOf = ({ used, picker, tie, tie_rank, tie_used }: Progress): Progress => ({ used: [...used], picker, tie: tie && [...tie], tie_rank: { ...tie_rank }, tie_used });
+const newProgress = (): Progress => ({ used: [], picker: null, tie: null, tie_rank: {}, tie_used: 0, stats: {} });
+const progressOf = ({ used, picker, tie, tie_rank, tie_used, stats }: Progress): Progress =>
+  ({ used: [...used], picker, tie: tie && [...tie], tie_rank: { ...tie_rank }, tie_used, stats: { ...stats } });
 
 interface Snapshot extends Progress {
   label: string;
@@ -127,6 +144,8 @@ export interface RoomState extends Progress {
   /** Whose turn comes first on the next out-loud question. Counts up. */
   turn: number;
   step: number;
+  /** This question's sound on the big screen. */
+  sound: { id: number; playing: boolean };
   latecomers: boolean;
   history: Snapshot[];
   seed: number;
@@ -140,7 +159,7 @@ export function createRoom(content: QuizContent, o: { kind: 'live' | 'practice';
   const state: RoomState = {
     kind: o.kind, code: o.code, phase: 'lobby', round: 0, index: 0, question: null,
     modes: content.rounds.map((r) => r.answer_mode), teams: [], players: [], blocked: [], next_id: 1, log: [],
-    turn: 0, step: 1, latecomers: true, history: [], seed: o.seed ?? 1, ...newProgress(),
+    turn: 0, step: 1, sound: { id: 0, playing: false }, latecomers: true, history: [], seed: o.seed ?? 1, ...newProgress(),
   };
   if (o.kind === 'practice') {
     const bots = BOT_NAMES.map((name) => addPlayer(state, `bot:${name}`, name, true));
@@ -155,12 +174,14 @@ export function createRoom(content: QuizContent, o: { kind: 'live' | 'practice';
 
 /** Brings a room saved by an earlier version of this code up to date. */
 export function upgradeRoom(state: RoomState, content: QuizContent): void {
-  if ('tie_used' in state) return;
+  if ('stats' in state) return;
   const old = state as RoomState;
-  Object.assign(old, { ...newProgress(), history: [] });
+  // Undo can't go back to before the change.
+  Object.assign(old, { ...newProgress(), sound: { id: 0, playing: false }, ...(state as object), history: [] });
   old.teams.forEach((t) => { t.piece ??= null; });
-  if (old.question) Object.assign(old.question, { clue: -1, wager: null });
+  if (old.question) old.question = { ...freshQuestion(content.rounds[old.round]?.config.seconds ?? 30), ...old.question };
   content.tie_break ??= null;
+  content.cover_url ??= null;
 }
 
 // ---------------------------------------------------------------------------
@@ -240,6 +261,7 @@ function dropSide(state: RoomState, id: string): void {
   if (state.picker === id) state.picker = lastPlace(state);
   const q = state.question;
   if (!q) return;
+  delete q.walls[id];
   delete q.answers[id];
   q.queue = q.queue.filter((b) => b.team !== id);
   q.order = q.order.filter((t) => t !== id);
@@ -343,8 +365,15 @@ export function results(state: RoomState, content: QuizContent) {
     const row = perTeam.get(team);
     if (row) row[Math.min(round, row.length - 1)] += points;
   }
-  return ranking(state).map((r) => ({ name: r.team.name, place: r.place, total: r.score, round_points: perTeam.get(r.team.id)! }));
+  return ranking(state).map(({ team, score, place }) => ({
+    name: team.name, place, total: score, round_points: perTeam.get(team.id)!,
+    piece: team.piece, colour: team.colour, members: membersOf(state, team.id).length,
+    // Only a name somebody chose for a team may ever be shown in public. The rest are people's own names.
+    public_name: team.piece !== null && team.named ? team.name : null,
+  }));
 }
+
+export const statsOf = (state: RoomState): QuestionStat[] => Object.values(state.stats).sort((a, b) => a.round - b.round || a.number - b.number);
 
 // ---------------------------------------------------------------------------
 // Where we are
@@ -377,10 +406,22 @@ export function stake(state: RoomState, content: QuizContent): { right: number; 
     const value = topPoints(round, wanted);
     return { right: value, wrong: config.lose_value ? value : 0 };
   }
+  if (round.type === 'wall') return { right: topPoints(round, wanted), wrong: 0 };
+  // Pouncing is the risk. The bounce costs nothing.
+  if (round.type === 'pounce') return { right: config.points_right, wrong: q.part === 'bounce' ? 0 : config.points_wrong };
+  if (uncovering(state, content)) return { right: uncoverWorth(tilesOff(q.shown_ms), config.uncover_from ?? UNCOVER_FROM, config.points_right), wrong: config.points_wrong };
   return { right: config.ladder?.[Math.max(0, q.clue)] ?? config.points_right, wrong: config.points_wrong };
 }
+/** A picture that shows bit by bit. It only works when a buzz can stop it. */
+export function uncovering(state: RoomState, content: QuizContent): boolean {
+  const q = questionOf(state, content);
+  return !!q?.data.uncover && !!q.image_url && roundOf(state, content)!.type === 'open' && modeOf(state) === 'buzz';
+}
+const isWall = (state: RoomState, content: QuizContent) => roundOf(state, content)?.type === 'wall';
+/** This side can name what links the groups: it has found them all, or time is up. */
+export const linking = (q: QuestionState, team: string): boolean => q.part === 'links' || (q.part === 'wall' && !!q.walls[team] && solved(q.walls[team]));
 const moreClues = (state: RoomState, content: QuizContent) => state.question!.clue < (CLUES[roundOf(state, content)!.type] ?? 0) - 1;
-const allIn = (state: RoomState) => playing(state).every((t) => state.question!.answers[t.id]?.locked_at);
+const allIn = (state: RoomState) => playing(state).every((t) => state.question!.answers[t.id]?.locked_at || state.question!.walls[t.id]?.locked_at);
 /** "Rivers for 30". */
 export function squareName(round: QuizRound, q: QuizQuestion): string | null {
   return round.type === 'clue_board' ? `${round.config.categories?.[q.data.col ?? 0]?.trim() || 'Clue'} for ${topPoints(round, q)}` : null;
@@ -400,7 +441,7 @@ export function answering(state: RoomState): string | null {
   if (!q) return null;
   if (q.wager !== null) return q.stage === 'buzzed' ? (q.queue[0]?.team ?? null) : null;
   if (modeOf(state) === 'buzz') return q.stage === 'buzzed' ? (q.queue[0]?.team ?? null) : null;
-  if (modeOf(state) === 'aloud') return q.stage === 'open' ? (q.order[0] ?? null) : null;
+  if (modeOf(state) === 'aloud') return q.stage === 'open' && q.part !== 'pounce' ? (q.order[0] ?? null) : null;
   return null;
 }
 
@@ -425,14 +466,19 @@ export function primaryAction(state: RoomState, content: QuizContent): { label: 
     case 'reading':
       if (round!.type === 'missing_vowels') return at('Show the letters');
       if (CLUES[round!.type]) return at('Show clue 1');
+      if (round!.type === 'wall') return at('Show the wall');
+      if (round!.type === 'pounce') return at('Open the pounce');
+      if (uncovering(state, content)) return at('Start uncovering');
       return at(mode === 'buzz' ? 'Open the buzzers' : 'Open answers');
     case 'open':
       if (moreClues(state, content) && !(mode === 'phones' && allIn(state))) return at(`Show clue ${q.clue + 2}`);
+      if (q.part === 'pounce') return at('Close the pounce');
+      if (q.part === 'wall') return at(allIn(state) ? 'Close answers' : 'Close the wall');
       if (mode !== 'phones') return null;
       return at(round!.type === 'multiple_choice' ? `Close answers and show ${short(answer)}` : 'Close answers');
     case 'checking': {
-      const waiting = new Set(Object.values(q.answers).filter((a) => a.right === null).map((a) => keyOf(a))).size;
-      return at(`Show ${short(answer)}`, waiting ? `Mark ${waiting === 1 ? 'the answer' : `the ${waiting} answers`} above first` : null);
+      const waiting = unmarked(q).size;
+      return at(round!.type === 'wall' ? 'Show the groups' : `Show ${short(answer)}`, waiting ? `Mark ${waiting === 1 ? 'the answer' : `the ${waiting} answers`} above first` : null);
     }
     case 'revealed':
       if (state.tie) return at('Show the winners');
@@ -445,6 +491,13 @@ export function primaryAction(state: RoomState, content: QuizContent): { label: 
 // Playing
 // ---------------------------------------------------------------------------
 
+/** Answers waiting for the host, each once. */
+const unmarked = (q: QuestionState): Set<string> => new Set([
+  ...Object.values(q.answers).filter((a) => a.right === null).map((a) => keyOf(a)),
+  ...Object.values(q.walls).flatMap((w) => w.marks.flatMap((m, i) => (m === null ? [linkKey(i, w.links[i])] : []))),
+]);
+/** The same words can be right for one group and wrong for another. */
+export const linkKey = (group: number, text: string): string => `${group}:${normalise(text) || '-'}`;
 export const keyOf = (a: Pick<Answer, 'text' | 'option'>) => (a.option !== null ? `#${a.option}` : normalise(a.text) || '-');
 
 function random(state: RoomState): number {
@@ -459,10 +512,9 @@ function startQuestion(state: RoomState, content: QuizContent, now: number): voi
   const round = roundOf(state, content)!;
   const board = round.type === 'clue_board';
   state.phase = 'question';
-  const q: QuestionState = {
-    stage: 'reading', opened_at: null, deadline: null, left_ms: null, total_ms: round.config.seconds * 1000,
-    answers: {}, queue: [], settle_at: null, resolved_at: null, tried: [], order: [], given: {}, clue: -1, wager: null, bots: [],
-  };
+  const q = freshQuestion(round.config.seconds);
+  // Whatever the last question was playing stops.
+  state.sound.playing = false;
   state.question = q;
   if (board && round.questions[state.index].data.wager && state.picker) {
     q.stage = 'wager';
@@ -473,16 +525,19 @@ function startQuestion(state: RoomState, content: QuizContent, now: number): voi
   if (!board) state.turn++;
   const start = !ids.length ? 0 : board ? Math.max(0, ids.indexOf(state.picker!)) : (state.turn - 1) % ids.length;
   q.order = [...ids.slice(start), ...ids.slice(0, start)];
-  // Nothing to open: the host reads it out and that team answers. Clues still wait for the host.
-  if (!CLUES[round.type] && round.type !== 'missing_vowels') open(state, content, now);
+  // Nothing to open: the host reads it out and that team answers. Clues and pounces still wait for the host.
+  if (!CLUES[round.type] && round.type !== 'missing_vowels' && round.type !== 'pounce') open(state, content, now);
 }
 
 function open(state: RoomState, content: QuizContent, now: number): void {
   const q = state.question!;
   q.stage = 'open';
   q.opened_at = now;
-  if (q.clue < 0 && CLUES[roundOf(state, content)!.type]) q.clue = 0;
-  q.deadline = modeOf(state) === 'phones' ? now + q.total_ms : null;
+  const { type } = roundOf(state, content)!;
+  if (q.clue < 0 && CLUES[type]) q.clue = 0;
+  if (type === 'wall') { q.part = 'wall'; for (const t of playing(state)) q.walls[t.id] ??= newWall(); }
+  if (type === 'pounce') q.part = 'pounce';
+  q.deadline = modeOf(state) === 'phones' || q.part === 'pounce' ? now + q.total_ms : null;
   planBots(state, content, now);
 }
 
@@ -497,18 +552,64 @@ function showClue(state: RoomState, content: QuizContent, now: number): void {
   if (q.left_ms !== null) q.left_ms = q.total_ms; else q.deadline = now + q.total_ms;
 }
 
+/** The wall closes, and everyone sees all four groups. Now to say what links them. */
+function closeWall(state: RoomState, now: number): void {
+  const q = state.question!;
+  q.part = 'links';
+  q.total_ms = LINK_SECONDS * 1000;
+  q.deadline = now + q.total_ms;
+  q.left_ms = null;
+  for (const t of playing(state)) (q.walls[t.id] ??= newWall()).picked = [];
+  // Practice players who haven't finished get on with it.
+  q.bots = q.bots.filter((b) => b.kind !== 'wall');
+  for (const t of playing(state)) {
+    if (!q.walls[t.id].locked_at && membersOf(state, t.id).some((p) => p.bot)) q.bots.push({ at: now + 3000 + random(state) * 12_000, team: t.id, kind: 'wall', text: '', option: null });
+  }
+}
+
+/** Pounces are in. Whoever didn't gets the question out loud, in turn. */
+function closePounce(state: RoomState, content: QuizContent): void {
+  const q = state.question!;
+  q.part = 'bounce';
+  q.deadline = null;
+  q.left_ms = null;
+  q.bots = [];
+  // Pouncing is a choice, so something half-typed doesn't count as one.
+  for (const [team, a] of Object.entries(q.answers)) if (a.locked_at === null) delete q.answers[team];
+  markAll(state, content);
+  q.order = q.order.filter((t) => !q.answers[t]);
+  if (!q.order.length) q.stage = 'checking';
+}
+
+/** The answer is known. It goes up at once, unless a pounce still needs marking. */
+function settled(state: RoomState, content: QuizContent): void {
+  if (unmarked(state.question!).size) state.question!.stage = 'checking';
+  else reveal(state, content);
+}
+
 function planBots(state: RoomState, content: QuizContent, now: number): void {
   const q = state.question!;
   const round = roundOf(state, content)!;
   const wanted = questionOf(state, content)!;
   const mode = modeOf(state);
   q.bots = [];
-  if (mode === 'aloud') return;
+  if (mode === 'aloud' && q.part !== 'pounce') return;
   // One of them speaks for each team.
   const bots = playing(state).filter((t) => !q.tried.includes(t.id) && !q.answers[t.id]?.locked_at && membersOf(state, t.id).some((p) => p.bot));
   if (mode === 'buzz') {
     for (const t of bots) {
       if (random(state) < 0.45) q.bots.push({ at: now + 2500 + random(state) * 6000, team: t.id, kind: 'buzz', text: '', option: null });
+    }
+    return;
+  }
+  if (round.type === 'wall') {
+    for (const t of bots) for (let i = 0; i < 4; i++) q.bots.push({ at: now + (i + 1) * (6000 + random(state) * 14_000), team: t.id, kind: 'wall', text: '', option: null });
+    return;
+  }
+  if (q.part === 'pounce') {
+    for (const t of bots) {
+      if (t.id === q.order[0] || random(state) > 0.4) continue;
+      q.bots.push({ at: now + 3000 + random(state) * q.total_ms * 0.6, team: t.id, kind: 'lock', text: random(state) < 0.65 ? wanted.answer : 'No idea', option: null });
     }
     return;
   }
@@ -538,7 +639,8 @@ function planBots(state: RoomState, content: QuizContent, now: number): void {
 function markAll(state: RoomState, content: QuizContent): void {
   const wanted = questionOf(state, content)!;
   const round = roundOf(state, content)!;
-  const { answers } = state.question!;
+  const { answers, walls } = state.question!;
+  if (round.type === 'wall') { Object.values(walls).forEach((w) => markLinks(w, wanted)); return; }
   const nearest = round.type === 'nearest';
   for (const [team, a] of Object.entries(answers)) {
     if (nearest ? readNumber(a.text) === null : a.option === null && !a.text.trim()) { delete answers[team]; continue; }
@@ -576,8 +678,9 @@ function give(state: RoomState, team: string, points: number): void {
 }
 
 function worth(state: RoomState, content: QuizContent, a: Answer): number {
-  const { config } = roundOf(state, content)!;
-  const { right, wrong } = stake(state, content)!;
+  const { type, config } = roundOf(state, content)!;
+  // The bounce costs nothing, but these pounced.
+  const { right, wrong } = type === 'pounce' ? { right: config.points_right, wrong: config.points_wrong } : stake(state, content)!;
   if (!a.right) return a.right === false ? -wrong : 0;
   if (a.worth !== null) return a.worth;
   const q = state.question!;
@@ -593,14 +696,28 @@ function reveal(state: RoomState, content: QuizContent): void {
   q.left_ms = null;
   q.settle_at = null;
   q.bots = [];
-  if (modeOf(state) !== 'phones' || q.wager !== null) return;
+  state.sound.playing = false;
   if (state.tie) return settleTie(state, content);
-  for (const [team, a] of Object.entries(q.answers)) give(state, team, worth(state, content, a));
+  const round = roundOf(state, content)!;
+  if ((modeOf(state) === 'phones' || round.type === 'pounce') && q.wager === null) {
+    for (const [team, a] of Object.entries(q.answers)) give(state, team, worth(state, content, a));
+    for (const [team, w] of Object.entries(q.walls)) give(state, team, wallPoints(w, round.config));
+  }
+  count(state, content);
+  if (modeOf(state) !== 'phones') return;
   // Everyone answered at once, so the quickest right answer picks next.
-  if (roundOf(state, content)!.type === 'clue_board') {
+  if (round.type === 'clue_board' && q.wager === null) {
     const quickest = Object.entries(q.answers).filter(([, a]) => a.right).sort((x, y) => (x[1].locked_at ?? Infinity) - (y[1].locked_at ?? Infinity))[0];
     if (quickest) state.picker = quickest[0];
   }
+}
+
+/** Notes how many got it, for the results page. */
+function count(state: RoomState, content: QuizContent): void {
+  const q = state.question!;
+  const wanted = questionOf(state, content)!;
+  const right = playing(state).filter((t) => (q.walls[t.id] ? solved(q.walls[t.id]) : (q.given[t.id] ?? 0) > 0)).length;
+  state.stats[wanted.id] = { round: state.round, number: state.index + 1, right, of: playing(state).length, mode: modeOf(state) };
 }
 
 /** Closest first. A second tie-break only reorders teams the first left level. */
@@ -672,8 +789,13 @@ function pressed(state: RoomState, content: QuizContent): string {
     case 'reading':
       if (type === 'missing_vowels') return 'Showed the letters';
       if (CLUES[type!]) return 'Showed clue 1';
+      if (type === 'wall') return 'Showed the wall';
+      if (type === 'pounce') return 'Opened the pounce';
       return modeOf(state) === 'buzz' ? 'Opened the buzzers' : 'Opened answers';
-    case 'open': return primaryAction(state, content)!.label.startsWith('Show clue') ? `Showed clue ${state.question!.clue + 2}` : 'Closed answers';
+    case 'open':
+      if (state.question!.part === 'pounce') return 'Closed the pounce';
+      if (state.question!.part === 'wall') return 'Closed the wall';
+      return primaryAction(state, content)!.label.startsWith('Show clue') ? `Showed clue ${state.question!.clue + 2}` : 'Closed answers';
     case 'checking': return 'Showed the answer';
     default: return type === 'clue_board' ? 'Back to the board' : 'Next question';
   }
@@ -708,6 +830,7 @@ function undo(state: RoomState, now: number): Outcome {
     q.queue = q.queue.filter((b) => here.has(b.team));
     q.order = q.order.filter((t) => here.has(t));
     for (const team of Object.keys(q.answers)) if (!here.has(team)) delete q.answers[team];
+    for (const team of Object.keys(q.walls)) if (!here.has(team)) delete q.walls[team];
     q.bots = [];
     // Give people a fair amount of time back.
     if (q.stage === 'open' && q.deadline !== null) q.deadline = now + Math.min(q.total_ms, Math.max(10_000, q.deadline - last.at));
@@ -748,6 +871,8 @@ function act(state: RoomState, content: QuizContent, action: HostAction, now: nu
       } else if (q!.stage === 'reading') open(state, content, now);
       else if (q!.stage === 'open') {
         if (primary.label.startsWith('Show clue')) showClue(state, content, now);
+        else if (q!.part === 'pounce') closePounce(state, content);
+        else if (q!.part === 'wall' && !allIn(state)) closeWall(state, now);
         else {
           close(state, content);
           if (round!.type === 'multiple_choice') reveal(state, content);
@@ -763,7 +888,7 @@ function act(state: RoomState, content: QuizContent, action: HostAction, now: nu
       remember(state, `${nameOf(state, floor)} right`, now);
       give(state, floor, (q!.given[floor] ?? 0) + stake(state, content)!.right);
       if (round!.type === 'clue_board') state.picker = floor;
-      reveal(state, content);
+      settled(state, content);
       return OK;
     }
 
@@ -775,20 +900,22 @@ function act(state: RoomState, content: QuizContent, action: HostAction, now: nu
     }
 
     case 'award': {
-      if (mode !== 'aloud' || !q || q.wager !== null || (q.stage !== 'open' && q.stage !== 'checking')) return no('That only works while people answer out loud.');
+      if (mode !== 'aloud' || !q || q.wager !== null || (q.stage !== 'open' && q.stage !== 'checking') || q.part === 'pounce') return no('That only works while people answer out loud.');
+      if (q.answers[action.team]) return no('They pounced, so they can’t answer again.');
       if (!state.teams.some((t) => t.id === action.team)) return no("They've left the quiz.");
       const { right } = stake(state, content)!;
       remember(state, `${right} to ${nameOf(state, action.team)}`, now);
       give(state, action.team, (q.given[action.team] ?? 0) + right);
       if (round!.type === 'clue_board') state.picker = action.team;
-      reveal(state, content);
+      settled(state, content);
       return OK;
     }
 
     case 'nobody': {
       if (!q || (mode === 'phones' && q.wager === null) || q.stage === 'revealed') return no('There is no answer to show.');
+      if (q.part === 'pounce') return no('Close the pounce first.');
       remember(state, 'Nobody got it', now);
-      reveal(state, content);
+      settled(state, content);
       return OK;
     }
 
@@ -848,7 +975,8 @@ function act(state: RoomState, content: QuizContent, action: HostAction, now: nu
     }
 
     case 'mark': {
-      if (!q || mode !== 'phones' || (q.stage !== 'checking' && q.stage !== 'revealed')) return no('There is nothing to mark.');
+      if (!q || (q.part === 'bounce' ? false : mode !== 'phones' || (q.stage !== 'checking' && q.stage !== 'revealed'))) return no('There is nothing to mark.');
+      if (round!.type === 'wall') return markLink(state, content, action.key, !!action.right, now);
       if (round!.type === 'nearest') return no('The closest guess wins, so there is nothing to mark.');
       const hits = Object.entries(q.answers).filter(([, a]) => keyOf(a) === action.key);
       if (!hits.length) return no('That answer is gone.');
@@ -858,6 +986,7 @@ function act(state: RoomState, content: QuizContent, action: HostAction, now: nu
         a.auto = false;
         if (q.stage === 'revealed') give(state, team, worth(state, content, a));
       }
+      if (q.stage === 'revealed') count(state, content);
       return OK;
     }
 
@@ -884,7 +1013,7 @@ function act(state: RoomState, content: QuizContent, action: HostAction, now: nu
     case 'mode': {
       if (state.phase !== 'round_intro' && state.phase !== 'question' && state.phase !== 'board') return no('Start the round first.');
       if (!['phones', 'buzz', 'aloud'].includes(action.mode)) return no('Pick how people answer.');
-      if (state.tie || !modesFor(round!.type).includes(action.mode)) return no('The closest number wins here, so everyone has to answer on phones.');
+      if (state.tie || !modesFor(round!.type).includes(action.mode)) return no(round!.type === 'pounce' ? 'Pounce and bounce is always on phones first, then out loud.' : round!.type === 'wall' ? 'A wall is always on phones.' : 'The closest number wins here, so everyone has to answer on phones.');
       if (action.mode === mode) return OK;
       remember(state, 'Changed how people answer', now);
       state.modes[state.round] = action.mode;
@@ -902,6 +1031,12 @@ function act(state: RoomState, content: QuizContent, action: HostAction, now: nu
       if (!state.teams.some((t) => t.id === action.team)) return no("They've left the quiz.");
       remember(state, `${points > 0 ? '+' : '−'}${Math.abs(points)} ${nameOf(state, action.team)}`, now);
       state.log.push([action.team, state.round, points]);
+      return OK;
+    }
+
+    case 'sound': {
+      if (!q || !questionOf(state, content)?.data.sound_url) return no('This question has no sound.');
+      state.sound = { id: state.sound.id + (action.play ? 1 : 0), playing: !!action.play };
       return OK;
     }
 
@@ -954,6 +1089,19 @@ function act(state: RoomState, content: QuizContent, action: HostAction, now: nu
   }
 }
 
+function markLink(state: RoomState, content: QuizContent, key: string, right: boolean, now: number): Outcome {
+  const q = state.question!;
+  const hits = Object.entries(q.walls).flatMap(([team, w]) => w.links.flatMap((text, i) => (text.trim() && linkKey(i, text) === key ? [{ team, w, i, text }] : [])));
+  if (!hits.length) return no('That answer is gone.');
+  remember(state, `${short(hits[0].text, 16)} ${right ? 'right' : 'wrong'}`, now);
+  for (const { team, w, i } of hits) {
+    w.marks[i] = right;
+    w.hand[i] = true;
+    if (q.stage === 'revealed') give(state, team, wallPoints(w, roundOf(state, content)!.config));
+  }
+  return OK;
+}
+
 function removePlayers(state: RoomState, gone: Player[]): void {
   state.blocked.push(...gone.filter((p) => !p.bot).map((p) => p.token));
   state.players = state.players.filter((p) => !gone.includes(p));
@@ -963,23 +1111,27 @@ function removePlayers(state: RoomState, gone: Player[]): void {
 // What phones send
 // ---------------------------------------------------------------------------
 
-export interface GivenAnswer { text?: string; option?: number }
+export interface GivenAnswer { text?: string; option?: number; slot?: number }
+const typed = (text: string) => Array.from(text.replace(/\s+/g, ' ')).slice(0, 120).join('');
 
 /** Saves what a team has typed or picked. `lock` sends it in. Returns false if it came too late. */
 export function submit(state: RoomState, content: QuizContent, player: Player, questionId: string, given: GivenAnswer, lock: boolean, now: number): boolean {
   const q = state.question;
   const wanted = questionOf(state, content);
   const { team } = player;
-  if (!q || wanted?.id !== questionId || q.stage !== 'open' || modeOf(state) !== 'phones') return false;
+  if (!q || wanted?.id !== questionId || q.stage !== 'open') return false;
   if (!playing(state).some((t) => t.id === team) || q.answers[team]?.locked_at) return false;
   const round = roundOf(state, content)!;
+  if (round.type === 'wall') return submitLinks(q, player, given, lock, now);
+  // The side it goes to first can't pounce on its own question.
+  if (round.type === 'pounce' ? q.part !== 'pounce' || q.order[0] === team : modeOf(state) !== 'phones') return false;
   const answer: Answer = { text: '', option: null, locked_at: null, right: null, auto: true, by: player.id, worth: null };
   if (round.type === 'multiple_choice') {
     if (!Number.isInteger(given.option) || !(wanted.data.options ?? [])[given.option!]) return false;
     answer.option = given.option!;
   } else {
     if (typeof given.text !== 'string') return false;
-    answer.text = Array.from(given.text.replace(/\s+/g, ' ')).slice(0, 120).join('');
+    answer.text = typed(given.text);
     if (lock && (round.type === 'nearest' ? readNumber(answer.text) === null : !answer.text.trim())) return false;
   }
   if (lock) {
@@ -988,6 +1140,25 @@ export function submit(state: RoomState, content: QuizContent, player: Player, q
   }
   q.answers[team] = answer;
   return true;
+}
+
+function submitLinks(q: QuestionState, player: Player, given: GivenAnswer, lock: boolean, now: number): boolean {
+  const w = q.walls[player.team];
+  if (!w || w.locked_at !== null || !linking(q, player.team)) return false;
+  if (lock) { w.locked_at = now; w.by = player.id; return true; }
+  if (typeof given.text !== 'string' || !Number.isInteger(given.slot) || given.slot! < 0 || given.slot! > 3) return false;
+  w.links[given.slot!] = typed(given.text);
+  w.by = player.id;
+  return true;
+}
+
+/** Somebody tapped a tile. 'changed' means the rest of the room should hear about it. */
+export function tap(state: RoomState, content: QuizContent, player: Player, questionId: string, tile: unknown): 'nothing' | 'tapped' | 'changed' {
+  const q = state.question;
+  const wanted = questionOf(state, content);
+  if (!q || q.stage !== 'open' || q.part !== 'wall' || wanted?.id !== questionId || !Number.isInteger(tile)) return 'nothing';
+  // Somebody who came in after it started gets a wall too.
+  return tapTile(q.walls[player.team] ??= newWall(), wanted!, tile as number, player.id);
 }
 
 /**
@@ -1046,6 +1217,7 @@ export function tick(state: RoomState, content: QuizContent, now: number): boole
     for (const move of due) {
       const bot = state.players.find((p) => p.bot && p.team === move.team);
       if (!bot) continue;
+      if (move.kind === 'wall') { changed = botWall(state, bot, now) || changed; continue; }
       changed = (move.kind === 'buzz'
         ? buzz(state, content, bot, question.id, move.at, 10_000, now)
         : submit(state, content, bot, question.id, { text: move.text, option: move.option ?? undefined }, true, now)) || changed;
@@ -1056,7 +1228,10 @@ export function tick(state: RoomState, content: QuizContent, now: number): boole
   if (q.settle_at !== null && !q.queue.length) q.settle_at = null;
   if (q.settle_at !== null && q.settle_at <= now) {
     q.queue.sort((a, b) => a.at - b.at);
+    // A hidden picture stops where it was when they pressed.
+    if (uncovering(state, content)) q.shown_ms += Math.max(0, q.queue[0].at - (q.opened_at ?? now));
     q.stage = 'buzzed';
+    state.sound.playing = false;
     q.settle_at = null;
     q.resolved_at = now;
     q.bots = [];
@@ -1064,9 +1239,24 @@ export function tick(state: RoomState, content: QuizContent, now: number): boole
     return true;
   }
   if (q.deadline !== null && q.deadline <= now) {
-    if (moreClues(state, content) && !allIn(state)) showClue(state, content, now); else close(state, content);
+    if (q.part === 'pounce') closePounce(state, content);
+    else if (q.part === 'wall' && !allIn(state)) closeWall(state, now);
+    else if (moreClues(state, content) && !allIn(state)) showClue(state, content, now);
+    else close(state, content);
     state.step++;
     return true;
   }
   return changed;
+}
+
+/** A practice player gets one more group, or sends its links once there are none left to find. */
+function botWall(state: RoomState, bot: Player, now: number): boolean {
+  const q = state.question!;
+  const w = (q.walls[bot.team] ??= newWall());
+  if (w.locked_at !== null) return false;
+  if (q.part === 'links' || solved(w)) { w.locked_at = now; return true; }
+  const next = [0, 1, 2, 3].find((g) => !w.found.includes(g))!;
+  w.found.push(next);
+  if (w.found.length === 3) w.found.push([0, 1, 2, 3].find((g) => !w.found.includes(g))!);
+  return true;
 }

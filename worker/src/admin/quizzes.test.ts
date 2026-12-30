@@ -14,7 +14,8 @@ vi.mock('../supabase', () => ({
 
 import { handleGuestRequest } from '../guest';
 import { fakeRooms, openQuizDb, type FakeRoom } from '../quiz/test-room';
-import { handleQuizAdmin, QUIZ_ROUTES } from './quizzes';
+import { handleQuizLeaderboard } from '../quiz/leaderboard';
+import { handleQuizAdmin, QUIZ_ROUTES, rerank } from './quizzes';
 
 const ME = 'me@example.com';
 const NO_ID = '00000000-0000-4000-8000-000000000000';
@@ -223,6 +224,108 @@ describe('ties and the newer rounds', () => {
     await save(quiz, nearest, 'nearest', 'phones', config, [{ prompt: 'How tall?', answer: '828', data: { unit: ' metres ' } }]);
     expect((await getRound(quiz, 2)).questions[0].data).toEqual({ unit: 'metres' });
     expect((await call('GET', '')).quizzes[0]).toMatchObject({ unfinished: 1, needs_round: { number: 1 } });
+  });
+});
+
+describe('walls, pounces, pictures and sounds', () => {
+  const add = async (quiz: string, type: string, answer_mode: string) => (await call('POST', `/${quiz}/rounds`, { type, answer_mode })).id as string;
+  const save = (quiz: string, round: string, type: string, answer_mode: string, cfg: object, questions: unknown[], version = 1) =>
+    call('PATCH', `/${quiz}/rounds/${round}`, { type, answer_mode, version, config: cfg, questions });
+
+  it('saves a wall, half-written or not', async () => {
+    const quiz = await newQuiz();
+    const id = await add(quiz, 'wall', 'phones');
+    const { config: cfg } = await getRound(quiz);
+    expect(cfg).toMatchObject({ points_right: 10, points_link: 10, points_all: 20, seconds: 150 });
+    const groups = [{ link: ' Catan resources ', accept: ['Catan'], words: ['Brick', ' Ore ', 'Wool', 'Grain'] }, { link: '', words: ['Rope'] }];
+    expect((await save(quiz, id, 'wall', 'phones', cfg, [{ prompt: 'dropped', data: { groups, shuffle: 3 } }])).status).toBe(200);
+    expect((await getRound(quiz)).questions[0]).toMatchObject({ prompt: '', data: { shuffle: 3, groups: [{ link: 'Catan resources', words: ['Brick', 'Ore', 'Wool', 'Grain'] }, { link: '', accept: [], words: ['Rope', '', '', ''] }, {}, {}] } });
+    expect((await call('GET', '')).quizzes[0]).toMatchObject({ unfinished: 1 });
+    expect((await save(quiz, id, 'wall', 'phones', cfg, [{ data: { groups: [{ words: ['x'.repeat(25)] }] } }], 2)).error).toMatch(/group 1, tile 1, is too long/);
+    expect((await call('POST', `/${quiz}/rounds`, { type: 'pounce', answer_mode: 'phones' })).error).toMatch(/Pounce and bounce is always/);
+  });
+
+  it('keeps a sound on any question that can have one, and covers only pictures', async () => {
+    const quiz = await newQuiz();
+    const id = await add(quiz, 'open', 'buzz');
+    const sound_url = 'https://files.test/a.mp3';
+    await save(quiz, id, 'open', 'buzz', { ...config, uncover_from: 40 }, [{ ...good, image_url: 'https://files.test/a.jpg', data: { uncover: true, sound_url } }, { ...good, data: { uncover: true } }]);
+    expect(await getRound(quiz)).toMatchObject({ config: { uncover_from: 40 }, questions: [{ data: { uncover: true, sound_url } }, { data: {} }] });
+    expect((await save(quiz, id, 'open', 'buzz', config, [{ ...good, data: { sound_url: 'http://elsewhere/a.mp3' } }], 2)).error).toBe("Question 1's sound must be uploaded here.");
+    const board = await add(quiz, 'clue_board', 'buzz');
+    await save(quiz, board, 'clue_board', 'buzz', (await getRound(quiz, 1)).config, [{ prompt: 'a', answer: 'b', data: { col: 1, row: 2, wager: true, sound_url } }]);
+    expect((await getRound(quiz, 1)).questions[0].data).toEqual({ col: 1, row: 2, wager: true, sound_url });
+  });
+
+  it('takes sounds and a cover, but nothing else', async () => {
+    expect((await call('POST', '/sound', { content_type: 'audio/mpeg', data_base64: btoa('mp3') })).url).toMatch(/\.mp3$/);
+    expect((await call('POST', '/sound', { content_type: 'image/png', data_base64: btoa('png') })).error).toMatch(/must be an MP3/);
+    const quiz = await newQuiz();
+    await call('PATCH', `/${quiz}`, { cover_url: 'https://files.test/cover.jpg' });
+    const copy = await call('POST', `/${quiz}/copy`);
+    expect((await call('GET', `/${copy.id}`)).quiz.cover_url).toBe('https://files.test/cover.jpg');
+    expect((await call('PATCH', `/${quiz}`, { cover_url: 'javascript:1' })).status).toBe(400);
+  });
+});
+
+describe('after the night', () => {
+  const played = async (names: Array<string | null> = ['Meeple People', null, null]) => {
+    const quiz = await newQuiz({ theme: 'Trivia' });
+    const [{ id: session }] = await rows(`insert into quiz_sessions (quiz_id, code, started_by) values ($1, 'KLMT', 'x') returning id`, [quiz]);
+    const side = (i: number, name: string, total: number, place: number) => ({ name, total, place, round_points: [total - 10, 10], piece: names[i] || i === 1 ? i : null, colour: i, members: names[i] || i === 1 ? 2 : 1, public_name: names[i] });
+    const p = [session, JSON.stringify(['Buzzer', 'Clue board']), 5, JSON.stringify([side(0, 'Meeple People', 50, 1), side(1, 'Team Priya', 50, 2), side(2, 'Zoya', 30, 3)]), JSON.stringify([{ round: 0, number: 2, right: 0, of: 3, mode: 'buzz' }])];
+    await db.query('select quiz_session_finish($1, $2::jsonb, $3, $4::jsonb, $5::jsonb)', p);
+    return { quiz, session };
+  };
+  const publicList = async () => ((await (await handleQuizLeaderboard(env)).json()) as any).quizzes;
+
+  it('shows the scores with what nobody got', async () => {
+    const { quiz, session } = await played();
+    expect(await call('GET', `/${quiz}/results`)).toMatchObject({
+      session: { id: session, is_public: false, stats: [{ round: 0, number: 2, right: 0 }] }, sessions: [{ id: session, player_count: 5 }],
+      results: [{ name: 'Meeple People', piece: 0, members: 2 }, { name: 'Team Priya', place: 2 }, { name: 'Zoya', piece: null }],
+    });
+    expect((await call('GET', `/${quiz}/results?session=${NO_ID}`)).session).toBeNull();
+  });
+
+  it('puts a score right and works out the places again, keeping a tie-break', async () => {
+    const { quiz, session } = await played();
+    const fix = (position: number, round: number, points: number) => call('PATCH', `/${quiz}/results/${session}`, { position, round, points });
+    expect((await fix(3, 1, 30)).results.map((r: any) => [r.name, r.total, r.place])).toEqual([['Meeple People', 50, 1], ['Team Priya', 50, 2], ['Zoya', 50, 2]]);
+    expect((await fix(3, 0, 100)).results.map((r: any) => [r.name, r.total, r.place])).toEqual([['Zoya', 130, 1], ['Meeple People', 50, 2], ['Team Priya', 50, 3]]);
+    expect((await fix(9, 0, 1)).error).toBe('Pick whose score to change.');
+    expect((await fix(1, 5, 1)).status).toBe(400);
+    expect((await call('GET', `/${quiz}/results`)).session.stats).toHaveLength(1);
+  });
+
+  it('shares only what a team called itself', async () => {
+    const { quiz, session } = await played();
+    expect(await publicList()).toEqual([]);
+    expect((await call('PATCH', `/${quiz}/results/${session}`, { is_public: true })).status).toBe(200);
+    const list = await publicList();
+    expect(list).toMatchObject([{ name: 'Trivia', people: 5, rounds: ['Buzzer', 'Clue board'], standings: [{ place: 1, name: 'Meeple People' }, { place: 2, name: null, members: 2 }, { name: null, members: 1 }] }]);
+    expect(JSON.stringify(list)).not.toMatch(/Priya|Zoya/);
+    await call('PATCH', `/${quiz}/results/${session}`, { is_public: false });
+    expect(await publicList()).toEqual([]);
+  });
+
+  it("won't share a quiz where nobody picked a team name", async () => {
+    const { quiz, session } = await played([null, null, null]);
+    expect((await call('PATCH', `/${quiz}/results/${session}`, { is_public: true })).error).toMatch(/giving away people's names/);
+  });
+
+  it('gives Ask AI totals without a single personal name', async () => {
+    await played();
+    const seen = await rows('select * from analytics.quiz_results');
+    expect(seen.map((r) => [r.points, r.is_team, r.members, r.team_name])).toEqual([[50, true, 2, 'Meeple People'], [50, true, 2, null], [30, false, 1, null]]);
+    expect((await rows('select sides, teams, rounds_played, quiz_name from analytics.quiz_sessions'))[0]).toEqual({ sides: 3, teams: 2, rounds_played: 2, quiz_name: 'Trivia' });
+    const columns = await rows(`select table_name, column_name from information_schema.columns where table_schema = 'analytics' and table_name like 'quiz%'`);
+    expect(columns.map((c) => c.column_name).filter((c) => /^(name|answer|prompt|created_by|started_by)$/.test(c))).toEqual(['name']); // the quiz's own
+  });
+
+  it('ranks level scores together', () => {
+    const row = (position: number, total: number, place: number) => ({ position, place, name: `S${position}`, total, round_points: [total], piece: null, colour: 0, members: 1, public_name: null });
+    expect(rerank([row(1, 30, 1), row(2, 20, 2), row(3, 20, 2), row(4, 5, 4)], 4, 0, 20).map((r) => r.place)).toEqual([1, 2, 2, 2]);
   });
 });
 

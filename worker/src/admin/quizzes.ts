@@ -3,7 +3,7 @@
 // before this is reached.
 import type { Env } from '../index';
 import {
-  BOARD_COLS, BOARD_ROWS, cleanCode, CLUES, defaultConfig, isEmptySquare, LOOKS, MAX_CLUE, MAX_OPTIONS, MAX_QUESTIONS, MAX_ROUNDS, MAX_SUBJECT,
+  BOARD_COLS, BOARD_ROWS, cleanCode, CLUES, defaultConfig, isEmptySquare, LOOKS, MAX_CLUE, MAX_OPTIONS, MAX_QUESTIONS, MAX_ROUNDS, MAX_SUBJECT, MAX_TILE,
   modesFor, puzzleOf, questionProblem, readNumber, readyQuestions, roundLabel, roundMinutes, roundProblem,
   type AnswerMode, type QuizContent, type QuizQuestion, type QuizRound, type RoundConfig, type RoundType, type TieBreak,
 } from '../quiz/protocol';
@@ -14,11 +14,23 @@ import { jsonResponse } from '../validation';
 const MEDIA_BUCKET = 'quiz-media';
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 const IMAGE_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
-const TYPES: readonly RoundType[] = ['multiple_choice', 'open', 'clue_board', 'link', 'sequence', 'missing_vowels', 'nearest'];
+/** About five minutes of ordinary MP3. */
+const MAX_SOUND_BYTES = 5 * 1024 * 1024;
+const SOUND_TYPES: Record<string, string> = { 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/aac': 'aac', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/x-wav': 'wav' };
+/** Rounds whose questions are words on tiles, so there's nowhere for a sound. */
+const SILENT: readonly RoundType[] = ['link', 'sequence', 'missing_vowels', 'wall'];
+const TYPES: readonly RoundType[] = ['multiple_choice', 'open', 'clue_board', 'link', 'sequence', 'missing_vowels', 'nearest', 'wall', 'pounce'];
 const MODES: readonly AnswerMode[] = ['phones', 'buzz', 'aloud'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-interface SessionRow { id: string; code: string; status: 'open' | 'finished'; rounds: string[]; player_count: number; started_at: string; ended_at: string | null }
+interface SessionRow {
+  id: string; code: string; status: 'open' | 'finished'; rounds: string[]; player_count: number; started_at: string; ended_at: string | null;
+  is_public: boolean; stats: unknown[];
+}
+interface ResultRow {
+  position: number; place: number; name: string; total: number; round_points: number[];
+  piece: number | null; colour: number; members: number; public_name: string | null;
+}
 interface EventRow { id: string; name: string; date: string; ends_at: string | null; is_online: boolean; venue_name: string | null }
 type RoundRow = QuizRound & { position: number; version: number };
 export interface QuizRow extends Omit<QuizContent, 'rounds'> {
@@ -42,6 +54,7 @@ export const QUIZ_ROUTES: Array<[method: string, path: string, handler: Handler]
   ['GET', '', listQuizzes],
   ['POST', '', createQuiz],
   ['POST', '/image', uploadImage],
+  ['POST', '/sound', uploadSound],
   ['POST', '/rooms/([A-Z]{4})/ticket', issueTicket],
   ['GET', `/${ID}`, getQuiz],
   ['PATCH', `/${ID}`, updateQuiz],
@@ -49,6 +62,7 @@ export const QUIZ_ROUTES: Array<[method: string, path: string, handler: Handler]
   ['POST', `/${ID}/copy`, copyQuiz],
   ['POST', `/${ID}/run`, runQuiz],
   ['GET', `/${ID}/results`, getResults],
+  ['PATCH', `/${ID}/results/${ID}`, updateResults],
   ['POST', `/${ID}/rounds`, addRound],
   ['POST', `/${ID}/rounds/order`, reorderRounds],
   ['PATCH', `/${ID}/rounds/${ID}`, saveRound],
@@ -141,6 +155,12 @@ export function parseConfig(type: RoundType, raw: unknown): RoundConfig {
     config.ladder = list(c.ladder, CLUES[type]!, 'The points for each clue').map((v, i) => wholeNumber(v, 1, 1000, `Points at clue ${i + 1}`));
   }
   if (type === 'nearest') config.points_wrong = 0;
+  if (type === 'wall') {
+    config.points_wrong = 0;
+    config.points_link = wholeNumber(c.points_link, 0, 1000, 'Points for naming a link');
+    config.points_all = wholeNumber(c.points_all, 0, 1000, 'Points for getting everything');
+  }
+  if (type === 'open' && c.uncover_from !== undefined) config.uncover_from = wholeNumber(c.uncover_from, config.points_right, 1000, 'The points a hidden picture starts at');
   if (type === 'clue_board') {
     config.categories = list(c.categories, BOARD_COLS, 'The subjects').map((v, i) => text(v, MAX_SUBJECT, `Subject ${i + 1}`));
     config.values = list(c.values, BOARD_ROWS, 'The values').map((v, i) => wholeNumber(v, 1, 1000, `The value of row ${i + 1}`));
@@ -209,6 +229,25 @@ export function parseQuestions(type: RoundType, raw: unknown): QuizQuestion[] {
       out.data = unit ? { unit } : {};
     }
     if (type === 'clue_board') out.data = { col: data.col as number, row: data.row as number, ...(data.wager === true ? { wager: true } : {}) };
+    if (type === 'open' && data.uncover === true && out.image_url) out.data = { uncover: true };
+    if (type === 'wall') {
+      const groups = Array.isArray(data.groups) ? (data.groups as Array<Record<string, unknown> | null>) : [];
+      out.prompt = ''; out.answer = ''; out.accept = []; out.image_url = null;
+      out.data = {
+        groups: Array.from({ length: 4 }, (_, g) => {
+          const words = Array.isArray(groups[g]?.words) ? (groups[g]!.words as unknown[]) : [];
+          return {
+            link: text(groups[g]?.link, 120, `${n}, group ${g + 1}`),
+            accept: Array.isArray(groups[g]?.accept) ? (groups[g]!.accept as unknown[]).map((a) => text(a, 120, `${n}, group ${g + 1}`)).filter(Boolean).slice(0, 20) : [],
+            words: Array.from({ length: 4 }, (_, w) => text(words[w], MAX_TILE, `${n}, group ${g + 1}, tile ${w + 1},`)),
+          };
+        }),
+        shuffle: Number.isInteger(data.shuffle) ? Math.abs(data.shuffle as number) % 10_000 : 0,
+      };
+    }
+    const sound = SILENT.includes(type) ? '' : text(data.sound_url, 500, `${n}'s sound`);
+    if (sound && !sound.startsWith('https://')) throw new Refusal(`${n}'s sound must be uploaded here.`);
+    if (sound) out.data.sound_url = sound;
     return out;
   });
   return type === 'clue_board' ? questions.filter((q) => !isEmptySquare(q)) : questions;
@@ -222,7 +261,7 @@ function summary(quiz: QuizRow) {
   return {
     id: quiz.id, name: quiz.name, theme: quiz.theme, look: quiz.look, event_id: quiz.event_id, event: quiz.event, updated_at: quiz.updated_at,
     rounds: quiz.rounds.length, questions,
-    minutes: quiz.rounds.reduce((n, r) => n + roundMinutes(r.answer_mode, r.config, r.questions.length), 0),
+    minutes: quiz.rounds.reduce((n, r) => n + roundMinutes(r.answer_mode, r.config, r.questions.length, r.type), 0),
     unfinished: quiz.rounds.reduce((n, r) => n + problemsIn(r), 0),
     /** The first round that still needs work, counting from 1. */
     needs_round: firstUnfinished === -1 ? null : {
@@ -266,12 +305,18 @@ function parseLook(value: unknown): string {
   return value as string;
 }
 
+function parseCover(value: unknown): string | null {
+  const url = text(value, 500, 'The cover picture');
+  if (url && !url.startsWith('https://')) throw new Refusal('The cover picture must be uploaded here.');
+  return url || null;
+}
+
 async function createQuiz({ request, env, email }: Context): Promise<Response> {
   const b = await body(request);
   const name = text(b.name, 120, 'The name');
   if (!name) throw new Refusal('Give the quiz a name.');
   const row = {
-    name, theme: text(b.theme, 120, 'The theme') || null, look: b.look === undefined ? 'felt' : parseLook(b.look),
+    name, theme: text(b.theme, 120, 'The theme') || null, look: b.look === undefined ? 'felt' : parseLook(b.look), cover_url: parseCover(b.cover_url),
     event_id: b.event_id === undefined ? null : await eventId(env, b.event_id), created_by: email, updated_by: email,
   };
   const { data, error } = await getSupabase(env).from('quizzes').insert(row).select('id').single();
@@ -288,6 +333,7 @@ async function updateQuiz({ id, request, env, email }: Context): Promise<Respons
   }
   if (b.theme !== undefined) update.theme = text(b.theme, 120, 'The theme') || null;
   if (b.look !== undefined) update.look = parseLook(b.look);
+  if (b.cover_url !== undefined) update.cover_url = parseCover(b.cover_url);
   if (b.tie_break !== undefined) update.tie_break = parseTieBreak(b.tie_break);
   if (b.event_id !== undefined) update.event_id = await eventId(env, b.event_id);
   if (b.question_on_phones !== undefined) update.question_on_phones = b.question_on_phones === true;
@@ -313,14 +359,63 @@ async function copyQuiz({ id, env, email }: Context): Promise<Response> {
   return jsonResponse({ id: copy }, 201);
 }
 
-async function getResults({ id, env }: Context): Promise<Response> {
-  const quiz = await loadQuiz(env, id);
-  const session = quiz.sessions.find((s) => s.status === 'finished');
-  if (!session) return jsonResponse({ session: null, results: [] });
-  const { data, error } = await getSupabase(env).from('quiz_results')
-    .select('position, place, name, total, round_points').eq('session_id', session.id).order('position');
+const RESULT_COLUMNS = 'position, place, name, total, round_points, piece, colour, members, public_name';
+
+async function loadResults(env: Env, session: string): Promise<ResultRow[]> {
+  const { data, error } = await getSupabase(env).from('quiz_results').select(RESULT_COLUMNS).eq('session_id', session).order('position');
   if (error) throw new Error(error.message);
-  return jsonResponse({ session, results: data });
+  return data as ResultRow[];
+}
+
+/** The last time it was played, or the time asked for with ?session=. */
+async function getResults({ id, url, env }: Context): Promise<Response> {
+  const quiz = await loadQuiz(env, id);
+  const played = quiz.sessions.filter((s) => s.status === 'finished');
+  const wanted = url.searchParams.get('session');
+  const session = wanted ? played.find((s) => s.id === wanted) : played[0];
+  const sessions = played.map(({ id: key, started_at, player_count }) => ({ id: key, started_at, player_count }));
+  if (!session) return jsonResponse({ session: null, sessions, results: [] });
+  return jsonResponse({ session, sessions, results: await loadResults(env, session.id) });
+}
+
+/** Puts a round's points right after the night, or shows the scores on the public page. */
+async function updateResults({ id, other, request, env }: Context): Promise<Response> {
+  const b = await body(request);
+  const session = (await loadQuiz(env, id)).sessions.find((s) => s.id === other && s.status === 'finished');
+  if (!session) throw new Refusal('Those scores are gone.', 404);
+  const results = await loadResults(env, session.id);
+
+  if (b.is_public !== undefined) {
+    if (b.is_public === true && !results.some((r) => r.public_name)) {
+      throw new Refusal("No team chose a name for itself, so there's nothing to show without giving away people's names.");
+    }
+    const { error } = await getSupabase(env).from('quiz_sessions').update({ is_public: b.is_public === true }).eq('id', session.id);
+    if (error) throw new Error(error.message);
+    return jsonResponse({ ok: true });
+  }
+
+  const row = results.find((r) => r.position === b.position);
+  if (!row) throw new Refusal('Pick whose score to change.');
+  const round = wholeNumber(b.round, 0, Math.max(0, session.rounds.length - 1), 'The round');
+  const points = wholeNumber(b.points, -10_000, 10_000, 'The points');
+  await rpc(env, 'quiz_session_finish', {
+    p_session_id: session.id, p_rounds: session.rounds, p_player_count: session.player_count, p_results: rerank(results, row.position, round, points), p_stats: session.stats,
+  });
+  return jsonResponse({ results: await loadResults(env, session.id) });
+}
+
+/** New places after one score changes. A tie-break still counts between sides that were level before. */
+export function rerank(results: ResultRow[], position: number, round: number, points: number): ResultRow[] {
+  const next = results.map((r) => {
+    const round_points = r.round_points.map((p, i) => (r.position === position && i === round ? points : p));
+    return { ...r, round_points, total: round_points.reduce((a, p) => a + p, 0), was: r };
+  }).sort((a, b) => b.total - a.total || a.was.position - b.was.position);
+  next.forEach((r, i) => {
+    const above = next[i - 1];
+    const settled = above && above.was.total === r.was.total && above.was.place !== r.was.place;
+    r.place = above && above.total === r.total && !settled ? above.place : i + 1;
+  });
+  return next.map(({ was: _was, ...r }) => r);
 }
 
 // ---------------------------------------------------------------------------
@@ -331,7 +426,7 @@ function parseShape(b: Record<string, unknown>): { type: RoundType; mode: Answer
   if (!TYPES.includes(b.type as RoundType)) throw new Refusal('Pick a kind of round.');
   if (!MODES.includes(b.answer_mode as AnswerMode)) throw new Refusal('Pick how people answer.');
   const [type, mode] = [b.type as RoundType, b.answer_mode as AnswerMode];
-  if (!modesFor(type).includes(mode)) throw new Refusal('Nearest number only works when everyone answers on phones.');
+  if (!modesFor(type).includes(mode)) throw new Refusal(type === 'pounce' ? 'Pounce and bounce is always on phones first, then out loud.' : 'This kind of round only works when everyone answers on phones.');
   return { type, mode };
 }
 
@@ -372,19 +467,23 @@ async function deleteRound({ id, other, env, email }: Context): Promise<Response
   return jsonResponse({ ok: true });
 }
 
+function uploadImage(c: Context): Promise<Response> { return upload(c, IMAGE_TYPES, MAX_IMAGE_BYTES, 'The picture must be a PNG, JPG or WebP.', "That picture couldn't be read.", 'The picture must be under 3 MB.'); }
+function uploadSound(c: Context): Promise<Response> { return upload(c, SOUND_TYPES, MAX_SOUND_BYTES, 'The sound must be an MP3, M4A, OGG or WAV.', "That sound couldn't be read.", 'The sound must be under 5 MB. A shorter clip works better anyway.'); }
+
 /** Same shape as the corporate logo upload: { content_type, data_base64 }. */
-async function uploadImage({ request, env }: Context): Promise<Response> {
+async function upload({ request, env }: Context, types: Record<string, string>, max: number, wrongType: string, unreadable: string, tooBig: string): Promise<Response> {
   const b = await body(request);
-  const ext = IMAGE_TYPES[String(b.content_type)];
-  if (!ext || typeof b.data_base64 !== 'string') throw new Refusal('The picture must be a PNG, JPG or WebP.');
+  const ext = types[String(b.content_type)];
+  if (!ext || typeof b.data_base64 !== 'string') throw new Refusal(wrongType);
+  if (b.data_base64.length > max * 1.4) throw new Refusal(tooBig);
   let bytes: Uint8Array;
   try {
     bytes = Uint8Array.from(atob(b.data_base64), (c) => c.charCodeAt(0));
   } catch {
-    throw new Refusal("That picture couldn't be read.");
+    throw new Refusal(unreadable);
   }
-  if (!bytes.length) throw new Refusal("That picture couldn't be read.");
-  if (bytes.length > MAX_IMAGE_BYTES) throw new Refusal('The picture must be under 3 MB.');
+  if (!bytes.length) throw new Refusal(unreadable);
+  if (bytes.length > max) throw new Refusal(tooBig);
   const path = `${crypto.randomUUID()}.${ext}`;
   const storage = getSupabase(env).storage.from(MEDIA_BUCKET);
   const { error } = await storage.upload(path, bytes, { contentType: String(b.content_type) });
@@ -409,7 +508,7 @@ export function playable(quiz: QuizRow): QuizContent {
   return {
     id: quiz.id, name: quiz.event?.name ?? quiz.name, theme: quiz.theme ?? (quiz.event ? quiz.name : null), look: quiz.look,
     // On a video call the shared screen runs behind, so the question has to be on the phone.
-    question_on_phones: quiz.question_on_phones || quiz.event?.is_online === true, tie_break: quiz.tie_break ?? null,
+    question_on_phones: quiz.question_on_phones || quiz.event?.is_online === true, tie_break: quiz.tie_break ?? null, cover_url: quiz.cover_url ?? null,
     rounds: quiz.rounds
       .map((r) => ({
         id: r.id, type: r.type, answer_mode: r.answer_mode, title: r.title,

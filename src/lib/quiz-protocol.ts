@@ -3,7 +3,7 @@
 // Copied as is to src/lib/quiz-protocol.ts and admin/src/lib/quizProtocol.ts.
 // Edit this one, then run `npm run quiz:sync` in worker/. A test compares them.
 
-export type RoundType = 'multiple_choice' | 'open' | 'clue_board' | 'link' | 'sequence' | 'missing_vowels' | 'nearest';
+export type RoundType = 'multiple_choice' | 'open' | 'clue_board' | 'link' | 'sequence' | 'missing_vowels' | 'nearest' | 'wall' | 'pounce';
 /** How people answer. Kept apart from the type, so one can change without the other. */
 export type AnswerMode = 'phones' | 'buzz' | 'aloud';
 export type QuizLook = 'felt' | 'lights_down' | 'sunset' | 'daylight';
@@ -23,7 +23,14 @@ export interface RoundConfig {
   values?: number[];
   /** Clue board: a wrong answer loses the clue's value. */
   lose_value?: boolean;
+  /** Connecting wall: for naming what links a group, and for getting everything. */
+  points_link?: number;
+  points_all?: number;
+  /** What a hidden picture starts at, before it drops to points_right. */
+  uncover_from?: number;
 }
+
+export interface WallGroup { link: string; accept: string[]; words: string[] }
 
 export interface QuizQuestion {
   id: string;
@@ -45,6 +52,12 @@ export interface QuizQuestion {
     col?: number; row?: number;
     /** Clue board: whoever picks this one bets their own points. */
     wager?: boolean;
+    /** Connecting wall: four groups of four words, and how they're shuffled. */
+    groups?: WallGroup[]; shuffle?: number;
+    /** The picture starts covered and shows bit by bit. Buzzer rounds only. */
+    uncover?: boolean;
+    /** Played on the big screen when the host says so. */
+    sound_url?: string;
   };
 }
 
@@ -66,6 +79,7 @@ export interface QuizContent {
   theme: string | null;
   look: QuizLook;
   question_on_phones: boolean;
+  cover_url: string | null;
   tie_break: TieBreak | null;
   rounds: QuizRound[];
 }
@@ -99,10 +113,12 @@ export const ROUND_KINDS: RoundKind[] = [
   { type: 'link', mode: 'phones', group: 'phones', label: 'Find the link', about: 'Four clues, one at a time. Guess early for more.' },
   { type: 'sequence', mode: 'phones', group: 'phones', label: 'What comes fourth?', about: 'Three in a sequence. Work out the next one.' },
   { type: 'nearest', mode: 'phones', group: 'phones', label: 'Nearest number', about: 'Closest guess wins.' },
+  { type: 'wall', mode: 'phones', group: 'phones', label: 'Connecting wall', about: 'Sort 16 tiles into four groups, against the clock.' },
   { type: 'clue_board', mode: 'buzz', group: 'buzz', label: 'Clue board', about: 'Pick a subject and a value. Wrong answers cost you.' },
   { type: 'open', mode: 'buzz', group: 'buzz', label: 'Buzzer', about: 'One question at a time. Works with pictures.' },
   { type: 'missing_vowels', mode: 'buzz', group: 'buzz', label: 'Missing vowels', about: 'Type the answers. We take the vowels out for you.' },
   { type: 'open', mode: 'aloud', group: 'aloud', label: 'Round the room', about: 'A question each. Miss it and it passes on. No phones needed.' },
+  { type: 'pounce', mode: 'aloud', group: 'aloud', label: 'Pounce and bounce', about: 'Risk a secret answer on your phone, or wait for it to reach you.' },
 ];
 
 /** The name people see for a round, unless an admin typed their own. */
@@ -110,8 +126,9 @@ export function roundLabel(type: RoundType, mode: AnswerMode): string {
   return (ROUND_KINDS.find((k) => k.type === type && k.mode === mode) ?? ROUND_KINDS.find((k) => k.type === type))!.label;
 }
 
-/** A nearest-number round only works when everyone types a number. */
-export const modesFor = (type: RoundType): AnswerMode[] => (type === 'nearest' ? ['phones'] : ['phones', 'buzz', 'aloud']);
+/** Some rounds only work one way: everyone types a number, sorts a wall, or takes their turn. */
+export const modesFor = (type: RoundType): AnswerMode[] =>
+  (type === 'nearest' || type === 'wall' ? ['phones'] : type === 'pounce' ? ['aloud'] : ['phones', 'buzz', 'aloud']);
 
 /** Everyone's disc, by TeamView.colour. They repeat after eight, so initials go with them. */
 export const PIECE_COLOURS = ['#F47B20', '#FFFFFF', '#FFD166', '#C3A6FF', '#4ECDC4', '#FF8080', '#A8E6CF', '#9CC9FF'];
@@ -125,6 +142,16 @@ export const MAX_SUBJECT = 32;
 export const BOARD_COLS = 5;
 export const BOARD_ROWS = 5;
 export const CLUES: Partial<Record<RoundType, number>> = { link: 4, sequence: 3 };
+/** Wrong guesses allowed once two groups are left. */
+export const WALL_TRIES = 3;
+/** To name what links each group, after the wall closes. */
+export const LINK_SECONDS = 45;
+export const MAX_TILE = 24;
+export const UNCOVER_COLS = 6;
+export const UNCOVER_ROWS = 4;
+export const UNCOVER_TILES = UNCOVER_COLS * UNCOVER_ROWS;
+export const UNCOVER_EVERY_MS = 3000;
+export const UNCOVER_FROM = 50;
 
 /** For ties, after the quiz's own tie-break question if it has one. */
 export const TIE_BREAKS: TieBreak[] = [
@@ -142,6 +169,8 @@ export function defaultConfig(type: RoundType, mode: AnswerMode): RoundConfig {
   };
   if (type === 'link') return { ...base, points_wrong: 0, ladder: [50, 30, 20, 10] };
   if (type === 'sequence') return { ...base, points_wrong: 0, ladder: [50, 30, 20] };
+  if (type === 'wall') return { ...base, points_wrong: 0, seconds: 150, points_link: 10, points_all: 20 };
+  if (type === 'pounce') return { ...base, points_wrong: 5, seconds: 20 };
   if (type === 'clue_board') return { ...base, points_wrong: 0, categories: Array(BOARD_COLS).fill(''), values: [10, 20, 30, 40, 50], lose_value: true };
   return base;
 }
@@ -188,6 +217,37 @@ export function puzzleOf(q: Pick<QuizQuestion, 'answer' | 'data'>): string {
   return kept && kept.replaceAll(' ', '') === fresh.replaceAll(' ', '') ? kept : fresh;
 }
 
+const seeded = (text: string, start: number) => {
+  let seed = start;
+  for (const c of text) seed = (Math.imul(seed, 31) + c.charCodeAt(0)) | 0;
+  return () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+};
+function shuffled<T>(items: T[], next: () => number): T[] {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) { const k = Math.floor(next() * (i + 1)); [out[i], out[k]] = [out[k], out[i]]; }
+  return out;
+}
+
+/** The wall as people see it: the same for everyone, and never with a finished group in a row. */
+export function wallTiles(q: Pick<QuizQuestion, 'data'>): Array<{ word: string; group: number }> {
+  const tiles = (q.data.groups ?? []).flatMap((g, group) => g.words.map((word) => ({ word: word.trim(), group })));
+  const next = seeded(tiles.map((t) => t.word).join('|'), (q.data.shuffle ?? 0) * 7919 + 17);
+  let out = tiles;
+  for (let tries = 0; tries < 20; tries++) {
+    out = shuffled(tiles, next);
+    if (![0, 4, 8, 12].some((i) => new Set(out.slice(i, i + 4).map((t) => t.group)).size === 1)) break;
+  }
+  return out;
+}
+
+/** The order a hidden picture's tiles come off. */
+export const uncoverOrder = (id: string): number[] => shuffled(Array.from({ length: UNCOVER_TILES }, (_, i) => i), seeded(id, 7));
+/** Tiles off after this long. The first goes at once, so there's always something to look at. */
+export const tilesOff = (ms: number): number => Math.min(UNCOVER_TILES, 1 + Math.floor(Math.max(0, ms) / UNCOVER_EVERY_MS));
+/** Drops evenly, in fives, from `from` to `to`. */
+export const uncoverWorth = (off: number, from: number, to: number): number =>
+  Math.max(to, Math.round((from - ((from - to) * (off - 1)) / (UNCOVER_TILES - 1)) / 5) * 5);
+
 /** A clue-board square nobody has written anything in. It plays as already used. */
 export const isEmptySquare = (q: Pick<QuizQuestion, 'prompt' | 'answer' | 'image_url'>): boolean => !q.prompt.trim() && !q.answer.trim() && !q.image_url;
 
@@ -212,9 +272,18 @@ export function questionProblem(type: RoundType, q: Pick<QuizQuestion, 'prompt' 
     case 'nearest':
       if (!q.prompt.trim() && !q.image_url) return 'Write the question';
       return readNumber(q.answer) === null ? 'Add the number' : null;
+    case 'wall': {
+      const groups = q.data.groups ?? [];
+      const words = groups.flatMap((g) => g.words.map((w) => w.trim().toLowerCase()));
+      const missing = 16 - words.filter(Boolean).length;
+      if (missing > 0) return missing === 16 ? 'Fill in the tiles' : `Fill in ${missing} more ${missing === 1 ? 'tile' : 'tiles'}`;
+      const twice = words.find((w, i) => words.indexOf(w) !== i);
+      if (twice) return `“${groups.flatMap((g) => g.words).find((w) => w.trim().toLowerCase() === twice)!.trim()}” is on two tiles`;
+      return groups.some((g) => !g.link.trim()) ? 'Say what links each group' : null;
+    }
   }
   if (!q.prompt.trim() && !q.image_url) return 'Write the question';
-  if (type === 'open') return q.answer.trim() ? null : 'Add the answer';
+  if (type === 'open' || type === 'pounce') return q.answer.trim() ? null : 'Add the answer';
   const options = (q.data.options ?? []).map((o) => o.trim());
   if (options.filter(Boolean).length < 2) return 'Add at least two options';
   if (options.some((o) => !o)) return 'Fill in or remove the empty option';
@@ -239,12 +308,17 @@ export function roundProblem(round: Pick<QuizRound, 'type' | 'config' | 'questio
 
 /** What a right answer can earn on one question, at best. */
 export function topPoints(round: Pick<QuizRound, 'type' | 'config'>, q: Pick<QuizQuestion, 'data'>): number {
-  if (round.type === 'clue_board') return round.config.values?.[q.data.row ?? 0] ?? round.config.points_right;
+  const { config } = round;
+  if (round.type === 'clue_board') return config.values?.[q.data.row ?? 0] ?? config.points_right;
+  if (round.type === 'wall') return 4 * (config.points_right + (config.points_link ?? 0)) + (config.points_all ?? 0);
+  if (q.data.uncover) return config.uncover_from ?? UNCOVER_FROM;
   return round.config.ladder?.[0] ?? round.config.points_right;
 }
 
 /** Rough minutes for a round, for the run sheet. */
-export function roundMinutes(mode: AnswerMode, config: RoundConfig, questions: number): number {
+export function roundMinutes(mode: AnswerMode, config: RoundConfig, questions: number, type?: RoundType): number {
+  if (type === 'wall') return Math.max(1, Math.round((questions * (config.seconds + LINK_SECONDS + 75) + 60) / 60));
+  if (type === 'pounce') return Math.max(1, Math.round((questions * (config.seconds + 60) + 60) / 60));
   const answering = config.ladder ? config.seconds * config.ladder.length * 0.75 : config.seconds;
   const perQuestion = mode === 'phones' ? answering + 45 : mode === 'buzz' ? 50 : 60;
   return Math.max(1, Math.round((perQuestion * questions + 60) / 60));
@@ -260,6 +334,11 @@ export type Phase = 'lobby' | 'round_intro' | 'board' | 'question' | 'scores' | 
  * wager: a team is saying how much it bets. reading: the host is reading it out. open: answers or buzzers are live, or
  * someone's turn. buzzed: somebody is answering. checking: closed, not shown yet.
  */
+/**
+ * Rounds with two halves. wall: sorting the tiles, then links: naming each group.
+ * pounce: secret answers on phones, then bounce: out loud, side by side.
+ */
+export type Part = 'wall' | 'links' | 'pounce' | 'bounce';
 export type Stage = 'wager' | 'reading' | 'open' | 'buzzed' | 'checking' | 'revealed';
 
 export interface TeamView {
@@ -291,6 +370,12 @@ export interface QuestionView {
   unit: string | null;
   /** Clue board: "Bengaluru for 30". */
   square: string | null;
+  /** Connecting wall: the sixteen words, in place. */
+  tiles: string[] | null;
+  /** A hidden picture. `since` is when tiles last started coming off, or null while they've stopped. */
+  uncover: { id: string; shown_ms: number; since: number | null; from: number; to: number } | null;
+  /** There's a sound to play. */
+  sound: boolean;
 }
 
 /** A clue board, by column. Null squares are used or were never written. */
@@ -323,6 +408,9 @@ export interface PickView {
   right: boolean;
 }
 
+/** One group of a wall, once it's over. */
+export interface GroupView { link: string; words: string[]; found: string[]; named: string[] }
+
 export interface RevealView {
   answer: string;
   option: number | null;
@@ -332,11 +420,13 @@ export interface RevealView {
   scored: Array<{ team: string; points: number }>;
   /** Nearest number: the answer as a number, so guesses can go on a line. */
   number: number | null;
+  groups: GroupView[] | null;
 }
 
 interface BaseView {
   phase: Phase;
   stage: Stage | null;
+  part: Part | null;
   quiz: { name: string; theme: string | null; look: QuizLook };
   practice: boolean;
   /** Somebody has joined somebody else, so there's at least one team. */
@@ -369,7 +459,34 @@ export interface ScreenView extends BaseView {
   turn: { team: string; next: string[] } | null;
   /** The team deciding how much to bet. */
   wagering: string | null;
+  /** Shown behind the scenes: the lobby, and as each round starts. */
+  cover_url: string | null;
+  /** Pounce and bounce: who has pounced so far, first in first. */
+  pounced: string[];
+  /** Connecting wall: groups each side has found, most first. */
+  walls: Array<{ team: string; found: number; done: boolean }> | null;
+  /** `id` goes up each time it's to be played. */
+  sound: { url: string; id: number; playing: boolean } | null;
   reveal: RevealView | null;
+}
+
+/** One side's own copy of the wall. */
+export interface PlayerWall {
+  /** Tiles still to sort, by place on the wall. */
+  tiles: Array<{ i: number; word: string }>;
+  picked: number[];
+  /** In the order they were found. `group` picks the colour. */
+  found: Array<{ group: number; words: string[] }>;
+  /** Null until wrong guesses count. */
+  tries: number | null;
+  misses: number;
+  /** What a teammate just tapped. */
+  last: { by: string; word: string; on: boolean } | null;
+  /** They can name the links now: they've found all four, or the wall has closed. */
+  linking: boolean;
+  /** By group, as typed so far. */
+  links: string[];
+  sent: boolean;
 }
 
 export interface PlayerView extends BaseView {
@@ -386,9 +503,12 @@ export interface PlayerView extends BaseView {
   /** `by` is the teammate who pressed, or null if it was you. */
   buzz: { state: 'asleep' | 'live' | 'first' | 'line' | 'other' | 'out'; first: string | null; by: string | null; place: number; gap_ms: number } | null;
   turn: { you: boolean; name: string; away: number } | null;
+  wall: PlayerWall | null;
+  /** Pounce and bounce, while pounces are open. `away` is how many are before you in the bounce. */
+  pounce: { can: boolean; first: string; away: number } | null;
   /** Null while there's nothing to pick. */
   picking: { you: boolean; name: string } | null;
-  reveal: { answer: string; option: number | null; right: boolean | null; points: number; nearest: string | null } | null;
+  reveal: { answer: string; option: number | null; right: boolean | null; points: number; nearest: string | null; groups: Array<{ link: string; words: string[]; found: boolean; said: string; right: boolean }> | null } | null;
 }
 
 export interface MarkGroup {
@@ -399,6 +519,8 @@ export interface MarkGroup {
   right: boolean | null;
   /** Marked by the room rather than by the host. */
   auto: boolean;
+  /** Connecting wall: the group it's meant to name. */
+  about: string | null;
 }
 
 export interface HostView extends BaseView {
@@ -408,7 +530,8 @@ export interface HostView extends BaseView {
   primary: { label: string; blocked: string | null } | null;
   /** Goes up with every change. Sent back with each press, so a double press is ignored. */
   step: number;
-  answer: { text: string; accept: string[]; note: string | null } | null;
+  /** `groups` is a wall's solution. */
+  answer: { text: string; accept: string[]; note: string | null; groups: Array<{ link: string; words: string[] }> | null } | null;
   coming_up: string | null;
   teams: Array<TeamView & { online: boolean; bot: boolean; members: Array<{ id: string; name: string; online: boolean }> }>;
   people: number;
@@ -424,6 +547,10 @@ export interface HostView extends BaseView {
   saved: boolean | null;
   /** Level at the top after the last round, so a tie-break is worth offering. */
   can_break_tie: boolean;
+  pounced: string[];
+  walls: ScreenView['walls'];
+  /** Null when this question has no sound. */
+  sound: { playing: boolean } | null;
   /** The team deciding how much to bet, and the most they may. */
   wagering: string | null;
   max_wager: number | null;
@@ -456,6 +583,8 @@ export type HostAction =
   | { type: 'picker'; team: string }
   | { type: 'wager'; step: number; points: number }
   | { type: 'end_round'; step: number }
+  /** Play this question's sound on the big screen, or stop it. */
+  | { type: 'sound'; play: boolean }
   | { type: 'tie_break'; step: number }
   | { type: 'undo' }
   | { type: 'end' };
@@ -472,8 +601,11 @@ export type ClientMessage =
   | { type: 'host'; ticket: string }
   /** `echo` is the room time from the pong this one answers, so the room can time the trip. */
   | { type: 'ping'; t: number; echo: number | null }
-  | { type: 'draft'; question: string; text?: string; option?: number }
+  /** `slot` is which group of a wall the text is for. */
+  | { type: 'draft'; question: string; text?: string; option?: number; slot?: number }
   | { type: 'lock'; question: string; text?: string; option?: number }
+  /** Taps a tile of the wall on or off. */
+  | { type: 'tap'; question: string; tile: number }
   /** `at` is when it was pressed, in room time. */
   | { type: 'buzz'; question: string; at: number }
   | { type: 'do'; action: HostAction };

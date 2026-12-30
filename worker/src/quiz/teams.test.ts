@@ -508,8 +508,8 @@ it('opens a room saved before teams existed', () => {
   hostAction(saved, old, { type: 'next', step: saved.step }, 0);
   hostAction(saved, old, { type: 'next', step: saved.step }, 0);
   const plain = JSON.parse(JSON.stringify(saved)) as Record<string, any>;
-  for (const key of ['used', 'picker', 'tie', 'tie_rank', 'tie_used']) delete plain[key];
-  delete plain.question.clue; delete plain.question.wager;
+  for (const key of ['used', 'picker', 'tie', 'tie_rank', 'tie_used', 'stats', 'sound']) delete plain[key];
+  for (const key of ['clue', 'wager', 'part', 'walls', 'shown_ms']) delete plain.question[key];
   for (const key of ['piece', 'lead', 'named']) delete plain.teams[0][key];
   delete plain.players[0].late;
   delete (old as Partial<QuizContent>).tie_break;

@@ -9,7 +9,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../index';
 import { getSupabase } from '../supabase';
 import {
-  buzz, createRoom, hostAction, join, joinSide, labelOf, leaveTeam, nameTeam, nextWake, questionOf, results, submit, tick, upgradeRoom,
+  buzz, createRoom, hostAction, join, joinSide, labelOf, leaveTeam, nameTeam, nextWake, questionOf, results, statsOf, submit, tap, tick, upgradeRoom,
   type Player, type RoomState,
 } from './engine';
 import type { ClientMessage, QuizContent, RefusalReason, RoomView, ServerMessage } from './protocol';
@@ -230,6 +230,16 @@ export class QuizRoom extends DurableObject<Env> {
         return;
       }
 
+      case 'tap': {
+        const player = this.player(seat);
+        if (!player || typeof message.question !== 'string') return;
+        const outcome = tap(state, content, player, message.question, message.tile);
+        if (outcome === 'changed') return this.changed();
+        // A tap that found nothing only matters to their own side.
+        if (outcome === 'nothing') this.lastSent.delete(ws);
+        return this.tellSide(player.team, now);
+      }
+
       case 'draft':
       case 'lock':
       case 'buzz': {
@@ -245,11 +255,7 @@ export class QuizRoom extends DurableObject<Env> {
         if (!taken) this.lastSent.delete(ws);
         if (taken && message.type === 'lock') return this.changed();
         // Someone still typing changes nothing for anyone outside the team.
-        const f = frame(state, content);
-        for (const other of this.ctx.getWebSockets()) {
-          if (this.player(this.seat(other))?.team === player.team) this.sendView(other, f, now);
-        }
-        return;
+        return this.tellSide(player.team, now);
       }
     }
   }
@@ -257,6 +263,11 @@ export class QuizRoom extends DurableObject<Env> {
   // -------------------------------------------------------------------------
   // Telling everyone
   // -------------------------------------------------------------------------
+
+  private tellSide(side: string, now: number): void {
+    const f = frame(this.saved!.state, this.content!);
+    for (const ws of this.ctx.getWebSockets()) if (this.player(this.seat(ws))?.team === side) this.sendView(ws, f, now);
+  }
 
   private async changed(): Promise<void> {
     this.saved!.touched_at = Date.now();
@@ -410,6 +421,7 @@ export class QuizRoom extends DurableObject<Env> {
         p_rounds: this.content!.rounds.map((_, i) => labelOf(state, this.content!, i)),
         p_player_count: state.players.length,
         p_results: results(state, this.content!),
+        p_stats: statsOf(state),
       });
       ok = !error;
       if (error) console.error('[quiz] scores not saved', error.message);

@@ -8,7 +8,7 @@ vi.mock('../supabase', () => ({
 }));
 
 import { fakeRooms, FakeRoom, type Client } from './test-room';
-import { teamContent, testContent } from './test-content';
+import { teamContent, testContent, wallContent } from './test-content';
 
 const env = {} as Env;
 let fakes: ReturnType<typeof fakeRooms>;
@@ -224,7 +224,7 @@ describe('the end', () => {
     await finish();
     expect(rpc).toHaveBeenCalledWith('quiz_session_finish', {
       p_session_id: 'session-1', p_rounds: ['Multiple choice', 'Type the answer', 'Buzzer', 'Round the room'], p_player_count: 1,
-      p_results: [{ name: 'Priya', place: 1, total: 30, round_points: [30, 0, 0, 0] }],
+      p_results: [{ name: 'Priya', place: 1, total: 30, round_points: [30, 0, 0, 0], piece: null, colour: 0, members: 1, public_name: null }], p_stats: [],
     });
     expect(host.view).toMatchObject({ phase: 'finished', saved: true });
   });
@@ -337,4 +337,25 @@ describe('teams', () => {
     await host.press({ type: 'end' });
     expect(rpc).toHaveBeenCalledWith('quiz_session_finish', expect.objectContaining({ p_player_count: 3, p_results: [expect.objectContaining({ name: 'Team Priya', place: 1 }), expect.objectContaining({ name: 'Zoya', place: 1 })] }));
   });
+});
+
+it('sends a tap to the rest of the team at once, and a found group to the whole room', async () => {
+  await open('live', wallContent());
+  const [priya, kabir, zoya] = [await phone('Priya'), await phone('Kabir'), await phone('Zoya')];
+  await kabir.say({ type: 'team', team: priya.view.me.team.id });
+  await next(); await next(); await next();
+  const at = (word: string) => priya.view.wall.tiles.find((t: any) => t.word === word).i;
+  const before = zoya.messages.length;
+  for (const word of ['Brick', 'Ore', 'Wool']) await priya.say({ type: 'tap', question: priya.question, tile: at(word) });
+  expect(kabir.view.wall).toMatchObject({ picked: { length: 3 }, last: { by: 'Priya', word: 'Wool' } });
+  expect([zoya.messages.length, host.view.walls[0].found]).toEqual([before, 0]);
+  await kabir.say({ type: 'tap', question: kabir.question, tile: at('Grain') });
+  expect(priya.view.wall.found).toMatchObject([{ words: ['Brick', 'Ore', 'Wool', 'Grain'] }]);
+  expect(host.view.walls).toMatchObject([{ found: 1 }, { found: 0 }]);
+  // Both halves run on the room's own clock.
+  await vi.advanceTimersByTimeAsync(150_000);
+  expect(zoya.view).toMatchObject({ part: 'links', wall: { linking: true } });
+  await zoya.say({ type: 'draft', question: zoya.question, slot: 2, text: 'Monopoly tokens' });
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(host.view).toMatchObject({ stage: 'checking', groups: [{ text: 'Monopoly tokens', right: true }] });
 });

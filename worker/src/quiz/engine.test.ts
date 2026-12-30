@@ -389,7 +389,7 @@ describe('the host', () => {
     expect(seen.at(-1)).toBe('Show the winners');
     expect(primaryAction(room, content)).toBeNull();
     // Two buzzers to Zoya, then one out-loud question each.
-    expect(results(room, content)).toEqual([
+    expect(results(room, content)).toMatchObject([
       { name: 'Zoya', place: 1, total: 30, round_points: [0, 0, 20, 10] },
       { name: 'Priya', place: 2, total: 10, round_points: [0, 0, 0, 10] },
       { name: 'Kabir', place: 2, total: 10, round_points: [0, 0, 0, 10] },
