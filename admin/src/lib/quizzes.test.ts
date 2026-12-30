@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { lopsidedRound, parsePasted, pointsPerPlayer } from './quizzes';
+import { questionProblem } from './quizProtocol';
+import { canPaste, lopsidedRound, parsePasted, pointsPerPlayer, questionName, whatsLeft, type QuizListItem } from './quizzes';
 
 const open = (text: string) => parsePasted(text, 'open').map((q) => [q.prompt, q.answer, q.accept]);
 
@@ -30,6 +31,30 @@ describe('parsePasted', () => {
   });
 });
 
+describe('pasting the newer rounds', () => {
+  it('reads clues, then the answer', () => {
+    const [q, short] = parsePasted('1. Qwirkle | Hanabi | Dominion | Kingdomino | Award winners / Spiel des Jahres\nOnly\tTwo', 'link');
+    expect(q).toMatchObject({ answer: 'Award winners', accept: ['Spiel des Jahres'], data: { clues: ['Qwirkle', 'Hanabi', 'Dominion', 'Kingdomino'] } });
+    expect(questionProblem('link', q)).toBeNull();
+    expect(questionProblem('link', short)).toBe('Add 2 more clues');
+    expect(parsePasted('Rat\tOx\tTiger\tRabbit', 'sequence')[0]).toMatchObject({ answer: 'Rabbit', data: { clues: ['Rat', 'Ox', 'Tiger'] } });
+  });
+  it('reads answers for missing vowels, with or without what kind of thing they are', () => {
+    expect(parsePasted('Board games: Ticket to Ride\nCarcassonne\nRivers | Brahmaputra', 'missing_vowels').map((q) => [q.prompt, q.answer])).toEqual([['Board games', 'Ticket to Ride'], ['', 'Carcassonne'], ['Rivers', 'Brahmaputra']]);
+  });
+  it('reads numbers', () => {
+    expect(parsePasted('How tall is it, in metres? - 828\nHow many?\nA: 1,200', 'nearest').map((q) => [q.prompt, q.answer])).toEqual([['How tall is it, in metres?', '828'], ['How many?', '1,200']]);
+  });
+  it('leaves clue boards to the board', () => { expect([canPaste('clue_board'), canPaste('link')]).toEqual([false, true]); });
+  it('names a question by what identifies it', () => {
+    const [q] = parsePasted('Board games: Azul Summer', 'missing_vowels');
+    expect([questionName(q, 'missing_vowels'), questionName({ ...q, answer: '', prompt: '' }, 'open')]).toEqual(['Azul Summer', 'New question']);
+  });
+  it('says which round needs a subject name', () => {
+    expect(whatsLeft({ rounds: 2, needs_round: { number: 2, questions: 5, unfinished: 0, problem: 'Name subject 4' } } as unknown as QuizListItem)).toBe('Round 2 has a subject with no name');
+  });
+});
+
 describe('how the points spread', () => {
   const round = (answer_mode: 'phones' | 'buzz', points_right: number, n: number) => ({
     answer_mode, config: { points_right, points_wrong: 0, seconds: 30, speed_bonus: false }, questions: Array(n).fill(null),
@@ -37,6 +62,14 @@ describe('how the points spread', () => {
   it('shares out buzzer points between everyone', () => {
     expect(pointsPerPlayer(round('phones', 10, 8), 8)).toBe(80);
     expect(pointsPerPlayer(round('buzz', 10, 8), 8)).toBe(10);
+  });
+  it('counts a clue board by its squares, and clues by the first one', () => {
+    const base = { points_right: 10, points_wrong: 0, seconds: 20, speed_bonus: false };
+    const square = (row: number) => ({ data: { col: 0, row } });
+    expect(pointsPerPlayer({ type: 'clue_board', answer_mode: 'buzz', config: { ...base, values: [10, 20, 30, 40, 50] }, questions: [square(0), square(4)] } as never, 2)).toBe(30);
+    expect(pointsPerPlayer({ type: 'link', answer_mode: 'phones', config: { ...base, ladder: [50, 30, 20, 10] }, questions: [{ data: {} }, { data: {} }] } as never, 8)).toBe(100);
+    // Only the closest scores, even though everyone answers.
+    expect(pointsPerPlayer({ type: 'nearest', answer_mode: 'phones', config: base, questions: Array(8).fill({ data: {} }) } as never, 8)).toBe(10);
   });
   it('spots a round that would decide the night', () => {
     expect(lopsidedRound([80, 940, 200, 100])).toBe(1);

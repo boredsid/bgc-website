@@ -2,20 +2,14 @@ import { useState, type ReactNode } from 'react';
 import { Check, Minus, Plus, UserX, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { initials, PIECE_COLOURS, scoreText, type HostAction, type HostView, type MarkGroup } from '@/lib/quizProtocol';
+import { Disc as Piece, type Marked } from '@/lib/quizPieces';
+import { scoreText, type HostAction, type HostView, type MarkGroup } from '@/lib/quizProtocol';
 import { cn } from '@/lib/utils';
+import { PeopleList, TeamPeople } from './HostTeams';
 
 export type Send = (action: HostAction) => void;
-type HostTeam = HostView['teams'][number];
 
-export function Disc({ team, size = 28 }: { team: Pick<HostTeam, 'name' | 'colour'> | undefined; size?: number }) {
-  return (
-    <span aria-hidden="true" className="sg shrink-0 inline-flex items-center justify-center rounded-full border-2 border-[#1A1A1A] font-bold text-[#1A1A1A]"
-      style={{ width: size, height: size, fontSize: Math.round(size * 0.4), background: team ? PIECE_COLOURS[team.colour % PIECE_COLOURS.length] : '#fff' }}>
-      {team ? initials(team.name) : '?'}
-    </span>
-  );
-}
+export const Disc = ({ team, size = 28 }: { team: Marked | undefined; size?: number }) => <Piece team={team} size={size} />;
 
 /** Names, up to four, then "and 3 more". */
 export function names(view: HostView, ids: string[]): string {
@@ -43,15 +37,16 @@ export function Judge({ view, send }: { view: HostView; send: Send }) {
   const team = view.teams.find((t) => t.id === id);
   if (!team) return null;
   const aloud = !!view.turn;
-  const off = view.round!.points_wrong;
+  const { right, wrong: off } = view.worth!;
+  const eyebrow = view.wager !== null ? `Playing for ${view.wager}` : aloud ? 'Answering out loud' : view.buzz!.by ? `${view.buzz!.by} buzzed first` : 'Buzzed first';
   return (
     <section className="fr-card-needs p-4 space-y-3">
       <div className="flex items-center gap-3">
         <Disc team={team} size={48} />
-        <div className="min-w-0"><p className="text-[15px] text-[#5E574C]">{aloud ? 'Answering out loud' : 'Buzzed first'}</p><p className="sg text-[25px] font-bold leading-tight break-words">{team.name}</p></div>
+        <div className="min-w-0"><p className="text-[15px] text-[#5E574C]">{eyebrow}</p><p className="sg text-[25px] font-bold leading-tight break-words">{team.name}</p></div>
       </div>
       <div className="grid grid-cols-2 gap-2.5">
-        <BigButton tone="right" onClick={() => send({ type: 'right', step: view.step })}><Check className="h-5 w-5" strokeWidth={3} />Right +{view.round!.points_right}<Key light>R</Key></BigButton>
+        <BigButton tone="right" onClick={() => send({ type: 'right', step: view.step })}><Check className="h-5 w-5" strokeWidth={3} />Right +{right}<Key light>R</Key></BigButton>
         <BigButton onClick={() => send({ type: 'wrong', step: view.step })}>{aloud && !off ? 'Pass it on' : <><X className="h-5 w-5" strokeWidth={3} />Wrong{off ? ` −${off}` : ''}</>}<Key>W</Key></BigButton>
       </div>
     </section>
@@ -60,6 +55,7 @@ export function Judge({ view, send }: { view: HostView; send: Send }) {
 
 export function NextInLine({ view }: { view: HostView }) {
   const line = view.buzz?.line ?? [];
+  if (view.wager !== null) return null;
   if (view.buzz) {
     return (
       <section className="fr-card p-4 space-y-2">
@@ -81,7 +77,7 @@ export function SomeoneElse({ view, send }: { view: HostView; send: Send }) {
   if (!view.turn || !others.length) return null;
   return (
     <section className="fr-card p-4 space-y-2.5">
-      <h2 className="text-[15px] font-semibold text-[#5E574C]">Someone else said it? Tap them for {view.round!.points_right}</h2>
+      <h2 className="text-[15px] font-semibold text-[#5E574C]">Someone else said it? Tap them for {view.worth!.right}</h2>
       <div className="grid grid-cols-2 xl:grid-cols-3 gap-2">
         {[...others].sort((a, b) => a.name.localeCompare(b.name)).map((t) => (
           <button key={t.id} type="button" onClick={() => send({ type: 'award', step: view.step, team: t.id })}
@@ -94,18 +90,27 @@ export function SomeoneElse({ view, send }: { view: HostView; send: Send }) {
   );
 }
 
+/** Who can answer now: teams with somebody on them, and in a tie-break only those in it. */
+export const playingNow = (view: HostView) => view.teams.filter((t) => (!view.teams_on || t.members.length > 0) && (!view.tie || view.tie.includes(t.id)));
+
 /** Everyone's answers, doubtful ones first. */
 export function Marking({ view, send }: { view: HostView; send: Send }) {
-  if (view.round?.mode !== 'phones' || (view.stage !== 'checking' && view.stage !== 'revealed')) return null;
+  if (view.round?.mode !== 'phones' || view.wager !== null || (view.stage !== 'checking' && view.stage !== 'revealed')) return null;
   const asks = view.groups.filter((g) => g.right === null).length;
   const answered = view.groups.reduce((n, g) => n + g.teams.length, 0);
-  const missing = view.teams.filter((t) => !view.groups.some((g) => g.teams.includes(t.id)));
+  const missing = playingNow(view).filter((t) => !view.groups.some((g) => g.teams.includes(t.id)));
+  const nearest = view.round.type === 'nearest';
   return (
     <section className="space-y-2.5">
       <h2 className="sg text-[20px] font-bold" role="status">
-        {asks ? `${asks} ${asks === 1 ? 'answer needs' : 'answers need'} you` : answered ? 'All marked' : 'Nobody answered'}
+        {nearest && answered ? 'Closest first' : asks ? `${asks} ${asks === 1 ? 'answer needs' : 'answers need'} you` : answered ? 'All marked' : 'Nobody answered'}
       </h2>
-      {view.groups.map((g) => <Group key={g.key} group={g} view={view} send={send} />)}
+      {view.groups.map((g) => nearest ? (
+        <div key={g.key} className={cn('px-3.5 py-2.5 flex items-baseline gap-3', g.right ? 'fr-card-teal' : 'fr-card')}>
+          <b className="sg text-[20px] tabular-nums">{g.text}</b><span className="flex-1 min-w-0 text-[15px] text-[#5E574C]">{names(view, g.teams)}</span>
+          {g.right && <span className="text-[15px] font-semibold text-[#1F5048]">Closest</span>}
+        </div>
+      ) : <Group key={g.key} group={g} view={view} send={send} />)}
       {missing.length > 0 && answered > 0 && <p className="text-[15px] text-[#5E574C]">Nothing from {names(view, missing.map((t) => t.id))}</p>}
     </section>
   );
@@ -148,38 +153,43 @@ export function ScoresDialog({ open, view, send, onClose }: { open: boolean; vie
       <DialogContent className="max-h-[88dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{team ? team.name : 'People and scores'}</DialogTitle>
-          <DialogDescription>{team ? `On ${scoreText(team.score)} points now.` : 'Tap someone to change their score or take them out.'}</DialogDescription>
+          <DialogDescription>{team ? `On ${scoreText(team.score)} points now.` : view.teams_on ? 'Tap a team to change its score, its name or who is on it.' : 'Tap someone to change their score or take them out.'}</DialogDescription>
         </DialogHeader>
         {!team ? (
           <div className="fr-card overflow-hidden">
             {view.teams.map((t) => (
               <button key={t.id} type="button" onClick={() => setPicked(t.id)} className="fr-row fr-row-interactive w-full text-left cursor-pointer">
                 <span className="w-6 text-[#5E574C] tabular-nums">{t.place}</span><Disc team={t} />
-                <span className="flex-1 min-w-0 truncate text-[16px] font-semibold">{t.name}{!t.online && <span className="font-normal text-[#5E574C]"> · dropped off</span>}</span>
+                <span className="flex-1 min-w-0 truncate text-[16px] font-semibold">{t.name}{!t.online && <span className="font-normal text-[#5E574C]"> · dropped off</span>}
+                  {view.teams_on && <span className="block text-[14px] font-normal text-[#5E574C] truncate">{t.members.map((m) => m.name).join(', ') || 'Nobody on it'}</span>}</span>
                 <b className="sg text-[19px] tabular-nums">{scoreText(t.score)}</b>
               </button>
             ))}
-            {!view.teams.length && <p className="p-4 text-[15px] text-[#5E574C]">Nobody has joined yet.</p>}
+            {!view.teams.length && <p className="p-4 text-[15px] text-[#5E574C]">{view.waiting.length ? 'No teams yet.' : 'Nobody has joined yet.'}</p>}
+            {view.waiting.length > 0 && <div className="p-4 space-y-2.5 border-t border-[#E8DECF]"><p className="text-[15px] font-semibold">Not on a team yet</p><PeopleList people={view.waiting} on={null} view={view} send={send} /></div>}
           </div>
         ) : removing ? (
           <div className="space-y-3">
-            <p className="text-[16px]">{team.name} loses their score and can&rsquo;t come back in on that phone.</p>
-            <div className="grid grid-cols-2 gap-2"><Button variant="outline" onClick={() => setRemoving(false)}>Keep them</Button><Button variant="destructive" onClick={() => { send({ type: 'remove', team: team.id }); close(); }}>Take them out</Button></div>
+            <p className="text-[16px]">{view.teams_on ? `${team.name} loses its score. The people on it go back to picking a team.` : `${team.name} loses their score and can’t come back in on that phone.`}</p>
+            <div className="grid grid-cols-2 gap-2"><Button variant="outline" onClick={() => setRemoving(false)}>Keep {view.teams_on ? 'it' : 'them'}</Button><Button variant="destructive" onClick={() => { send({ type: 'remove', team: team.id }); close(); }}>{view.teams_on ? 'Remove the team' : 'Take them out'}</Button></div>
           </div>
         ) : (
+          <div className="space-y-3">
           <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); give(1); }}>
             <label className="block text-[15px] font-semibold" htmlFor="fix-points">Points</label>
-            <input id="fix-points" inputMode="numeric" autoFocus value={points} onChange={(e) => setPoints(e.target.value.replace(/\D/g, '').slice(0, 4))}
+            <input id="fix-points" inputMode="numeric" autoFocus={!view.teams_on} value={points} onChange={(e) => setPoints(e.target.value.replace(/\D/g, '').slice(0, 4))}
               className="w-full h-[52px] rounded-[10px] border border-[#CDBFA9] bg-white px-3 text-[20px] font-semibold tabular-nums" />
             <div className="grid grid-cols-2 gap-2">
               <Button type="submit" className="min-h-[50px]" disabled={!amount}><Plus />Add</Button>
               <Button variant="outline" className="min-h-[50px]" disabled={!amount} onClick={() => give(-1)}><Minus />Take off</Button>
             </div>
+          </form>
+            <TeamPeople team={team} view={view} send={send} />
             <div className="flex justify-between pt-1">
               <Button variant="ghost" onClick={() => setPicked(null)}>Back</Button>
-              <Button variant="ghost" className="text-[#991B1B]" onClick={() => setRemoving(true)}><UserX />Take them out</Button>
+              <Button variant="ghost" className="text-[#991B1B]" onClick={() => setRemoving(true)}><UserX />{view.teams_on ? 'Remove the team' : 'Take them out'}</Button>
             </div>
-          </form>
+          </div>
         )}
       </DialogContent>
     </Dialog>

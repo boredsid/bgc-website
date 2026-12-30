@@ -22,6 +22,7 @@ vi.mock('@/lib/api', () => {
 import { ApiError } from '@/lib/api';
 import { questionProblem, type QuizQuestion } from '@/lib/quizProtocol';
 import QuizBuilder from './QuizBuilder';
+import QuizDrawer from './QuizDrawer';
 import QuizzesList from './QuizzesList';
 import QuizRoundEditor, { inShort } from './QuizRoundEditor';
 
@@ -98,8 +99,79 @@ describe('writing a round', () => {
   });
 
   it('puts the settings in one sentence', () => {
-    expect(inShort({ answer_mode: 'phones', config: { ...config, speed_bonus: true } })).toBe("In short: everyone has 30 seconds. 10 points if you're right, plus up to 5 for locking in early, nothing lost if you're wrong.");
-    expect(inShort({ answer_mode: 'buzz', config: { ...config, points_wrong: 5 } })).toContain('lose 5 if you\'re wrong');
+    expect(inShort({ type: 'open', answer_mode: 'phones', config: { ...config, speed_bonus: true } })).toBe("In short: everyone has 30 seconds. 10 points if you're right, plus up to 5 for locking in early, nothing lost if you're wrong.");
+    expect(inShort({ type: 'open', answer_mode: 'buzz', config: { ...config, points_wrong: 5 } })).toContain('lose 5 if you\'re wrong');
+  });
+});
+
+describe('the newer rounds', () => {
+  const open = (r: object, q: object = {}) => { routes['GET quizzes/z1'] = { quiz: quiz({ rounds: [round(r)], ...q }) }; routes['PATCH quizzes/z1/rounds/r1'] = { version: 5 }; editor(); };
+  const saved = async () => { fireEvent.click(screen.getByRole('button', { name: 'Done' })); await screen.findByText('elsewhere'); return saves()[saves().length - 1].body; };
+
+  it('fills a clue board square by square, and only keeps the squares used', async () => {
+    const board = { ...config, categories: ['Rivers', '', '', '', ''], values: [10, 20, 30, 40, 50], lose_value: true };
+    open({ type: 'clue_board', answer_mode: 'buzz', config: board, questions: [] }, { play_as: 'teams' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Rivers for 30: empty' }));
+    fireEvent.change(screen.getByLabelText('Clue'), { target: { value: 'Which river?' } });
+    expect(screen.getAllByText('Add the answer').length).toBeGreaterThan(0);
+    fireEvent.change(screen.getByLabelText('Answer'), { target: { value: 'Danube' } });
+    fireEvent.click(screen.getByLabelText('Secret wager'));
+    fireEvent.change(screen.getAllByLabelText('Subject 2')[0], { target: { value: 'Bengaluru' } });
+    expect(screen.getByText('1 of 25 squares filled')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Paste a list' })).not.toBeInTheDocument();
+    expect(screen.getByText(/one team picks a square/)).toBeInTheDocument();
+    expect(await saved()).toMatchObject({ config: { categories: ['Rivers', 'Bengaluru', '', '', ''] }, questions: [{ prompt: 'Which river?', answer: 'Danube', data: { col: 0, row: 2, wager: true } }] });
+  });
+
+  it('writes four clues and what links them', async () => {
+    open({ type: 'link', config: { ...config, ladder: [50, 30, 20, 10] }, questions: [] });
+    await screen.findByLabelText('Clue 1');
+    ['a', 'b', 'c', 'd'].forEach((v, i) => fireEvent.change(screen.getByLabelText(`Clue ${i + 1}`), { target: { value: v } }));
+    fireEvent.change(screen.getByLabelText('What links them'), { target: { value: 'Letters' } });
+    fireEvent.change(screen.getByLabelText('At clue 1'), { target: { value: '60' } });
+    expect(await saved()).toMatchObject({ config: { ladder: [60, 30, 20, 10] }, questions: [{ answer: 'Letters', data: { clues: ['a', 'b', 'c', 'd'] } }] });
+  });
+
+  it('shows the puzzle people will see, moves its gaps, and carries the kind on to the next', async () => {
+    open({ type: 'missing_vowels', answer_mode: 'buzz', questions: [question({ prompt: 'Board games', answer: 'Settlers of Catan' })] });
+    const shown = (await screen.findByText('What people see')).nextElementSibling!;
+    const before = shown.textContent!;
+    expect(before.replaceAll(' ', '')).toBe('STTLRSFCTN');
+    fireEvent.click(screen.getByRole('button', { name: 'Move the gaps' }));
+    expect(shown.textContent).not.toBe(before);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Next question' })[0]);
+    expect(await screen.findByLabelText(/What kind of thing/)).toHaveValue('Board games');
+  });
+
+  it('only offers phones for nearest number', async () => {
+    open({ type: 'nearest', questions: [question({ answer: 'lots' })] });
+    expect(await screen.findByText('Add the number')).toBeInTheDocument();
+    expect(screen.queryByText('How people answer')).not.toBeInTheDocument();
+  });
+});
+
+describe('who plays', () => {
+  const events = [
+    { id: 'on', name: 'Side Quest', date: '2099-01-07T16:30:00Z', ends_at: '2099-01-07T18:29:59Z', is_online: true },
+    { id: 'in', name: 'Quiz Night', date: '2099-01-16T12:30:00Z', ends_at: '2099-01-16T18:29:59Z', is_online: false },
+  ];
+  it.each([['on', 'Everyone for themselves'], ['in', 'In teams']])('starts with what suits the event (%s)', async (id, label) => {
+    routes['GET events'] = { events };
+    show('/events/quizzes/new', <QuizDrawer mode="create" />, `/events/quizzes/new?event=${id}`);
+    await waitFor(() => expect(screen.getByRole('button', { name: new RegExp(label) })).toHaveAttribute('aria-pressed', 'true'));
+  });
+  it('wants a number for a tie-break question', async () => {
+    routes['GET events'] = { events };
+    routes['PATCH quizzes/z1'] = { ok: true };
+    show('/events/quizzes/:id/details', <QuizDrawer mode="edit" />, '/events/quizzes/z1/details');
+    await waitFor(() => expect(screen.getByLabelText('Quiz name')).toHaveValue('Quiz Night'));
+    fireEvent.change(screen.getByLabelText('Question'), { target: { value: 'How many games?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('The answer has to be a number.')).toBeInTheDocument();
+    expect(saves()).toHaveLength(0);
+    fireEvent.change(screen.getByLabelText('The number'), { target: { value: '212' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(saves()[0].body).toMatchObject({ play_as: 'solo', tie_break: { prompt: 'How many games?', answer: '212' } }));
   });
 });
 

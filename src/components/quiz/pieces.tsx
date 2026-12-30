@@ -1,13 +1,6 @@
-import { initials, PIECE_COLOURS, scoreText, type TeamView } from '../../lib/quiz-protocol';
+import { scoreText, type AnswerMode, type RoundType } from '../../lib/quiz-protocol';
 
-/** A player's disc: two letters on their colour. The letters matter, since colours repeat. */
-export function Disc({ team, size = 38 }: { team: Pick<TeamView, 'name' | 'colour'>; size?: number }) {
-  return (
-    <span className="disc" aria-hidden="true" style={{ width: size, height: size, fontSize: Math.round(size * 0.4), background: PIECE_COLOURS[team.colour % PIECE_COLOURS.length] }}>
-      {initials(team.name)}
-    </span>
-  );
-}
+export { Disc } from '../../lib/quiz-pieces';
 
 export function Mic({ size = 76 }: { size?: number }) {
   return (
@@ -22,3 +15,25 @@ export const list = (names: string[]): string =>
   names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 
 export const points = (n: number): string => `${scoreText(n)} ${Math.abs(n) === 1 ? 'point' : 'points'}`;
+
+const WHAT: Partial<Record<RoundType, string>> = {
+  clue_board: 'Pick a subject and a value off the board.',
+  link: 'Four clues, one at a time. Name what links them.',
+  sequence: 'Three clues, one at a time. Work out what comes fourth.',
+  missing_vowels: 'The vowels are gone and the gaps have moved.',
+  nearest: 'Every answer is a number, and the closest one wins.',
+};
+const HOW: Record<AnswerMode, string> = {
+  phones: 'Everyone answers on their phone, at the same time.',
+  buzz: 'Your phone is a buzzer. First one in says the answer out loud.',
+  aloud: 'One at a time, out loud. Miss it and it passes on.',
+};
+
+/** What to tell people as a round starts. */
+export function howItWorks(type: RoundType, mode: AnswerMode): string {
+  const how = mode === 'phones' && (type === 'link' || type === 'sequence') ? 'One guess each, worth less with every clue.' : HOW[mode];
+  return [WHAT[type], how].filter(Boolean).join(' ');
+}
+
+/** "teams" or "people", whichever is playing. */
+export const sides = (teamsOn: boolean, n: number): string => (teamsOn ? (n === 1 ? 'team' : 'teams') : n === 1 ? 'person' : 'people');

@@ -1,7 +1,7 @@
 # Quiz organiser
 
 **Date:** 2026-12-30
-**Status:** Approved 2026-12-30. Phase 1 is built on the `quiz-organiser` branch and tested locally. Not deployed: migration 051, the Worker, the site and Admin still have to go out. Phases 2 and 3 aren't started.
+**Status:** Approved 2026-12-30. Phase 1 is live since 2026-12-30 (migration 051, Worker, site and Admin). Phase 2 is built and tested locally on the `quiz-phase-2` branch, not deployed: migration 053, the Worker, the site and Admin still have to go out, in that order. Phase 3 isn't started.
 **Designs:** [BGC quiz organiser canvas](https://claude.ai/artifact/7i1fHJ2eeCcG1ifD9fdj33). Start with the first board, which you can click through.
 
 ## Goal
@@ -174,16 +174,24 @@ Each running quiz gets one **room**: a Cloudflare Durable Object inside the exis
 
 ## 6. Build order
 
-**Phase 1: enough for 7 January (built)**
+**Phase 1: enough for 7 January (live)**
 Room, join, reconnect, big screen, host controls (phone and laptop), solo play. Rounds: Multiple choice, Type the answer, Buzzer, Round the room. Builder, paste a list, pictures, practice run, scores, winners, Undo and Fix scores. All four looks came along too, because each is only a set of colours.
 
-**Phase 2: in person**
-Teams and pieces, the score track, Clue board, Find the link, What comes fourth?, Missing vowels, Nearest number and ties.
+**Phase 2: in person (built)**
+Teams and pieces, the score track, Clue board, Find the link, What comes fourth?, Missing vowels, Nearest number and ties. Settled while building:
+
+- A new quiz starts as solo for an online event and as teams for one in person. The admin can change it.
+- Up to 24 teams. After eight, the same pieces come back in other colours.
+- The team that's behind picks first on a clue board. If several are level, one is picked at random, and the host can change it.
+- A secret wager can be anything from 1 to the team's score, or to the biggest square if that's more. Only that team answers.
+- Clues move on by themselves when the time is up, or when the host says so. Once every team is in, the round stops there.
+- If two guesses are equally close, both get the points.
+- A tie-break settles places without giving points. The quiz can have its own question, and three spare ones are built in.
 
 **Phase 3: the rest**
 Connecting wall, Pounce and bounce, uncovering pictures, sound, cover pictures, results page, leaderboard, Ask AI views (with no player names).
 
-The room, the data and the messages support teams and every answer mode from phase 1, so later phases add round types without changing the base.
+Every round type also works with the other ways of answering, except Nearest number, which needs phones.
 
 **Release order for each phase:** migration → Worker → site and Admin → a practice run → a rehearsal on real phones → the event.
 

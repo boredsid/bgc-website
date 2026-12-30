@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useCountdown, useQuizRoom, type RoomClient } from '../../lib/quiz-client';
-import { cleanCode, placeName, scoreText, type AnswerMode, type PlayerView } from '../../lib/quiz-protocol';
-import { Disc, Mic, points } from './pieces';
+import { cleanCode, placeName, readNumber, scoreText, type PlayerView } from '../../lib/quiz-protocol';
+import { PickTeam } from './PhoneTeams';
+import { Disc, howItWorks, list, Mic, points, sides } from './pieces';
 
 const API = (import.meta.env.PUBLIC_WORKER_URL || 'https://api.boardgamecompany.in').replace(/\/$/, '');
 const NAME_KEY = 'bgc_quiz_name';
@@ -42,7 +43,7 @@ export default function Player() {
     seat ? `${seat.code}:${seat.token}` : '',
   );
   const { view, refusal } = room;
-  useAwake(seat !== null && view !== null && view.phase !== 'finished');
+  useAwake(seat !== null && view !== null && !(view.role !== 'picker' && view.phase === 'finished'));
 
   useEffect(() => {
     // "Finished" and "no such quiz" both mean start again, with a reason.
@@ -66,6 +67,7 @@ export default function Player() {
       />
     );
   }
+  if (view?.role === 'picker' && room.client) return <PickTeam view={view} client={room.client} offline={room.status === 'retrying'} problem={room.problem} />;
   if (!view || view.role !== 'player' || !room.client) {
     return <div className="ph dark"><div className="ph-in ph-body"><div className="ph-mid"><p className="ph-h1" role="status">Joining…</p></div></div></div>;
   }
@@ -123,7 +125,9 @@ function JoinForm({ code: linked, error, onJoin }: { code: string; error: string
 interface GameProps { view: PlayerView; question: string | null; client: RoomClient; offline: boolean }
 
 function Game({ view, question, client, offline }: GameProps) {
-  const { me, round, phase } = view;
+  const { me, round, phase, teams_on, picking, tie } = view;
+  const watching = tie !== null && !tie.includes(me.team.id);
+  const where = round && phase !== 'finished' ? (tie ? 'Tie-break' : `Round ${round.number} · ${round.label}`) : view.quiz.name;
   return (
     <div className="ph">
       {offline && <div className="notice" role="status">Connection lost. Getting you back in…</div>}
@@ -131,18 +135,25 @@ function Game({ view, question, client, offline }: GameProps) {
         <div className="ph-in">
           <Disc team={me.team} size={42} />
           <div className="grow">
-            <div className="name">{me.name}</div>
-            <div className="sub">{round && phase !== 'finished' ? `Round ${round.number} · ${round.label}` : view.quiz.name}</div>
+            <div className="name">{teams_on ? me.team.name : me.name}</div>
+            <div className="sub">{teams_on && phase === 'lobby' ? list([me.name, ...me.members]) : where}</div>
           </div>
           <div className="score num" aria-label={points(me.team.score)}>{scoreText(me.team.score)}</div>
         </div>
       </header>
       <div className="ph-in ph-body">
-        {phase === 'lobby' && <Middle title={`You're in, ${me.name}`}>Look for your name on the big screen. {me.teams > 1 ? `${me.teams}\u00a0people have joined.` : ''}</Middle>}
+        {phase === 'lobby' && (teams_on ? <Lobby view={view} client={client} /> : (
+          <Middle title={`You're in, ${me.name}`}>Look for your name on the big screen. {me.teams > 1 ? `${me.teams}\u00a0people have joined.` : ''}</Middle>
+        ))}
         {phase === 'round_intro' && round && (
-          <Middle eyebrow={`Round ${round.number} of ${round.total}`} title={round.label}>{HOW_IT_WORKS[round.mode]}</Middle>
+          <Middle eyebrow={`Round ${round.number} of ${round.total}`} title={round.label}>{howItWorks(round.type, round.mode)}</Middle>
         )}
-        {phase === 'question' && question && <Question key={question} view={view} question={question} client={client} />}
+        {phase === 'board' && picking && <Board view={view} />}
+        {phase === 'question' && picking && <Middle title={picking.you ? 'A secret wager' : `${picking.name} found a secret wager`} picture={picking.you ? <div className="mic pop"><Mic /></div> : undefined}>
+          {picking.you ? 'How many of your points will you bet? Say it out loud, then you get the clue all to yourselves.' : 'They’re deciding how much to bet. Only they can answer this one.'}
+        </Middle>}
+        {phase === 'question' && !picking && watching && <Middle title="Tie-break">{list(tie.map((id) => view.names[id] ?? '').filter(Boolean))} are level. Watch the big screen to see who takes it.</Middle>}
+        {phase === 'question' && !picking && !watching && question && <Question key={question} view={view} question={question} client={client} />}
         {phase === 'scores' && <Standing view={view} />}
         {phase === 'finished' && <Standing view={view} final />}
       </div>
@@ -150,11 +161,42 @@ function Game({ view, question, client, offline }: GameProps) {
   );
 }
 
-const HOW_IT_WORKS: Record<AnswerMode, string> = {
-  phones: 'Everyone answers here, at the same time.',
-  buzz: 'Your phone is a buzzer. Press it first, then say the answer out loud.',
-  aloud: 'Say your answer out loud when it’s your turn. Your phone tells you when.',
-};
+function Lobby({ view, client }: { view: PlayerView; client: RoomClient }) {
+  const { me } = view;
+  return (
+    <>
+      <Middle title={`You're in, ${me.name}`} picture={<Disc team={me.team} size={104} />}>
+        {me.members.length ? `You're with ${list(me.members)}.` : 'Tell your friends to pick the same team.'} This is your piece on the big screen.
+      </Middle>
+      <button type="button" className="btn" onClick={() => client.send({ type: 'leave_team' })}>Change team</button>
+    </>
+  );
+}
+
+/** The board is on phones too, for people far from the screen or on a call. */
+function Board({ view }: { view: PlayerView }) {
+  const { board, picking } = view;
+  // Five across on a phone: long words get smaller rather than broken.
+  const longest = Math.max(0, ...(board?.columns ?? []).flatMap((c) => c.name.split(/\s+/).map((w) => w.length)));
+  return (
+    <>
+      <div className={`tile ${picking!.you ? 'y' : ''} col`} style={{ padding: '16px 18px', gap: 2 }} role="status">
+        <span className="g" style={{ fontWeight: 700, fontSize: 22, overflowWrap: 'anywhere' }}>{picking!.you ? 'Your pick' : `${picking!.name} to pick`}</span>
+        <span>{picking!.you ? 'Say the subject and the points out loud.' : 'Get your thumb ready.'}</span>
+      </div>
+      {board && (
+        <div className="ph-board" style={{ gridTemplateColumns: `repeat(${board.columns.length}, minmax(0, 1fr))` }}>
+          {board.columns.map((c, i) => (
+            <div key={i} className="col" style={{ gap: 6 }}>
+              <span className="ph-subject" style={{ fontSize: longest > 10 ? 10.5 : longest > 8 ? 12 : 14 }}>{c.name}</span>
+              {c.squares.map((sq, k) => <span key={k} className={`ph-square num ${sq ? '' : 'used'}`}>{sq?.value ?? <span className="sr">Used</span>}</span>)}
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
 
 function Middle({ title, eyebrow, picture, children }: { title: string; eyebrow?: string; picture?: ReactNode; children?: ReactNode }) {
   return (
@@ -171,6 +213,7 @@ function Middle({ title, eyebrow, picture, children }: { title: string; eyebrow?
 
 function Standing({ view, final = false }: { view: PlayerView; final?: boolean }) {
   const { team, tied_with, teams } = view.me;
+  const others = view.teams_on ? (tied_with === 1 ? 'other team' : 'other teams') : tied_with === 1 ? 'other person' : 'others';
   const won = final && team.place === 1 && team.score > 0;
   return (
     <div className="ph-mid" role="status">
@@ -180,7 +223,7 @@ function Standing({ view, final = false }: { view: PlayerView; final?: boolean }
         <span style={{ fontSize: 17 }}>{points(team.score)}</span>
       </div>
       <p className="muted" style={{ maxWidth: 320 }}>
-        {tied_with > 0 ? `Level with ${tied_with} ${tied_with === 1 ? 'other person' : 'others'}, out of ${teams}.` : `Out of ${teams}.`}{' '}
+        {tied_with > 0 ? `Level with ${tied_with} ${others}, out of ${teams}.` : `Out of ${teams} ${sides(view.teams_on, teams)}.`}{' '}
         {final ? `Thanks for playing ${view.quiz.name}.` : 'The next round starts soon.'}
       </p>
     </div>
@@ -192,16 +235,17 @@ function Standing({ view, final = false }: { view: PlayerView; final?: boolean }
 function Question({ view, question, client }: { view: PlayerView; question: string; client: RoomClient }) {
   const left = useCountdown(view, client);
   const { question: q, round, stage, timer } = view;
+  const mode = view.wager !== null ? 'buzz' : round!.mode;
   const body = view.reveal ? <Result view={view} />
-    : round!.mode === 'buzz' ? <Buzzer view={view} question={question} client={client} />
-      : round!.mode === 'aloud' ? <Turn view={view} />
+    : mode === 'buzz' ? <Buzzer view={view} question={question} client={client} />
+      : mode === 'aloud' ? <Turn view={view} />
         : <Answer view={view} question={question} client={client} />;
   return (
     <>
       {q && (
         <>
           <div className="row g" style={{ justifyContent: 'space-between', gap: 12, fontWeight: 700 }}>
-            <span>Question {q.number} of {q.total}</span>
+            <span>{view.tie ? 'Tie-break' : q.square ?? `Question ${q.number} of ${q.total}`}</span>
             {left !== null && stage === 'open' && (
               <span className="num" style={{ fontSize: 20, color: left <= 5 ? '#9A3F05' : undefined }}>
                 {timer?.deadline === null ? 'Paused' : `${left} ${left === 1 ? 'second' : 'seconds'}`}
@@ -210,6 +254,8 @@ function Question({ view, question, client }: { view: PlayerView; question: stri
           </div>
           {!view.reveal && q.image_url && <img className="ph-img" src={q.image_url} alt="Picture for this question" />}
           {q.prompt && <p className="ph-q">{q.prompt}</p>}
+          {q.clues && !view.reveal && <Clues view={view} />}
+          {q.letters && !view.reveal && <p className="ph-letters" aria-label={q.letters.replaceAll(' ', ', ').split('').join(' ')}>{q.letters.split(' ').map((w, i) => <span key={i}>{w}</span>)}</p>}
         </>
       )}
       {body}
@@ -217,19 +263,49 @@ function Question({ view, question, client }: { view: PlayerView; question: stri
   );
 }
 
+/** Clues so far, and a gap where the next one will be. */
+function Clues({ view }: { view: PlayerView }) {
+  const { clues, ladder, shown } = view.question!;
+  if (!shown) return null;
+  const next = ladder?.[shown];
+  return (
+    <ol className="col" style={{ gap: 8, margin: 0, padding: 0, listStyle: 'none' }}>
+      {clues!.slice(0, shown).map((c, i) => <li key={i} className="ph-clue">{c}</li>)}
+      {next !== undefined && view.stage === 'open' && <li className="ph-clue next">{view.round!.mode === 'phones' ? `Next clue soon, and it drops to ${next}` : `The next clue drops it to ${next}`}</li>}
+    </ol>
+  );
+}
+
+const ASK: Record<string, string> = { link: 'What’s the link?', sequence: 'What comes fourth?', nearest: 'Your number', missing_vowels: 'What is it?' };
+
 function Answer({ view, question, client }: { view: PlayerView; question: string; client: RoomClient }) {
-  const { question: q, answer, stage } = view;
+  const { question: q, answer, stage, teams_on, worth } = view;
+  const kind = view.round!.type;
   const [text, setText] = useState(answer?.text ?? '');
   const [option, setOption] = useState<number | null>(answer?.option ?? null);
   const draft = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(draft.current), []);
+  // A teammate changed it, so this phone shows theirs. Typing here takes it back.
+  const typedAt = useRef(0);
+  const theirs = answer?.by ? `${answer.option}|${answer.text}` : null;
+  useEffect(() => {
+    if (theirs === null) return;
+    // Never pull the box out from under someone typing. If theirs still stands once they stop, show it then.
+    const quiet = setTimeout(() => {
+      clearTimeout(draft.current);
+      setText(answer!.text);
+      setOption(answer!.option);
+    }, Math.max(0, 700 - (Date.now() - typedAt.current)));
+    return () => clearTimeout(quiet);
+  }, [theirs]);
   const locked = answer?.locked ?? false;
+  const everyone = teams_on ? 'the other teams' : 'everyone else';
   const picked = locked ? (answer?.option ?? null) : option;
 
-  if (stage === 'reading' && !q?.options) return <Middle title="Get ready">You can type as soon as the host opens answers.</Middle>;
+  if (stage === 'reading' && !q?.options) return <Middle title="Get ready">{q?.clues ? 'The first clue is worth the most.' : 'You can type as soon as the host opens answers.'}</Middle>;
   if (stage === 'checking') {
     const mine = answer && (answer.option !== null ? q?.options?.[answer.option] : answer.text);
-    return <Middle title={mine ? `You said ${mine}` : 'No answer sent'}>The answer is coming up.</Middle>;
+    return <Middle title={mine ? `${teams_on ? 'Your team' : 'You'} said ${mine}` : 'No answer sent'}>The answer is coming up.</Middle>;
   }
 
   if (q?.options) {
@@ -239,40 +315,55 @@ function Answer({ view, question, client }: { view: PlayerView; question: string
         <div className="col" style={{ gap: 12 }} role="group" aria-label="Options">
           {q.options.map((label, i) => (
             <button key={i} type="button" className="opt" aria-pressed={picked === i} disabled={!open}
-              onClick={() => { setOption(i); client.send({ type: 'draft', question, option: i }); }}>
+              onClick={() => { typedAt.current = Date.now(); setOption(i); client.send({ type: 'draft', question, option: i }); }}>
               <span className="letter" aria-hidden="true">{'ABCDEF'[i]}</span><span className="grow">{label}</span>
             </button>
           ))}
         </div>
         {stage === 'reading' ? <p className="muted" role="status">Answers open in a moment.</p>
-          : locked ? <p className="panel" role="status"><b>Locked in.</b> Waiting for everyone else.</p>
+          : locked ? <p className="panel" role="status"><b>{answer!.by ? `${answer!.by} locked it in.` : 'Locked in.'}</b> Waiting for {everyone}.</p>
             : (
               <>
                 <button type="button" className="btn hot" disabled={option === null} onClick={() => client.send({ type: 'lock', question, option: option! })}>
                   {option === null ? 'Pick one' : `Lock in ${'ABCDEF'[option]}`}
                 </button>
-                <p className="muted">You can change it until you lock it in. If time runs out first, we send what&rsquo;s picked.</p>
+                <p className="muted">{answer?.by ? `${answer.by} picked that. ` : ''}You can change it until {teams_on ? 'someone locks' : 'you lock'} it in. If time runs out first, we send what&rsquo;s picked.</p>
               </>
             )}
       </>
     );
   }
 
-  if (locked) return <Middle title={`Locked in: ${answer!.text}`}>Waiting for everyone else.</Middle>;
+  if (locked) {
+    return (
+      <Middle title={`Locked in: ${answer!.text}`}>
+        {answer!.by ? `${answer!.by} sent it. ` : ''}{answer!.worth !== null ? `Worth ${answer!.worth} if it's right. ` : ''}Waiting for {everyone}.
+      </Middle>
+    );
+  }
+  const number = kind === 'nearest';
+  const ready = number ? readNumber(text) !== null : !!text.trim();
   return (
-    <form className="col" style={{ gap: 12 }} onSubmit={(e) => { e.preventDefault(); clearTimeout(draft.current); if (text.trim()) client.send({ type: 'lock', question, text }); }}>
-      <label htmlFor="quiz-answer" style={{ fontWeight: 700 }}>Your answer</label>
+    <form className="col" style={{ gap: 12 }} onSubmit={(e) => { e.preventDefault(); clearTimeout(draft.current); if (ready) client.send({ type: 'lock', question, text }); }}>
+      <label htmlFor="quiz-answer" style={{ fontWeight: 700 }}>{ASK[kind] ?? (teams_on ? 'Your team’s answer' : 'Your answer')}{number && q?.unit ? `, in ${q.unit}` : ''}</label>
       <input
-        id="quiz-answer" className="field big" value={text} maxLength={120} autoFocus autoComplete="off" autoCorrect="off" spellCheck={false} enterKeyHint="send"
+        id="quiz-answer" className="field big" value={text} maxLength={120} autoFocus={!teams_on} autoComplete="off" autoCorrect="off" spellCheck={false} enterKeyHint="send"
+        inputMode={number ? 'decimal' : undefined}
         onChange={(e) => {
           const next = e.target.value;
+          typedAt.current = Date.now();
           setText(next);
           clearTimeout(draft.current);
           draft.current = setTimeout(() => client.send({ type: 'draft', question, text: next }), 250);
         }}
       />
-      <button className="btn hot" disabled={!text.trim()}>Lock it in</button>
-      <p className="muted">If time runs out first, we send what&rsquo;s in the box. Spelling doesn&rsquo;t have to be perfect.</p>
+      <button className="btn hot" disabled={!ready}>{q?.ladder ? `Guess now for ${worth?.right ?? 0} points` : 'Lock it in'}</button>
+      <p className="muted">
+        {answer?.by && answer.text ? `${answer.by} is typing too. ` : ''}
+        {q?.ladder ? 'You get one guess for this question, so be sure.'
+          : number ? 'Just the number. If time runs out first, we send what’s in the box.'
+            : 'If time runs out first, we send what’s in the box. Spelling doesn’t have to be perfect.'}
+      </p>
     </form>
   );
 }
@@ -301,13 +392,20 @@ function Buzzer({ view, question, client }: { view: PlayerView; question: string
   }, [live]);
 
   if (!buzz) return <Middle title="Hands off the buzzers">The answer is coming up.</Middle>;
-  if (buzz.state === 'first') return <Middle picture={<div className="mic pop"><Mic /></div>} title="You're first. Say it out loud">Nothing to type. The host is listening.</Middle>;
-  if (buzz.state === 'out') return <Middle title="You sit out the rest of this one">You&rsquo;ve had your go. The others can still buzz.</Middle>;
+  if (buzz.state === 'first') {
+    return (
+      <Middle picture={<div className="mic pop"><Mic /></div>} title={view.wager !== null ? `Playing for ${view.wager}. Say it out loud` : buzz.by ? `${buzz.by} got you in first` : "You're first. Say it out loud"}>
+        {buzz.by ? 'Agree on an answer and say it out loud.' : 'Nothing to type. The host is listening.'}
+      </Middle>
+    );
+  }
+  if (view.wager !== null) return <Middle title={`${buzz.first ?? 'One team'} bet ${view.wager}`}>Only they can answer this one.</Middle>;
+  if (buzz.state === 'out') return <Middle title="You sit out the rest of this one">{view.teams_on ? 'Your team has' : 'You’ve'} had your go. The others can still buzz.</Middle>;
   if (buzz.state === 'line' || buzz.state === 'other') {
     return (
       <Middle title={`${buzz.first} got there first`}>
         {buzz.state === 'line'
-          ? `You're ${buzz.place === 1 ? 'next' : placeName(buzz.place)} in line, ${(buzz.gap_ms / 1000).toFixed(2)} s behind. If they're wrong, ${buzz.place === 1 ? "it's your turn" : 'it moves along'}.`
+          ? `${view.teams_on ? 'Your team is' : "You're"} ${buzz.place === 1 ? 'next' : placeName(buzz.place)} in line, ${(buzz.gap_ms / 1000).toFixed(2)} s behind. If they're wrong, ${buzz.place === 1 ? "it's your turn" : 'it moves along'}.`
           : "If they're wrong, you may get another chance."}
       </Middle>
     );
@@ -341,17 +439,20 @@ function Turn({ view }: { view: PlayerView }) {
 function Result({ view }: { view: PlayerView }) {
   const r = view.reveal!;
   const mine = view.answer && (view.answer.option !== null ? view.question?.options?.[view.answer.option] : view.answer.text);
-  const title = r.right ? 'Right' : r.right === false ? 'Not this time' : view.round!.mode === 'phones' ? 'No answer sent' : 'The answer';
+  const nearest = view.round!.type === 'nearest';
+  const title = r.right ? (nearest ? 'Closest' : 'Right') : r.right === false ? 'Not this time' : view.round!.mode === 'phones' && view.wager === null ? 'No answer sent' : 'The answer';
+  const said = view.teams_on ? 'Your team said' : 'You said';
+  const level = view.me.tied_with === 1 ? '1 other' : `${view.me.tied_with} others`;
   return (
     <div className="col" style={{ gap: 14 }} role="status">
       <div className={`tile ${r.right ? 'y' : ''} col pop`} style={{ padding: '22px 24px', gap: 6 }}>
         <span className="g" style={{ fontSize: 21, fontWeight: 600 }}>{title}</span>
         {r.points !== 0 && <span className="g num" style={{ fontSize: 80, fontWeight: 700, lineHeight: 0.95, letterSpacing: '-.04em' }}>{r.points > 0 ? `+${r.points}` : `−${-r.points}`}</span>}
-        <p style={{ fontSize: 18, overflowWrap: 'anywhere' }}><b>{r.answer}</b>{mine && !r.right ? `. You said ${mine}.` : ''}</p>
+        <p style={{ fontSize: 18, overflowWrap: 'anywhere' }}><b>{r.answer}{nearest && view.question?.unit ? ` ${view.question.unit}` : ''}</b>{mine && (nearest || !r.right) ? `. ${said} ${mine}.` : ''}{nearest && !r.right && r.nearest ? ` The closest was ${r.nearest}.` : ''}</p>
       </div>
       <div className="panel row" style={{ gap: 14 }}>
         <span className="g num" style={{ fontSize: 32, fontWeight: 700 }}>{placeName(view.me.team.place)}</span>
-        <span className="grow">{view.me.tied_with > 0 ? `Level with ${view.me.tied_with === 1 ? '1 other' : `${view.me.tied_with} others`}` : `Out of ${view.me.teams}`}, on {points(view.me.team.score)}</span>
+        <span className="grow">{view.me.tied_with > 0 ? `Level with ${level}` : `Out of ${view.me.teams}`}, on {points(view.me.team.score)}</span>
       </div>
     </div>
   );
