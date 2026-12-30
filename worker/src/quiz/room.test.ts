@@ -8,7 +8,7 @@ vi.mock('../supabase', () => ({
 }));
 
 import { fakeRooms, FakeRoom, type Client } from './test-room';
-import { testContent } from './test-content';
+import { teamContent, testContent } from './test-content';
 
 const env = {} as Env;
 let fakes: ReturnType<typeof fakeRooms>;
@@ -21,9 +21,9 @@ const newHost = async () => { const c = await room.connect(); await c.say({ type
 const newScreen = async () => { const c = await room.connect(); await c.say({ type: 'screen', key: (await room.object.ticket())!.screen_key }); return c; };
 const next = () => host.press({ type: 'next' });
 
-async function open(kind: 'live' | 'practice' = 'live') {
+async function open(kind: 'live' | 'practice' = 'live', content = testContent()) {
   room = new FakeRoom(env);
-  await room.object.create(testContent(), { kind, code: 'KLMT', session_id: kind === 'live' ? 'session-1' : null });
+  await room.object.create(content, { kind, code: 'KLMT', session_id: kind === 'live' ? 'session-1' : null });
   host = await newHost();
 }
 
@@ -132,7 +132,7 @@ describe('playing', () => {
     await priya.say({ type: 'draft', question: priya.question, option: 0 });
     await priya.say({ type: 'lock', question: priya.question, option: 1 });
     expect(kabir.messages.length).toBe(before);
-    expect(priya.view.answer).toEqual({ text: '', option: 1, locked: true });
+    expect(priya.view.answer).toMatchObject({ text: '', option: 1, locked: true });
   });
 
   it('tells a late phone what was really sent', async () => {
@@ -163,7 +163,7 @@ describe('playing', () => {
     expect(host.view.stage).toBe('open');
     await vi.advanceTimersByTimeAsync(300);
     expect(host.view).toMatchObject({ stage: 'buzzed', buzz: { first: far.view.me.team.id, line: [{ team: near.view.me.team.id, gap_ms: 60 }] } });
-    expect([far.view.buzz.state, near.view.buzz]).toEqual(['first', { state: 'line', first: 'Far', place: 1, gap_ms: 60 }]);
+    expect([far.view.buzz.state, near.view.buzz]).toMatchObject(['first', { state: 'line', first: 'Far', place: 1, gap_ms: 60 }]);
   });
 
   it('counts a double press once', async () => {
@@ -280,5 +280,52 @@ describe('the end', () => {
 
   it("won't open two quizzes under one code", async () => {
     expect(await room.object.create(testContent(), { kind: 'live', code: 'KLMT', session_id: null })).toEqual({ ok: false, reason: 'busy' });
+  });
+});
+
+describe('teams', () => {
+  beforeEach(() => open('live', teamContent()));
+
+  it('asks for a team after the name, and shows new teams to everyone still choosing', async () => {
+    const [priya, kabir] = [await phone('Priya'), await phone('Kabir')];
+    expect(priya.view).toMatchObject({ role: 'picker', name: 'Priya', teams: [], can_start: true });
+    expect(host.view).toMatchObject({ people: 2, waiting: [{ name: 'Priya' }, { name: 'Kabir' }], teams: [], primary: { blocked: 'Nobody is on a team yet' } });
+    await priya.say({ type: 'new_team', name: 'Meeple People' });
+    expect(priya.view).toMatchObject({ role: 'player', me: { name: 'Priya', members: [], team: { name: 'Meeple People', piece: 0 } } });
+    expect(kabir.view.teams).toMatchObject([{ name: 'Meeple People', members: ['Priya'] }]);
+    await kabir.say({ type: 'new_team', name: 'meeple people' });
+    expect(kabir.problem?.message).toMatch(/already a team/);
+    await kabir.say({ type: 'team', team: kabir.view.teams[0].id });
+    expect(kabir.view.me).toMatchObject({ members: ['Priya'] });
+    await kabir.say({ type: 'leave_team' });
+    expect(kabir.view.role).toBe('picker');
+  });
+
+  it("shares what's being typed with the team and nobody else", async () => {
+    const [priya, kabir, zoya] = [await phone('Priya'), await phone('Kabir'), await phone('Zoya')];
+    await priya.say({ type: 'new_team', name: 'A team' });
+    await kabir.say({ type: 'team', team: kabir.view.teams[0].id });
+    await zoya.say({ type: 'new_team', name: 'B team' });
+    await next(); await next(); await host.press({ type: 'end_round' }); await next(); await next(); await next();
+    const before = zoya.messages.length;
+    await priya.say({ type: 'draft', question: priya.question, text: 'Board' });
+    expect(kabir.view.answer).toMatchObject({ text: 'Board', by: 'Priya', locked: false });
+    expect(zoya.messages.length).toBe(before);
+    await kabir.say({ type: 'lock', question: kabir.question, text: 'Board games' });
+    expect(priya.view.answer).toMatchObject({ text: 'Board games', by: 'Kabir', locked: true, worth: 50 });
+    // The next clue comes by itself.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(zoya.view).toMatchObject({ question: { shown: 2 }, worth: { right: 30 } });
+    // Nobody has to ask who is in twice: a phone that drops comes back to its team.
+    await kabir.leave();
+    expect((await phone('Kabir')).view.me).toMatchObject({ name: 'Kabir', team: { name: 'A team' } });
+  });
+
+  it('counts only people who played, and saves team names', async () => {
+    const [priya] = [await phone('Priya'), await phone('Just watching')];
+    await priya.say({ type: 'new_team', name: 'A team' });
+    await next();
+    await host.press({ type: 'end' });
+    expect(rpc).toHaveBeenCalledWith('quiz_session_finish', expect.objectContaining({ p_player_count: 1, p_results: [expect.objectContaining({ name: 'A team', place: 1 })] }));
   });
 });

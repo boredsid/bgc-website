@@ -162,6 +162,71 @@ describe('rounds', () => {
   });
 });
 
+describe('team quizzes and the newer rounds', () => {
+  const board = { ...config, categories: ['Rivers', 'Bengaluru', '', '', ''], values: [10, 20, 30, 40, 50], lose_value: true };
+  const save = (quiz: string, round: string, type: string, mode: string, cfg: object, questions: unknown[], version = 1) =>
+    call('PATCH', `/${quiz}/rounds/${round}`, { type, answer_mode: mode, version, config: cfg, questions });
+  const add = async (quiz: string, type: string, mode: string) => (await call('POST', `/${quiz}/rounds`, { type, answer_mode: mode })).id as string;
+
+  it('sets teams and a tie-break question, and copies both', async () => {
+    const quiz = await newQuiz({ play_as: 'teams' });
+    expect((await call('PATCH', `/${quiz}`, { play_as: 'pairs' })).error).toMatch(/Pick teams/);
+    expect((await call('PATCH', `/${quiz}`, { tie_break: { prompt: 'How many?', answer: 'lots' } })).error).toBe('The tie-break answer has to be a number.');
+    const tie_break = { prompt: 'How many tiles in Azul?', answer: '100', unit: 'tiles' };
+    expect((await call('PATCH', `/${quiz}`, { tie_break })).status).toBe(200);
+    const copy = await call('POST', `/${quiz}/copy`);
+    expect((await call('GET', `/${copy.id}`)).quiz).toMatchObject({ play_as: 'teams', tie_break });
+    await call('PATCH', `/${quiz}`, { tie_break: { prompt: '', answer: '' } });
+    expect((await call('GET', `/${quiz}`)).quiz.tie_break).toBeNull();
+  });
+
+  it('gives each kind of round sensible points to start with', async () => {
+    const quiz = await newQuiz();
+    for (const [type, mode] of [['clue_board', 'buzz'], ['link', 'phones'], ['sequence', 'phones'], ['missing_vowels', 'buzz'], ['nearest', 'phones']]) await add(quiz, type, mode);
+    const { rounds } = (await call('GET', `/${quiz}`)).quiz;
+    expect(rounds.map((r: any) => [r.type, r.config.ladder ?? r.config.values ?? r.config.points_right])).toEqual([
+      ['clue_board', [10, 20, 30, 40, 50]], ['link', [50, 30, 20, 10]], ['sequence', [50, 30, 20]], ['missing_vowels', 10], ['nearest', 10],
+    ]);
+    expect((await call('POST', `/${quiz}/rounds`, { type: 'nearest', answer_mode: 'buzz' })).error).toMatch(/only works when everyone answers on phones/);
+  });
+
+  it('saves a clue board, leaving out empty squares', async () => {
+    const quiz = await newQuiz();
+    const id = await add(quiz, 'clue_board', 'buzz');
+    const at = (col: number, row: number, o: object = {}) => ({ prompt: 'Clue', answer: 'Answer', data: { col, row }, ...o });
+    expect(await save(quiz, id, 'clue_board', 'buzz', board, [at(0, 0), at(1, 4, { data: { col: 1, row: 4, wager: true } }), at(2, 2, { prompt: '', answer: ' ' })])).toMatchObject({ status: 200 });
+    expect((await getRound(quiz)).questions.map((q: any) => q.data)).toEqual([{ col: 0, row: 0 }, { col: 1, row: 4, wager: true }]);
+    expect((await save(quiz, id, 'clue_board', 'buzz', board, [at(0, 0), at(0, 0)], 2)).status).toBe(400);
+    expect((await save(quiz, id, 'clue_board', 'buzz', board, [at(5, 0)], 2)).status).toBe(400);
+    expect((await save(quiz, id, 'clue_board', 'buzz', board, [at(0, 1, { prompt: 'x'.repeat(501) })], 2)).error).toMatch(/^Subject 1, clue 2 is too long/);
+    expect((await save(quiz, id, 'clue_board', 'buzz', { ...board, values: [10] }, [], 2)).error).toBe('The values are missing.');
+  });
+
+  it('asks for a name for each subject before a real run', async () => {
+    const quiz = await newQuiz();
+    const id = await add(quiz, 'clue_board', 'buzz');
+    await save(quiz, id, 'clue_board', 'buzz', board, [{ prompt: 'Clue', answer: 'Answer', data: { col: 3, row: 0 } }]);
+    expect((await call('GET', '')).quizzes[0]).toMatchObject({ ready: false, needs_round: { problem: 'Name subject 4' } });
+    expect(await call('POST', `/${quiz}/run`, { kind: 'live' })).toMatchObject({ status: 409, left_out: 'a clue board subject with no name' });
+    const { code } = await call('POST', `/${quiz}/run`, { kind: 'live', leave_out_unfinished: true });
+    expect((theRoom(code).data.get('content') as any).rounds[0].config.categories[3]).toBe('Subject 4');
+  });
+
+  it('keeps clues, units and a shuffled puzzle that still fits its answer', async () => {
+    const quiz = await newQuiz();
+    const link = await add(quiz, 'link', 'phones');
+    await save(quiz, link, 'link', 'phones', { ...config, points_wrong: 9, ladder: [50, 30, 20, 10] }, [{ answer: 'Awards', data: { clues: [' Qwirkle ', 'Hanabi'] } }]);
+    expect(await getRound(quiz)).toMatchObject({ config: { points_wrong: 0 }, questions: [{ data: { clues: ['Qwirkle', 'Hanabi', '', ''] } }] });
+    const vowels = await add(quiz, 'missing_vowels', 'buzz');
+    await save(quiz, vowels, 'missing_vowels', 'buzz', config, [{ answer: 'Ticket to Ride', data: { puzzle: 'TCK TT RD' } }, { answer: 'Azul Summer', data: { puzzle: 'TCK TT RD' } }]);
+    expect((await getRound(quiz, 1)).questions.map((q: any) => q.data)).toEqual([{ puzzle: 'TCK TT RD' }, {}]);
+    const nearest = await add(quiz, 'nearest', 'phones');
+    await save(quiz, nearest, 'nearest', 'phones', config, [{ prompt: 'How tall?', answer: '828', data: { unit: ' metres ' } }]);
+    expect((await getRound(quiz, 2)).questions[0].data).toEqual({ unit: 'metres' });
+    expect((await call('GET', '')).quizzes[0]).toMatchObject({ unfinished: 1, needs_round: { number: 1 } });
+  });
+});
+
 describe('running it', () => {
   it('opens a room, and brings the next admin to the same one', async () => {
     const quiz = await newQuiz();

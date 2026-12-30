@@ -3,7 +3,7 @@
 // Copied as is to src/lib/quiz-protocol.ts and admin/src/lib/quizProtocol.ts.
 // Edit this one, then run `npm run quiz:sync` in worker/. A test compares them.
 
-export type RoundType = 'multiple_choice' | 'open';
+export type RoundType = 'multiple_choice' | 'open' | 'clue_board' | 'link' | 'sequence' | 'missing_vowels' | 'nearest';
 /** How people answer. Kept apart from the type, so one can change without the other. */
 export type AnswerMode = 'phones' | 'buzz' | 'aloud';
 export type QuizLook = 'felt' | 'lights_down' | 'sunset' | 'daylight';
@@ -13,10 +13,17 @@ export interface RoundConfig {
   points_right: number;
   /** Taken off for a wrong answer. Stored as a positive number. */
   points_wrong: number;
-  /** Time to answer. Only used when everyone answers on phones. */
+  /** Time to answer, or time per clue. Only used when everyone answers on phones. */
   seconds: number;
   /** Up to half as many points again for locking in early. Phones only. */
   speed_bonus: boolean;
+  /** Find the link and What comes fourth: what a right answer is worth at each clue. */
+  ladder?: number[];
+  /** Clue board: the subjects, left to right, and the value of each row. */
+  categories?: string[];
+  values?: number[];
+  /** Clue board: a wrong answer loses the clue's value. */
+  lose_value?: boolean;
 }
 
 export interface QuizQuestion {
@@ -27,8 +34,22 @@ export interface QuizQuestion {
   accept: string[];
   image_url: string | null;
   note: string | null;
-  data: { options?: string[]; correct?: number | null };
+  data: {
+    options?: string[]; correct?: number | null;
+    /** Find the link has four, What comes fourth has three. */
+    clues?: string[];
+    /** Missing vowels: "TCK TT RD". Made from the answer unless an admin changed it. */
+    puzzle?: string;
+    /** Nearest number: "metres". */
+    unit?: string;
+    /** Clue board: where the square is, counting from 0. */
+    col?: number; row?: number;
+    /** Clue board: whoever picks this one bets their own points. */
+    wager?: boolean;
+  };
 }
+
+export interface TieBreak { prompt: string; answer: string; unit: string | null }
 
 export interface QuizRound {
   id: string;
@@ -47,6 +68,7 @@ export interface QuizContent {
   look: QuizLook;
   play_as: PlayAs;
   question_on_phones: boolean;
+  tie_break: TieBreak | null;
   rounds: QuizRound[];
 }
 
@@ -63,11 +85,35 @@ export const ANSWER_MODES: Array<{ key: AnswerMode; label: string; hint: string 
   { key: 'aloud', label: 'Out loud, in turn', hint: 'Phones stay down' },
 ];
 
+export interface RoundKind {
+  type: RoundType;
+  mode: AnswerMode;
+  label: string;
+  about: string;
+  /** Where it sits in "Add a round". */
+  group: AnswerMode;
+}
+
+/** Everything "Add a round" offers. Free text appears three times, once per way of answering. */
+export const ROUND_KINDS: RoundKind[] = [
+  { type: 'multiple_choice', mode: 'phones', group: 'phones', label: 'Multiple choice', about: 'Tap A, B, C or D. The easiest way to warm people up.' },
+  { type: 'open', mode: 'phones', group: 'phones', label: 'Type the answer', about: 'Free text. Near misses come to you to judge.' },
+  { type: 'link', mode: 'phones', group: 'phones', label: 'Find the link', about: 'Four clues, one at a time. Guess early for more.' },
+  { type: 'sequence', mode: 'phones', group: 'phones', label: 'What comes fourth?', about: 'Three in a sequence. Work out the next one.' },
+  { type: 'nearest', mode: 'phones', group: 'phones', label: 'Nearest number', about: 'Closest guess wins.' },
+  { type: 'clue_board', mode: 'buzz', group: 'buzz', label: 'Clue board', about: 'Pick a subject and a value. Wrong answers cost you.' },
+  { type: 'open', mode: 'buzz', group: 'buzz', label: 'Buzzer', about: 'One question at a time. Works with pictures.' },
+  { type: 'missing_vowels', mode: 'buzz', group: 'buzz', label: 'Missing vowels', about: 'Type the answers. We take the vowels out for you.' },
+  { type: 'open', mode: 'aloud', group: 'aloud', label: 'Round the room', about: 'A question each. Miss it and it passes on. No phones needed.' },
+];
+
 /** The name people see for a round, unless an admin typed their own. */
 export function roundLabel(type: RoundType, mode: AnswerMode): string {
-  if (type === 'multiple_choice') return 'Multiple choice';
-  return mode === 'phones' ? 'Type the answer' : mode === 'buzz' ? 'Buzzer' : 'Round the room';
+  return (ROUND_KINDS.find((k) => k.type === type && k.mode === mode) ?? ROUND_KINDS.find((k) => k.type === type))!.label;
 }
+
+/** A nearest-number round only works when everyone types a number. */
+export const modesFor = (type: RoundType): AnswerMode[] => (type === 'nearest' ? ['phones'] : ['phones', 'buzz', 'aloud']);
 
 /** Everyone's disc, by TeamView.colour. They repeat after eight, so initials go with them. */
 export const PIECE_COLOURS = ['#F47B20', '#FFFFFF', '#FFD166', '#C3A6FF', '#4ECDC4', '#FF8080', '#A8E6CF', '#9CC9FF'];
@@ -75,18 +121,101 @@ export const PIECE_COLOURS = ['#F47B20', '#FFFFFF', '#FFD166', '#C3A6FF', '#4ECD
 export const MAX_OPTIONS = 6;
 export const MAX_QUESTIONS = 60;
 export const MAX_ROUNDS = 20;
+export const MAX_TEAMS = 24;
+export const MAX_TEAM_NAME = 28;
+export const MAX_CLUE = 80;
+export const MAX_SUBJECT = 32;
+export const BOARD_COLS = 5;
+export const BOARD_ROWS = 5;
+export const CLUES: Partial<Record<RoundType, number>> = { link: 4, sequence: 3 };
+
+/** For ties, after the quiz's own tie-break question if it has one. */
+export const TIE_BREAKS: TieBreak[] = [
+  { prompt: 'How tall is the Burj Khalifa, in metres?', answer: '828', unit: 'metres' },
+  { prompt: 'How long is the main span of the Golden Gate Bridge, in metres?', answer: '1280', unit: 'metres' },
+  { prompt: 'How high is Mount Kilimanjaro, in metres?', answer: '5895', unit: 'metres' },
+];
 
 export function defaultConfig(type: RoundType, mode: AnswerMode): RoundConfig {
-  return {
+  const base: RoundConfig = {
     points_right: 10,
     points_wrong: mode === 'buzz' ? 5 : 0,
-    seconds: type === 'multiple_choice' ? 20 : 30,
+    seconds: type === 'multiple_choice' || type === 'link' || type === 'sequence' ? 20 : 30,
     speed_bonus: false,
   };
+  if (type === 'link') return { ...base, points_wrong: 0, ladder: [50, 30, 20, 10] };
+  if (type === 'sequence') return { ...base, points_wrong: 0, ladder: [50, 30, 20] };
+  if (type === 'clue_board') return { ...base, points_wrong: 0, categories: Array(BOARD_COLS).fill(''), values: [10, 20, 30, 40, 50], lose_value: true };
+  return base;
 }
+
+/** A number typed any way people type them: "1,00,000", "828 m", "-3.5". Null when there isn't one. */
+export function readNumber(text: string): number | null {
+  const match = text.replace(/(\d)[,\s](?=\d)/g, '$1').replace('−', '-').match(/-?\d+(?:\.\d+)?|-?\.\d+/);
+  const n = match ? Number(match[0]) : NaN;
+  return Number.isFinite(n) && Math.abs(n) < 1e15 ? n : null;
+}
+
+const VOWELS = /[AEIOU]/g;
+
+/** Takes the vowels out and moves the gaps. The same answer always gives the same puzzle for one `shuffle`. */
+export function vowelPuzzle(answer: string, shuffle = 0): string {
+  const plain = answer.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+  const words = plain.split(/[^A-Z0-9]+/).filter(Boolean).map((w) => w.replace(VOWELS, '')).filter(Boolean);
+  const letters = words.join('');
+  if (letters.length < 4) return letters;
+  let seed = shuffle * 7919 + 17;
+  for (const c of plain) seed = (seed * 31 + c.charCodeAt(0)) | 0;
+  const next = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const honest = words.join(' ');
+  let best = '';
+  for (let tries = 0; tries < 12; tries++) {
+    const groups: string[] = [];
+    for (let i = 0; i < letters.length;) {
+      let size = 2 + Math.floor(next() * 3);
+      // Never leave one letter on its own at the end.
+      if (letters.length - i - size === 1) size += size < 4 ? 1 : -1;
+      groups.push(letters.slice(i, i + size));
+      i += size;
+    }
+    best = groups.join(' ');
+    if (best !== honest && groups.length > 1) break;
+  }
+  return best;
+}
+
+/** The letters to show. One an admin shuffled is kept until the answer changes. */
+export function puzzleOf(q: Pick<QuizQuestion, 'answer' | 'data'>): string {
+  const fresh = vowelPuzzle(q.answer);
+  const kept = q.data.puzzle?.trim() ?? '';
+  return kept && kept.replaceAll(' ', '') === fresh.replaceAll(' ', '') ? kept : fresh;
+}
+
+/** A clue-board square nobody has written anything in. It plays as already used. */
+export const isEmptySquare = (q: Pick<QuizQuestion, 'prompt' | 'answer' | 'image_url'>): boolean => !q.prompt.trim() && !q.answer.trim() && !q.image_url;
 
 /** What still needs doing before this question can be played, or null. */
 export function questionProblem(type: RoundType, q: Pick<QuizQuestion, 'prompt' | 'answer' | 'image_url' | 'data'>): string | null {
+  switch (type) {
+    case 'clue_board':
+      if (isEmptySquare(q)) return null;
+      if (!q.prompt.trim() && !q.image_url) return 'Write the clue';
+      return q.answer.trim() ? null : 'Add the answer';
+    case 'link':
+    case 'sequence': {
+      const clues = (q.data.clues ?? []).map((c) => c.trim());
+      const missing = CLUES[type]! - clues.filter(Boolean).length;
+      if (missing > 0) return missing === CLUES[type] ? 'Write the clues' : `Add ${missing} more ${missing === 1 ? 'clue' : 'clues'}`;
+      if (!q.answer.trim()) return type === 'link' ? 'Add the link' : 'Add what comes fourth';
+      return null;
+    }
+    case 'missing_vowels':
+      if (!q.answer.trim()) return 'Type the answer';
+      return vowelPuzzle(q.answer).replaceAll(' ', '').length < 3 ? 'Too few letters are left without the vowels' : null;
+    case 'nearest':
+      if (!q.prompt.trim() && !q.image_url) return 'Write the question';
+      return readNumber(q.answer) === null ? 'Add the number' : null;
+  }
   if (!q.prompt.trim() && !q.image_url) return 'Write the question';
   if (type === 'open') return q.answer.trim() ? null : 'Add the answer';
   const options = (q.data.options ?? []).map((o) => o.trim());
@@ -98,9 +227,29 @@ export function questionProblem(type: RoundType, q: Pick<QuizQuestion, 'prompt' 
   return null;
 }
 
+/** Questions that will really be played. */
+export const readyQuestions = <Q extends QuizQuestion>(round: { type: RoundType; questions: Q[] }): Q[] =>
+  round.questions.filter((q) => questionProblem(round.type, q) === null && !(round.type === 'clue_board' && isEmptySquare(q)));
+
+/** What is wrong with the round as a whole, or null. */
+export function roundProblem(round: Pick<QuizRound, 'type' | 'config' | 'questions'>): string | null {
+  if (round.type !== 'clue_board') return round.questions.length ? null : 'No questions yet';
+  const filled = round.questions.filter((q) => !isEmptySquare(q));
+  if (!filled.length) return 'No clues yet';
+  const unnamed = new Set(filled.map((q) => q.data.col ?? 0).filter((col) => !round.config.categories?.[col]?.trim()));
+  return unnamed.size ? `Name ${unnamed.size === 1 ? 'subject' : 'subjects'} ${[...unnamed].sort().map((c) => c + 1).join(', ')}` : null;
+}
+
+/** What a right answer can earn on one question, at best. */
+export function topPoints(round: Pick<QuizRound, 'type' | 'config'>, q: Pick<QuizQuestion, 'data'>): number {
+  if (round.type === 'clue_board') return round.config.values?.[q.data.row ?? 0] ?? round.config.points_right;
+  return round.config.ladder?.[0] ?? round.config.points_right;
+}
+
 /** Rough minutes for a round, for the run sheet. */
 export function roundMinutes(mode: AnswerMode, config: RoundConfig, questions: number): number {
-  const perQuestion = mode === 'phones' ? config.seconds + 45 : mode === 'buzz' ? 50 : 60;
+  const answering = config.ladder ? config.seconds * config.ladder.length * 0.75 : config.seconds;
+  const perQuestion = mode === 'phones' ? answering + 45 : mode === 'buzz' ? 50 : 60;
   return Math.max(1, Math.round((perQuestion * questions + 60) / 60));
 }
 
@@ -108,18 +257,21 @@ export function roundMinutes(mode: AnswerMode, config: RoundConfig, questions: n
 // The live room
 // ---------------------------------------------------------------------------
 
-export type Phase = 'lobby' | 'round_intro' | 'question' | 'scores' | 'finished';
+/** board: choosing the next square of a clue board. */
+export type Phase = 'lobby' | 'round_intro' | 'board' | 'question' | 'scores' | 'finished';
 /**
- * reading: the host is reading it out. open: answers or buzzers are live, or
+ * wager: a team is saying how much it bets. reading: the host is reading it out. open: answers or buzzers are live, or
  * someone's turn. buzzed: somebody is answering. checking: closed, not shown yet.
  */
-export type Stage = 'reading' | 'open' | 'buzzed' | 'checking' | 'revealed';
+export type Stage = 'wager' | 'reading' | 'open' | 'buzzed' | 'checking' | 'revealed';
 
 export interface TeamView {
   id: string;
   name: string;
   /** Index into the eight piece colours. */
   colour: number;
+  /** Index into the eight playing pieces. Null when people play for themselves. */
+  piece: number | null;
   score: number;
   /** Ties share a place: 1, 1, 3. */
   place: number;
@@ -131,6 +283,24 @@ export interface QuestionView {
   prompt: string;
   options: string[] | null;
   image_url: string | null;
+  /** Null for a clue that hasn't been shown. The host gets them all. */
+  clues: Array<string | null> | null;
+  /** How many clues are up. */
+  shown: number;
+  /** What each clue is worth. */
+  ladder: number[] | null;
+  /** Missing vowels. */
+  letters: string | null;
+  unit: string | null;
+  /** Clue board: "Bengaluru for 30". */
+  square: string | null;
+}
+
+/** A clue board, by column. Null squares are used or were never written. */
+export interface BoardView {
+  columns: Array<{ name: string; squares: Array<{ id: string; value: number } | null> }>;
+  picker: string | null;
+  left: number;
 }
 
 export interface TimerView {
@@ -143,6 +313,8 @@ export interface TimerView {
 
 export interface BuzzView {
   first: string | null;
+  /** Who pressed, when it's a team. */
+  by: string | null;
   line: Array<{ team: string; gap_ms: number }>;
 }
 
@@ -161,6 +333,8 @@ export interface RevealView {
   picks: PickView[];
   /** Teams who got points, and how many. */
   scored: Array<{ team: string; points: number }>;
+  /** Nearest number: the answer as a number, so guesses can go on a line. */
+  number: number | null;
 }
 
 interface BaseView {
@@ -168,8 +342,14 @@ interface BaseView {
   stage: Stage | null;
   quiz: { name: string; theme: string | null; look: QuizLook };
   practice: boolean;
-  round: { number: number; total: number; label: string; mode: AnswerMode; questions: number; points_right: number; points_wrong: number } | null;
+  teams_on: boolean;
+  /** Playing the tie-break, with only these teams. */
+  tie: string[] | null;
+  round: { number: number; total: number; label: string; type: RoundType; mode: AnswerMode; questions: number; points_right: number; points_wrong: number } | null;
   question: QuestionView | null;
+  /** What this question is worth at this moment. */
+  worth: { right: number; wrong: number } | null;
+  board: BoardView | null;
   timer: TimerView | null;
 }
 
@@ -178,6 +358,9 @@ export interface ScreenView extends BaseView {
   code: string;
   /** Best first. */
   teams: TeamView[];
+  /** Everyone's names, by team, for the lobby and the winners. */
+  members: Record<string, string[]>;
+  people: number;
   /** Teams whose answer is locked in. */
   locked: string[];
   buzz: BuzzView | null;
@@ -188,12 +371,25 @@ export interface ScreenView extends BaseView {
 export interface PlayerView extends BaseView {
   role: 'player';
   code: string;
-  me: { player: string; name: string; team: TeamView; tied_with: number; teams: number };
-  /** What this team has picked or typed so far. */
-  answer: { text: string; option: number | null; locked: boolean } | null;
-  buzz: { state: 'asleep' | 'live' | 'first' | 'line' | 'other' | 'out'; first: string | null; place: number; gap_ms: number } | null;
+  me: { player: string; name: string; team: TeamView; members: string[]; tied_with: number; teams: number };
+  /** What this team has picked or typed so far. `by` is the teammate who did it, or null if it was you. */
+  answer: { text: string; option: number | null; locked: boolean; by: string | null; worth: number | null } | null;
+  /** `by` is the teammate who pressed, or null if it was you. */
+  buzz: { state: 'asleep' | 'live' | 'first' | 'line' | 'other' | 'out'; first: string | null; by: string | null; place: number; gap_ms: number } | null;
   turn: { you: boolean; name: string; away: number } | null;
-  reveal: { answer: string; option: number | null; right: boolean | null; points: number } | null;
+  /** Null while there's nothing to pick. */
+  picking: { you: boolean; name: string } | null;
+  reveal: { answer: string; option: number | null; right: boolean | null; points: number; nearest: string | null } | null;
+}
+
+/** Someone who has joined a team quiz and still has to pick a team. */
+export interface PickerView {
+  role: 'picker';
+  code: string;
+  name: string;
+  quiz: { name: string; look: QuizLook };
+  teams: Array<{ id: string; name: string; colour: number; piece: number | null; members: string[] }>;
+  can_start: boolean;
 }
 
 export interface MarkGroup {
@@ -215,7 +411,10 @@ export interface HostView extends BaseView {
   step: number;
   answer: { text: string; accept: string[]; note: string | null } | null;
   coming_up: string | null;
-  teams: Array<TeamView & { online: boolean; bot: boolean }>;
+  teams: Array<TeamView & { online: boolean; bot: boolean; members: Array<{ id: string; name: string; online: boolean }> }>;
+  /** People in a team quiz who haven't picked a team. */
+  waiting: Array<{ id: string; name: string }>;
+  people: number;
   locked: string[];
   groups: MarkGroup[];
   buzz: BuzzView | null;
@@ -226,9 +425,13 @@ export interface HostView extends BaseView {
   run_sheet: Array<{ label: string; mode: AnswerMode; questions: number }>;
   /** Null until the quiz is finished. False if the scores couldn't be saved yet. */
   saved: boolean | null;
+  /** Level at the top after the last round, so a tie-break is worth offering. */
+  can_break_tie: boolean;
+  /** The most the picking team may bet. */
+  max_wager: number | null;
 }
 
-export type RoomView = ScreenView | PlayerView | HostView;
+export type RoomView = ScreenView | PlayerView | PickerView | HostView;
 
 export type HostAction =
   | { type: 'next'; step: number }
@@ -245,11 +448,24 @@ export type HostAction =
   | { type: 'adjust'; team: string; points: number }
   | { type: 'latecomers'; on: boolean }
   | { type: 'remove'; team: string }
+  | { type: 'remove_player'; player: string }
+  | { type: 'move'; player: string; team: string }
+  | { type: 'rename'; team: string; name: string }
+  /** Clue board: open a square. */
+  | { type: 'pick'; step: number; question: string }
+  /** Clue board: whose turn it is to choose. */
+  | { type: 'picker'; team: string }
+  | { type: 'wager'; step: number; points: number }
+  | { type: 'end_round'; step: number }
+  | { type: 'tie_break'; step: number }
   | { type: 'undo' }
   | { type: 'end' };
 
 export type ClientMessage =
   | { type: 'join'; token: string; name: string }
+  | { type: 'team'; team: string }
+  | { type: 'new_team'; name: string }
+  | { type: 'leave_team' }
   | { type: 'screen'; key: string }
   | { type: 'host'; ticket: string }
   /** `echo` is the room time from the pong this one answers, so the room can time the trip. */
