@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Pencil, UserX } from 'lucide-react';
+import { Pencil, Play, Square, UserX, Volume2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { MAX_TEAM_NAME, scoreText, type HostView } from '@/lib/quizProtocol';
@@ -134,6 +134,50 @@ export function TeamPeople({ team, view, send }: { team: HostView['teams'][numbe
           ))}
         </ul>
       )}
+    </section>
+  );
+}
+
+const GROUPS = ['#FFD166', '#A8E6CF', '#C3A6FF', '#9CC9FF'];
+
+/** A wall's solution, for the host alone. */
+export function WallKey({ groups }: { groups: Array<{ link: string; words: string[] }> }) {
+  return (
+    <section className="rounded-[12px] bg-[#1F5048] text-white p-4 space-y-2.5">
+      <p className="text-[15px] text-[#CFE3DE]">Only you can see this</p>
+      {groups.map((g, i) => (
+        <div key={i} className="flex gap-3"><span aria-hidden="true" className="mt-1.5 size-3.5 rounded-[4px] shrink-0" style={{ background: GROUPS[i] }} />
+          <div><p className="sg text-[18px] font-bold leading-tight">{g.link}</p><p className="text-[15px] text-[#CFE3DE]">{g.words.join(', ')}</p></div></div>
+      ))}
+    </section>
+  );
+}
+
+/** How everyone is getting on with their wall. */
+export function WallProgress({ view }: { view: HostView }) {
+  return (
+    <ul className="space-y-1.5">
+      {(view.walls ?? []).map((w) => {
+        const team = view.teams.find((t) => t.id === w.team);
+        return (
+          <li key={w.team} className="flex items-center gap-2.5 text-[15px]">
+            <Disc team={team} size={26} /><span className="flex-1 min-w-0 truncate">{team?.name}</span>
+            <span className="tabular-nums text-[#5E574C]">{view.part === 'links' ? (w.done ? 'Links in' : 'Still typing') : w.done ? 'Done' : `${w.found} of 4`}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export function SoundCard({ view, send }: { view: HostView; send: Send }) {
+  if (!view.sound || view.stage === 'wager') return null;
+  const { playing } = view.sound;
+  return (
+    <section className="fr-card p-4 flex items-center gap-3">
+      <Volume2 className="h-6 w-6 shrink-0" />
+      <div className="flex-1 min-w-0"><p className="text-[16px] font-semibold">This one has a sound</p><p className="text-[15px] text-[#5E574C]">It plays on the big screen. On a call, share that window with its sound on.</p></div>
+      {playing ? <Button variant="outline" className="min-h-[48px]" onClick={() => send({ type: 'sound', play: false })}><Square />Stop</Button> : <Button className="min-h-[48px]" onClick={() => send({ type: 'sound', play: true })}><Play />Play</Button>}
     </section>
   );
 }

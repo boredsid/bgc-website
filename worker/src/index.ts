@@ -19,6 +19,7 @@ import {
   handleGooglePhotosCover,
 } from './event-photos';
 import { handleGetLeaderboard, handleGetTournamentLeaderboard } from './leaderboard';
+import { handleQuizLeaderboard } from './quiz/leaderboard';
 import { handleCancelRegistration, handleCancelGuildMembership } from './cancel';
 import { handlePartialCancelPreview, handlePartialCancelSeats } from './partial-cancel';
 import {
@@ -329,6 +330,8 @@ export default {
         response = await handleGooglePhotosCover(eventId, request, env, ctx);
       } else if (url.pathname === '/api/leaderboard' && request.method === 'GET') {
         response = await handleGetLeaderboard(url, env);
+      } else if (url.pathname === '/api/leaderboard/quizzes' && request.method === 'GET') {
+        response = await handleQuizLeaderboard(env);
       } else if (/^\/api\/leaderboard\/[^/]+$/.test(url.pathname) && request.method === 'GET') {
         const rawId = url.pathname.slice('/api/leaderboard/'.length);
         let tournamentId = '';

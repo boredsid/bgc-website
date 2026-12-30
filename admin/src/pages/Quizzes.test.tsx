@@ -23,6 +23,7 @@ import { ApiError } from '@/lib/api';
 import { questionProblem, type QuizQuestion } from '@/lib/quizProtocol';
 import QuizBuilder from './QuizBuilder';
 import QuizDrawer from './QuizDrawer';
+import QuizResultsPage from './QuizResultsPage';
 import QuizzesList from './QuizzesList';
 import QuizRoundEditor, { inShort } from './QuizRoundEditor';
 
@@ -150,6 +151,119 @@ describe('the newer rounds', () => {
   });
 });
 
+describe('walls, hidden pictures and sounds', () => {
+  const open = (r: object) => { routes['GET quizzes/z1'] = { quiz: quiz({ rounds: [round(r)] }) }; routes['PATCH quizzes/z1/rounds/r1'] = { version: 5 }; editor(); };
+  const saved = async () => { fireEvent.click(screen.getByRole('button', { name: 'Done' })); await screen.findByText('elsewhere'); return saves()[saves().length - 1].body; };
+  const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const wall = [['Catan resources', 'Brick', 'Ore', 'Wool', 'Grain'], ['Cluedo weapons', 'Rope', 'Dagger', 'Spanner', 'Candlestick'], ['Monopoly tokens', 'Iron', 'Boot', 'Thimble', 'Top hat'], ['Roads in Bengaluru', 'Brigade', 'Residency', 'Richmond', 'Cunningham']];
+
+  it('writes a wall, shuffles it, and lets them try it before anyone else does', async () => {
+    open({ type: 'wall', config: { ...config, seconds: 150 }, questions: [] });
+    await screen.findByLabelText('What links group 1');
+    expect(screen.getByRole('button', { name: 'Try it yourself' })).toBeDisabled();
+    wall.forEach(([link, ...words], g) => { type(`What links group ${g + 1}`, link); words.forEach((w, k) => type(`Group ${g + 1}, tile ${k + 1}`, w)); });
+    type('Also accept for group 1', 'Catan / Settlers of Catan /');
+    expect(screen.getByText('Ready')).toBeInTheDocument();
+    const shown = () => [...screen.getByText('How it will look, shuffled').nextElementSibling!.children].map((t) => t.textContent);
+    const before = shown();
+    expect([...before].sort()).toEqual(wall.flatMap(([, ...words]) => words).sort());
+    fireEvent.click(screen.getByRole('button', { name: 'Shuffle again' }));
+    expect(shown()).not.toEqual(before);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try it yourself' }));
+    const tap = (words: string[]) => words.forEach((w) => fireEvent.click(screen.getByRole('button', { name: w })));
+    tap(['Brick', 'Ore', 'Wool', 'Iron']);
+    expect(screen.getByText('1 wrong guess so far.')).toBeInTheDocument();
+    wall.slice(0, 3).forEach(([, ...words]) => tap(words));
+    // The last four can only be the last group.
+    expect(screen.getByText('Solved')).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    const body = await saved();
+    expect(body.questions[0].data.groups[0]).toEqual({ link: 'Catan resources', accept: ['Catan', 'Settlers of Catan'], words: ['Brick', 'Ore', 'Wool', 'Grain'] });
+    expect(body.questions[0].data.shuffle).toBe(1);
+  });
+
+  it('only hides a picture when there is one and people are buzzing', async () => {
+    open({ answer_mode: 'buzz', questions: [question({ image_url: 'https://x.test/a.png' })] });
+    fireEvent.click(await screen.findByLabelText('Uncover it bit by bit'));
+    expect(screen.getByLabelText('Hidden pictures start at')).toHaveValue('50');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove picture' }));
+    expect(screen.queryByLabelText('Uncover it bit by bit')).not.toBeInTheDocument();
+    const [q] = (await saved()).questions;
+    expect([q.image_url, q.data.uncover]).toEqual([null, undefined]);
+  });
+
+  it('adds a sound, and turns away one that is too big', async () => {
+    routes['POST quizzes/sound'] = { url: 'https://x.test/a.mp3' };
+    open({});
+    const pick = async (file: File) => { fireEvent.change(await screen.findByLabelText('Sound'), { target: { files: [file] } }); };
+    const big = new File(['x'], 'big.mp3', { type: 'audio/mpeg' });
+    Object.defineProperty(big, 'size', { value: 6 * 1024 * 1024 });
+    await pick(big);
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0);
+    await pick(new File(['abc'], 'a.mp3', { type: 'audio/mpeg' }));
+    expect(await screen.findByRole('button', { name: 'Remove sound' })).toBeInTheDocument();
+    expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ content_type: 'audio/mpeg', data_base64: btoa('abc') });
+    expect((await saved()).questions[0].data.sound_url).toBe('https://x.test/a.mp3');
+  });
+});
+
+describe('the scores', () => {
+  const row = (o: object) => ({ position: 1, place: 1, name: 'Meeple People', total: 110, round_points: [100, 10], piece: 0, colour: 0, members: 2, public_name: 'Meeple People', ...o });
+  const solo = { position: 2, place: 2, name: 'Zoya', total: 15, round_points: [20, -5], piece: null, colour: 4, members: 1, public_name: null };
+  const results = (rows: object[], session: object = {}) => ({
+    session: { id: 's1', rounds: ['Connecting wall', 'Pounce and bounce'], player_count: 3, started_at: '2027-01-07T14:30:00Z', is_public: false, stats: [{ round: 1, number: 2, right: 0, of: 2, mode: 'aloud' }], ...session },
+    sessions: [{ id: 's1', started_at: '2027-01-07T14:30:00Z', player_count: 3 }], results: rows,
+  });
+  const open = async (r: object) => { routes['GET quizzes/z1/results'] = r; show('/events/quizzes/:id/results', <QuizResultsPage />, '/events/quizzes/z1/results'); await screen.findByRole('heading', { name: /Scores|No scores yet/ }); };
+
+  it('shows every round, and what nobody got', async () => {
+    await open(results([row({}), solo]));
+    expect(screen.getAllByRole('row').slice(1).map((r) => [...r.children].map((c) => c.textContent).slice(2))).toEqual([['100', '10', '110'], ['20', '−5', '15']]);
+    expect(screen.getByText('Round 2, question 2')).toBeInTheDocument();
+    expect(screen.getByText(/1 team · 1 on their own/)).toBeInTheDocument();
+  });
+
+  it('puts it on the leaderboard, and says so if that fails', async () => {
+    await open(results([row({}), solo]));
+    const toggle = screen.getByLabelText('Show on the leaderboard');
+    routes['PATCH quizzes/z1/results/s1'] = { ok: true };
+    fireEvent.click(toggle);
+    await waitFor(() => expect(saves()[0].body).toEqual({ is_public: true }));
+    expect(toggle).toBeChecked();
+    routes['PATCH quizzes/z1/results/s1'] = () => { throw new (ApiError as any)(500, 'no'); };
+    fireEvent.click(toggle);
+    await waitFor(() => expect(saves()).toHaveLength(2));
+    await waitFor(() => expect(toggle).toBeChecked());
+  });
+
+  it("won't offer the leaderboard when nobody chose a name", async () => {
+    await open(results([row({ name: 'Team Meera', public_name: null }), solo]));
+    expect(screen.getByLabelText('Show on the leaderboard')).toBeDisabled();
+    expect(screen.getByText(/No team chose a name/)).toBeInTheDocument();
+  });
+
+  it('changes a score, and shows the places as they come back', async () => {
+    await open(results([row({}), solo]));
+    fireEvent.click(screen.getByRole('button', { name: 'Change a score' }));
+    fireEvent.change(screen.getByLabelText('Whose'), { target: { value: '2' } });
+    expect(screen.getByLabelText('Points for that round')).toHaveValue('20');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Points for that round'), { target: { value: '120' } });
+    expect(screen.getByText(/Zoya goes from 15 to/)).toHaveTextContent('Zoya goes from 15 to 115.');
+    routes['PATCH quizzes/z1/results/s1'] = { results: [{ ...solo, position: 1, place: 1, total: 115, round_points: [120, -5] }, row({ position: 2, place: 2 })] };
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(saves()[0].body).toEqual({ position: 2, round: 0, points: 120 });
+    expect(screen.getAllByRole('row')[1]).toHaveTextContent('Zoya');
+  });
+
+  it('says so before anybody has played', async () => {
+    await open({ session: null, sessions: [], results: [] });
+    expect(screen.getByText('No scores yet')).toBeInTheDocument();
+  });
+});
+
 describe('details', () => {
   const events = [{ id: 'on', name: 'Side Quest', date: '2099-01-07T16:30:00Z', ends_at: '2099-01-07T18:29:59Z', is_online: true }];
   it('takes its name from the event, and asks nothing about teams', async () => {
@@ -159,7 +273,7 @@ describe('details', () => {
     await waitFor(() => expect(screen.getByLabelText('Quiz name')).toHaveValue('Side Quest'));
     expect(screen.queryByText(/team/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Create quiz' }));
-    await waitFor(() => expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ name: 'Side Quest', event_id: 'on', theme: '', look: 'felt', question_on_phones: true }));
+    await waitFor(() => expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ name: 'Side Quest', event_id: 'on', theme: '', look: 'felt', cover_url: null, question_on_phones: true }));
   });
   it('wants a number for a tie-break question', async () => {
     routes['GET events'] = { events };

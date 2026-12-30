@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { questionProblem } from './quizProtocol';
-import { canPaste, lopsidedRound, parsePasted, pointsPerPlayer, questionName, whatsLeft, type QuizListItem } from './quizzes';
+import { canPaste, forNextTime, lopsidedRound, parsePasted, pointsPerPlayer, questionName, resultsCsv, whatsLeft, type QuizListItem } from './quizzes';
 
 const open = (text: string) => parsePasted(text, 'open').map((q) => [q.prompt, q.answer, q.accept]);
 
@@ -45,6 +45,17 @@ describe('pasting the newer rounds', () => {
   it('reads numbers', () => {
     expect(parsePasted('How tall is it, in metres? - 828\nHow many?\nA: 1,200', 'nearest').map((q) => [q.prompt, q.answer])).toEqual([['How tall is it, in metres?', '828'], ['How many?', '1,200']]);
   });
+  it('reads four lines as a wall, and starts another after that', () => {
+    const lines = ['Catan resources: Brick, Ore, Wool, Grain', '2. Cluedo weapons: Rope, Dagger, Spanner, Candlestick', 'Monopoly tokens\tIron\tBoot\tThimble\tTop hat', 'Roads | Brigade | Residency | Richmond | Cunningham', 'Rivers: Ganga'];
+    const [wall, next, ...rest] = parsePasted(lines.join('\n'), 'wall');
+    expect(wall.data.groups!.map((g) => [g.link, g.words[3]])).toEqual([['Catan resources', 'Grain'], ['Cluedo weapons', 'Candlestick'], ['Monopoly tokens', 'Top hat'], ['Roads', 'Cunningham']]);
+    expect([questionProblem('wall', wall), rest]).toEqual([null, []]);
+    expect(next.data.groups![0]).toEqual({ link: 'Rivers', accept: [], words: ['Ganga', '', '', ''] });
+    expect(questionProblem('wall', next)).not.toBeNull();
+  });
+  it('reads questions to pounce on like any other', () => {
+    expect(parsePasted('Who wrote Gitanjali? - Tagore\nFirst metro?\nA: Kolkata / Calcutta', 'pounce').map((q) => [q.prompt, q.answer, q.accept])).toEqual([['Who wrote Gitanjali?', 'Tagore', []], ['First metro?', 'Kolkata', ['Calcutta']]]);
+  });
   it('leaves clue boards to the board', () => { expect([canPaste('clue_board'), canPaste('link')]).toEqual([false, true]); });
   it('names a question by what identifies it', () => {
     const [q] = parsePasted('Board games: Azul Summer', 'missing_vowels');
@@ -57,7 +68,7 @@ describe('pasting the newer rounds', () => {
 
 describe('how the points spread', () => {
   const round = (answer_mode: 'phones' | 'buzz', points_right: number, n: number) => ({
-    answer_mode, config: { points_right, points_wrong: 0, seconds: 30, speed_bonus: false }, questions: Array(n).fill(null),
+    answer_mode, config: { points_right, points_wrong: 0, seconds: 30, speed_bonus: false }, questions: Array(n).fill({ data: {} }),
   }) as never;
   it('shares out buzzer points between everyone', () => {
     expect(pointsPerPlayer(round('phones', 10, 8), 8)).toBe(80);
@@ -76,5 +87,18 @@ describe('how the points spread', () => {
     expect(lopsidedRound([100, 100, 120])).toBe(-1);
     expect(lopsidedRound([100])).toBe(-1);
     expect(lopsidedRound([100, 0])).toBe(-1);
+  });
+});
+
+describe('after the quiz', () => {
+  const stat = (round: number, number: number, right: number, of: number, mode: 'phones' | 'buzz' | 'aloud' = 'phones') => ({ round, number, right, of, mode });
+  it('says what was too hard and what was too easy', () => {
+    expect(forNextTime([stat(0, 1, 0, 5), stat(0, 2, 3, 5), stat(0, 3, 0, 5), stat(0, 4, 0, 5), stat(1, 1, 5, 5), stat(1, 2, 1, 1), stat(2, 1, 1, 1, 'buzz'), stat(2, 2, 0, 5, 'buzz'), stat(2, 3, 0, 0)]))
+      .toEqual({ nobody: ['Round 1, questions 1, 3 and 4', 'Round 3, question 2'], everybody: ['Round 2, question 1'] });
+  });
+  it('downloads the scores, with nothing a spreadsheet would run', () => {
+    const row = { position: 1, place: 1, total: 15, round_points: [20, -5], piece: null, colour: 0, members: 1, public_name: null };
+    const csv = resultsCsv(['Warm-up', 'Rivers, lakes'], [{ ...row, name: '=HYPERLINK("http://x")' }, { ...row, name: 'Zoë', round_points: [20] }]);
+    expect(csv.slice(1).split('\r\n')).toEqual(['Place,Name,People,Warm-up,"Rivers, lakes",Total', `1,"'=HYPERLINK(""http://x"")",1,20,-5,15`, '1,Zoë,1,20,0,15', '']);
   });
 });

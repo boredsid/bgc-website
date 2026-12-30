@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { FormDrawer } from '@/components/FormDrawer';
+import { Picture } from '@/components/quizzes/Picture';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -19,8 +20,8 @@ const SWATCH: Record<QuizLook, { ground: string; strip: string }> = {
   sunset: { ground: '#F47B20', strip: '#FFD166' }, daylight: { ground: '#FFF1CF', strip: '#FFD166' },
 };
 
-interface Form { name: string; event_id: string; theme: string; look: QuizLook; question_on_phones: boolean; tie: { prompt: string; answer: string; unit: string } }
-const BLANK: Form = { name: '', event_id: NO_EVENT, theme: '', look: 'felt', question_on_phones: true, tie: { prompt: '', answer: '', unit: '' } };
+interface Form { name: string; event_id: string; theme: string; look: QuizLook; cover_url: string | null; question_on_phones: boolean; tie: { prompt: string; answer: string; unit: string } }
+const BLANK: Form = { name: '', event_id: NO_EVENT, theme: '', look: 'felt', cover_url: null, question_on_phones: true, tie: { prompt: '', answer: '', unit: '' } };
 
 /** New quiz, or the name, event, theme and look of one that exists. */
 export default function QuizDrawer({ mode }: { mode: 'create' | 'edit' }) {
@@ -51,7 +52,7 @@ export default function QuizDrawer({ mode }: { mode: 'create' | 'edit' }) {
   useEffect(() => {
     if (mode !== 'edit' || !id) return;
     fetchAdmin<{ quiz: QuizFull }>(`/api/admin/quizzes/${id}`).then(({ quiz }) => {
-      const now: Form = { name: quiz.name, event_id: quiz.event_id ?? NO_EVENT, theme: quiz.theme ?? '', look: quiz.look, question_on_phones: quiz.question_on_phones, tie: { prompt: quiz.tie_break?.prompt ?? '', answer: quiz.tie_break?.answer ?? '', unit: quiz.tie_break?.unit ?? '' } };
+      const now: Form = { name: quiz.name, event_id: quiz.event_id ?? NO_EVENT, theme: quiz.theme ?? '', look: quiz.look, cover_url: quiz.cover_url, question_on_phones: quiz.question_on_phones, tie: { prompt: quiz.tie_break?.prompt ?? '', answer: quiz.tie_break?.answer ?? '', unit: quiz.tie_break?.unit ?? '' } };
       setSaved(now);
       setForm(now);
       // A past event isn't in the upcoming list, but has to stay picked.
@@ -118,6 +119,11 @@ export default function QuizDrawer({ mode }: { mode: 'create' | 'edit' }) {
         <Label htmlFor="quiz-theme">Theme (optional)</Label>
         <Input id="quiz-theme" className="h-11" maxLength={120} value={form.theme} onChange={(e) => set({ theme: e.target.value })} placeholder="e.g. Around the World in 80 Games" />
         <p className="text-[14px] text-[#5E574C]">Shown on the big screen all night.</p>
+      </div>
+      <div className="space-y-1.5">
+        <p className="text-[15px] font-semibold">Cover picture (optional)</p>
+        <Picture url={form.cover_url} onChange={(cover_url) => set({ cover_url })} />
+        <p className="text-[14px] text-[#5E574C]">On the big screen while people arrive, and as each round starts.</p>
       </div>
       <fieldset className="space-y-2">
         <legend className="text-[15px] font-semibold mb-2">Look</legend>

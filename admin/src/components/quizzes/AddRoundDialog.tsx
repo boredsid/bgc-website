@@ -56,6 +56,8 @@ function Sketch({ kind }: { kind: RoundKind }) {
       {key === 'link.phones' && [box(7, 14, 15, 26), box(25, 14, 15, 26), box(43, 14, 15, 26, yellow), gap(61, 14, 15, 26)]}
       {key === 'sequence.phones' && [box(7, 14, 15, 26), box(25, 14, 15, 26), box(43, 14, 15, 26), box(61, 14, 15, 26, '#F47B20')]}
       {key === 'nearest.phones' && [box(8, 32, 68, 5), box(43, 9, 4, 28, '#F47B20'), ...[14, 30, 55, 68].map((x) => <circle key={x} cx={x} cy="26" r="4" fill={yellow} stroke="#1A1A1A" strokeWidth="1.5" />)]}
+      {key === 'wall.phones' && [0, 1, 2, 3].flatMap((c) => [0, 1, 2, 3].map((r) => box(8 + c * 17.5, 6 + r * 11, 14, 8.5, ['#FFD166', '#A8E6CF', '#C3A6FF', '#9CC9FF'][(c * 3 + r) % 4])))}
+      {key === 'pounce.aloud' && <g>{box(8, 8, 68, 13)}{box(8, 28, 26, 17, yellow)}<path d="M42 41q5-15 10-1q5-15 10-1q4-10 8-3" fill="none" stroke="#FFF8E7" strokeWidth="2.5" strokeLinecap="round" /></g>}
       {key === 'clue_board.buzz' && [0, 1, 2, 3].flatMap((c) => [0, 1, 2].map((r) => (r === 0 && c % 2 ? gap(8 + c * 17.5, 9 + r * 13, 14, 10) : box(8 + c * 17.5, 9 + r * 13, 14, 10, yellow))))}
       {key === 'open.buzz' && <g><path d="M22 41a20 18 0 0 1 40 0z" fill="#F47B20" stroke="#1A1A1A" strokeWidth="2" /><rect x="16" y="40" width="52" height="6" rx="3" fill="#FFF8E7" stroke="#1A1A1A" strokeWidth="1.5" /><circle cx="42" cy="19" r="4" fill={yellow} stroke="#1A1A1A" strokeWidth="1.5" /></g>}
       {key === 'missing_vowels.buzz' && [letter(9, 'T'), letter(23, 'C'), letter(37, 'K'), letter(58, 'T')]}

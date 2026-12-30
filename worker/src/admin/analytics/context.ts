@@ -152,6 +152,7 @@ ${ACTION_ROUTES_SECTION}
 - \`razorpay_disputes\`(id, razorpay_dispute_id, razorpay_payment_id, registration_id, guild_member_id, manual_link_id, amount_inr, status, reason_code, phase, respond_by, created_at)
 - \`replay_pass_claims\`(id, event_id, registration_id, is_purchaser, claimed_at)
 - \`tournaments\`(id, event_id, name, format, status, config jsonb, is_public, created_at), \`tournament_games\`(id, tournament_id, game_id, game_title, copies, min_players, max_players, scoring_type), \`tournament_players\`(id, tournament_id, user_id, registration_id, seat_index, display_name, source, seed, is_active), \`tournament_rounds\`(id, tournament_id, round_number, status, meta jsonb), \`tournament_tables\`(id, tournament_id, round_id, tournament_game_id, table_number, copy_number, scored_at, meta jsonb), \`tournament_table_players\`(id, tournament_id, round_id, table_id, player_id, raw_vp, manual_rank, is_winner, team_label, effective_vp, table_rank, bonus_awarded, round_score)
+- \`quizzes\`(id, event_id, name, theme, rounds int, questions int, created_at), \`quiz_rounds\`(id, quiz_id, round_number, type ['multiple_choice'|'open'|'clue_board'|'link'|'sequence'|'missing_vowels'|'nearest'|'wall'|'pounce'], answer_mode ['phones'|'buzz'|'aloud'], questions int), \`quiz_sessions\`(id, quiz_id, event_id, quiz_name, status ['open'|'finished'|'abandoned'], is_public, player_count, sides, teams, rounds_played, started_at, ended_at, played_date_ist, minutes): one row per real run, \`quiz_results\`(session_id, quiz_id, place, points, is_team bool, members, team_name): one row per side, solo or team. No question text, answers or people's names
 
 ## BGC BUSINESS RULES (CRITICAL — FOLLOW EXACTLY)
 1. **Attendance & Capacity = SUM(seats), NEVER COUNT(*):** One registration row can have multiple seats. Confirmed attendance uses \`payment_status = 'confirmed'\`. Active capacity holds use \`payment_status IN ('confirmed', 'pending')\`.
@@ -181,6 +182,7 @@ ${ACTION_ROUTES_SECTION}
 11. **Custom Questions:** Inspect \`events.custom_questions\` JSONB to discover the question \`id\`, then aggregate \`registrations.custom_answers ->> '<id>'\` weighted by \`SUM(registrations.seats)\`.
 12. **Games Lent Out:** Use \`games.is_lent_out = true\` (already excludes 'BGC' and game owners).
 13. **Online Events:** \`events.is_online = true\` means the event is online; its \`venue_name\` is then the platform (e.g. Discord), not a place, and \`venue_area\` is null. Leave online events out of questions about venues or areas.
+14. **Quizzes:** One quiz can be run more than once, so count \`quiz_sessions\` with \`status = 'finished'\` for quizzes played, and \`SUM(player_count)\` for turnout at them. A *side* is a team or one person on their own (\`is_team\`). \`team_name\` is null unless the team chose a name: say "an unnamed team" or "a solo player", never guess who.
 
 ${formatDictionarySection(dict)}
 

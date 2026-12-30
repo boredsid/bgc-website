@@ -6,6 +6,8 @@ import { MODE_ICONS } from '@/components/quizzes/AddRoundDialog';
 import { ClueBoardEditor } from '@/components/quizzes/ClueBoardEditor';
 import { PasteDialog } from '@/components/quizzes/PasteDialog';
 import { Picture } from '@/components/quizzes/Picture';
+import { Sound } from '@/components/quizzes/Sound';
+import { WallFields } from '@/components/quizzes/WallFields';
 import { WholeNumber } from '@/components/quizzes/WholeNumber';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,7 +15,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError, fetchAdmin, showApiError } from '@/lib/api';
-import { ANSWER_MODES, CLUES, isEmptySquare, MAX_CLUE, MAX_OPTIONS, MAX_QUESTIONS, modesFor, puzzleOf, questionProblem, roundLabel, vowelPuzzle, type QuizQuestion, type RoundType } from '@/lib/quizProtocol';
+import { ANSWER_MODES, CLUES, isEmptySquare, MAX_CLUE, MAX_OPTIONS, MAX_QUESTIONS, modesFor, puzzleOf, questionProblem, roundLabel, UNCOVER_FROM, vowelPuzzle, type QuizQuestion, type RoundType } from '@/lib/quizProtocol';
 import { blankQuestion, canPaste, questionName, type QuizFull, type QuizRoundRow } from '@/lib/quizzes';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
@@ -57,6 +59,8 @@ export default function QuizRoundEditor() {
   const number = quiz.rounds.findIndex((r) => r.id === roundId) + 1;
   const written = questions.filter((q) => !questionProblem(round.type, q)).length;
   const board = round.type === 'clue_board';
+  // These need the whole width, so their settings go underneath.
+  const wide = board || round.type === 'wall';
   const filled = questions.filter((q) => !isEmptySquare(q)).length;
   const modes = ANSWER_MODES.filter((m) => modesFor(round.type).includes(m.key));
   const setQuestions = (next: QuizQuestion[]) => edit({ ...round, questions: next });
@@ -103,7 +107,7 @@ export default function QuizRoundEditor() {
         </div>
       )}
 
-      <div className={cn('grid gap-5 items-start', !board && 'lg:grid-cols-[220px_1fr_270px]')}>
+      <div className={cn('grid gap-5 items-start', !wide && 'lg:grid-cols-[220px_1fr_270px]')}>
         {board ? (
           <div className="min-w-0 space-y-3">
             <p className="text-[14px] font-semibold text-[#5E574C]">{filled} of 25 squares filled</p>
@@ -111,7 +115,7 @@ export default function QuizRoundEditor() {
           </div>
         ) : <nav aria-label="Questions" className="min-w-0">
           <p className="text-[14px] font-semibold text-[#5E574C] mb-2">{written} of {questions.length} ready</p>
-          <ol className="flex lg:flex-col gap-1.5 overflow-x-auto p-0.5 pb-1">
+          <ol className={cn('flex gap-1.5 overflow-x-auto p-0.5 pb-1', !wide && 'lg:flex-col')}>
             {questions.map((q, i) => {
               const problem = questionProblem(round.type, q);
               return (
@@ -127,7 +131,7 @@ export default function QuizRoundEditor() {
                 </li>
               );
             })}
-            <li className="shrink-0"><Button variant="outline" size="sm" className="border-dashed min-h-[44px] lg:w-full" onClick={add}><Plus className="h-4 w-4" />Next question</Button></li>
+            <li className="shrink-0"><Button variant="outline" size="sm" className="border-dashed min-h-[44px]" style={wide ? undefined : { width: '100%' }} onClick={add}><Plus className="h-4 w-4" />{round.type === 'wall' ? 'Another wall' : 'Next question'}</Button></li>
           </ol>
         </nav>}
 
@@ -146,7 +150,7 @@ export default function QuizRoundEditor() {
           />
         )}
 
-        <aside className={board ? 'grid md:grid-cols-2 xl:grid-cols-3 gap-6 items-start border-t border-[#E8DECF] pt-5' : 'space-y-5'}>
+        <aside className={wide ? 'grid md:grid-cols-2 xl:grid-cols-3 gap-6 items-start border-t border-[#E8DECF] pt-5' : 'space-y-5'}>
           {modes.length > 1 && <fieldset className="space-y-2">
             <legend className="text-[15px] font-semibold mb-2">How people answer</legend>
             {modes.map((m) => {
@@ -177,14 +181,24 @@ export default function QuizRoundEditor() {
                 {config.ladder.map((v, i) => <div key={i} className="space-y-1"><Label htmlFor={`step-${i}`}>At clue {i + 1}</Label><WholeNumber id={`step-${i}`} value={v} min={1} max={1000} onChange={(n) => setConfig({ ladder: config.ladder!.map((x, k) => (k === i ? n : x)) })} /></div>)}
               </div>
             )}
+            {round.type === 'wall' && (
+              <div className="grid grid-cols-3 lg:grid-cols-1 gap-3">
+                <div className="space-y-1"><Label htmlFor="right">Each group</Label><WholeNumber id="right" value={config.points_right} min={1} max={1000} onChange={(v) => setConfig({ points_right: v })} /></div>
+                <div className="space-y-1"><Label htmlFor="link-points">Each link named</Label><WholeNumber id="link-points" value={config.points_link ?? 0} min={0} max={1000} onChange={(v) => setConfig({ points_link: v })} /></div>
+                <div className="space-y-1"><Label htmlFor="all-points">Extra for the lot</Label><WholeNumber id="all-points" value={config.points_all ?? 0} min={0} max={1000} onChange={(v) => setConfig({ points_all: v })} /></div>
+              </div>
+            )}
             {round.type === 'nearest' && <div className="space-y-1"><Label htmlFor="right">For the closest</Label><WholeNumber id="right" value={config.points_right} min={1} max={1000} onChange={(v) => setConfig({ points_right: v })} /></div>}
-            {!board && !config.ladder && round.type !== 'nearest' && <div className="grid grid-cols-2 gap-3">
+            {!board && !config.ladder && round.type !== 'nearest' && round.type !== 'wall' && <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1"><Label htmlFor="right">Right</Label><WholeNumber id="right" value={config.points_right} min={1} max={1000} onChange={(v) => setConfig({ points_right: v })} /></div>
-              <div className="space-y-1"><Label htmlFor="wrong">Lost if wrong</Label><WholeNumber id="wrong" value={config.points_wrong} min={0} max={1000} onChange={(v) => setConfig({ points_wrong: v })} /></div>
+              <div className="space-y-1"><Label htmlFor="wrong">{round.type === 'pounce' ? 'Lost on a wrong pounce' : 'Lost if wrong'}</Label><WholeNumber id="wrong" value={config.points_wrong} min={0} max={1000} onChange={(v) => setConfig({ points_wrong: v })} /></div>
             </div>}
-            {round.answer_mode === 'phones' && (
+            {round.type === 'open' && round.answer_mode === 'buzz' && questions.some((q) => q.data.uncover) && (
+              <div className="flex items-center justify-between gap-3"><Label htmlFor="uncover-from">Hidden pictures start at</Label><div className="w-[84px]"><WholeNumber id="uncover-from" value={config.uncover_from ?? UNCOVER_FROM} min={config.points_right} max={1000} onChange={(v) => setConfig({ uncover_from: v })} /></div></div>
+            )}
+            {(round.answer_mode === 'phones' || round.type === 'pounce') && (
               <>
-                <div className="flex items-center justify-between gap-3"><Label htmlFor="seconds">{config.ladder ? 'Seconds for each clue' : 'Seconds to answer'}</Label><div className="w-[84px]"><WholeNumber id="seconds" value={config.seconds} min={5} max={300} onChange={(v) => setConfig({ seconds: v })} /></div></div>
+                <div className="flex items-center justify-between gap-3"><Label htmlFor="seconds">{config.ladder ? 'Seconds for each clue' : round.type === 'wall' ? 'Seconds to find the groups' : round.type === 'pounce' ? 'Seconds to pounce' : 'Seconds to answer'}</Label><div className="w-[84px]"><WholeNumber id="seconds" value={config.seconds} min={5} max={300} onChange={(v) => setConfig({ seconds: v })} /></div></div>
                 {(round.type === 'multiple_choice' || round.type === 'open') && <div className="flex items-center justify-between gap-3"><Label htmlFor="quick">Extra for being quick</Label><Switch id="quick" checked={config.speed_bonus} onCheckedChange={(v) => setConfig({ speed_bonus: v })} /></div>}
               </>
             )}
@@ -203,7 +217,7 @@ export default function QuizRoundEditor() {
       <PasteDialog open={pasting} type={round.type} room={MAX_QUESTIONS - questions.length} onClose={() => setPasting(false)}
         onAdd={(found) => {
           // Don't leave an untouched blank in front of the pasted ones.
-          const kept = questions.filter((q) => q.prompt.trim() || q.answer.trim() || q.image_url || [...(q.data.options ?? []), ...(q.data.clues ?? [])].some((o) => o.trim()));
+          const kept = questions.filter((q) => q.prompt.trim() || q.answer.trim() || q.image_url || [...(q.data.options ?? []), ...(q.data.clues ?? []), ...(q.data.groups ?? []).flatMap((g) => [g.link, ...g.words])].some((o) => o.trim()));
           setQuestions([...kept, ...found]);
           setOpen(Math.max(0, kept.length + found.findIndex((q) => questionProblem(round.type, q))));
           setPasting(false);
@@ -217,6 +231,8 @@ export default function QuizRoundEditor() {
 export function inShort({ type, answer_mode, config: c }: Pick<QuizRoundRow, 'type' | 'answer_mode' | 'config'>): string {
   const wrong = c.points_wrong ? `lose ${c.points_wrong} if you're wrong` : "nothing lost if you're wrong";
   if (type === 'nearest') return `In short: everyone has ${c.seconds} seconds to type a number. ${c.points_right} points to the closest, or to each if two are as close.`;
+  if (type === 'wall') return `In short: everyone sorts the wall on their phone in ${c.seconds} seconds, then has 45 more to name the links. ${c.points_right} points a group, ${c.points_link} a link, and ${c.points_all} extra for getting everything.`;
+  if (type === 'pounce') return `In short: everyone but the side it goes to has ${c.seconds} seconds to pounce in secret, for ${c.points_right} points or minus ${c.points_wrong}. Then it goes round out loud for ${c.points_right}, with nothing lost for a miss.`;
   if (type === 'clue_board') {
     const lose = c.lose_value ? 'A wrong answer loses its value' : 'Nothing is lost for a wrong answer';
     const how = answer_mode === 'phones' ? `everyone types an answer in ${c.seconds} seconds` : answer_mode === 'buzz' ? 'first to buzz answers out loud' : 'it goes round, one at a time';
@@ -241,17 +257,19 @@ function QuestionForm({ round, question: q, number, onChange, onNext, tools }: {
 }) {
   const { type } = round;
   const problem = questionProblem(type, q);
-  const touched = !!(q.prompt || q.answer || q.data.options?.some(Boolean) || q.data.clues?.some(Boolean));
+  const touched = !!(q.prompt || q.answer || q.data.options?.some(Boolean) || q.data.clues?.some(Boolean) || q.data.groups?.some((g) => g.link || g.words.some(Boolean)));
+  const silent = !!CLUES[type] || type === 'missing_vowels' || type === 'wall';
   // Enter in the last box goes to the next question once this one is done.
   const enter = (e: React.KeyboardEvent) => { if (e.key === 'Enter' && !problem) { e.preventDefault(); onNext(); } };
 
   return (
     <section className="fr-card p-4 lg:p-5 space-y-4 min-w-0" aria-label={`Question ${number}`}>
       <div className="flex items-center justify-between gap-3">
-        <h2 className="sg text-[19px] font-bold">Question {number}</h2>
+        <h2 className="sg text-[19px] font-bold">{type === 'wall' ? 'Wall' : 'Question'} {number}</h2>
         {tools}
       </div>
-      {CLUES[type] ? <ClueFields question={q} type={type} onChange={onChange} onKeyDown={enter} />
+      {type === 'wall' ? <WallFields question={q} onChange={onChange} />
+        : CLUES[type] ? <ClueFields question={q} type={type} onChange={onChange} onKeyDown={enter} />
         : type === 'missing_vowels' ? <VowelFields question={q} onChange={onChange} onKeyDown={enter} /> : (
           <>
             <div className="space-y-1.5">
@@ -261,15 +279,26 @@ function QuestionForm({ round, question: q, number, onChange, onNext, tools }: {
             {type === 'multiple_choice' ? <Options question={q} onChange={onChange} /> : type === 'nearest' ? (
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5"><Label htmlFor="answer">The number</Label><Input id="answer" className="h-11" inputMode="decimal" maxLength={40} value={q.answer} onChange={(e) => onChange({ ...q, answer: e.target.value })} onKeyDown={enter} /></div>
-                <div className="space-y-1.5"><Label htmlFor="unit">Counted in (optional)</Label><Input id="unit" className="h-11" maxLength={20} placeholder="e.g. metres" value={q.data.unit ?? ''} onChange={(e) => onChange({ ...q, data: { unit: e.target.value } })} onKeyDown={enter} /></div>
+                <div className="space-y-1.5"><Label htmlFor="unit">Counted in (optional)</Label><Input id="unit" className="h-11" maxLength={20} placeholder="e.g. metres" value={q.data.unit ?? ''} onChange={(e) => onChange({ ...q, data: { ...q.data, unit: e.target.value } })} onKeyDown={enter} /></div>
               </div>
             ) : (
               <div className="space-y-1.5"><Label htmlFor="answer">Answer</Label><Input id="answer" className="h-11" maxLength={200} value={q.answer} onChange={(e) => onChange({ ...q, answer: e.target.value })} onKeyDown={enter} /></div>
             )}
           </>
         )}
-      {round.answer_mode === 'phones' && type !== 'multiple_choice' && type !== 'nearest' && <Accept values={q.accept} onChange={(accept) => onChange({ ...q, accept })} />}
-      {!CLUES[type] && type !== 'missing_vowels' && <Picture url={q.image_url} onChange={(image_url) => onChange({ ...q, image_url })} />}
+      {(round.answer_mode === 'phones' || type === 'pounce') && type !== 'multiple_choice' && type !== 'nearest' && type !== 'wall' && <Accept values={q.accept} onChange={(accept) => onChange({ ...q, accept })} />}
+      {!silent && (
+        <div className="flex flex-wrap gap-2">
+          <Picture url={q.image_url} onChange={(image_url) => onChange({ ...q, image_url, data: image_url ? q.data : { ...q.data, uncover: undefined } })} />
+          <Sound url={q.data.sound_url} onChange={(sound_url) => onChange({ ...q, data: { ...q.data, sound_url } })} />
+        </div>
+      )}
+      {type === 'open' && round.answer_mode === 'buzz' && q.image_url && (
+        <div className="flex items-start justify-between gap-3">
+          <div><Label htmlFor="uncover">Uncover it bit by bit</Label><p className="text-[14px] text-[#5E574C] leading-snug">It starts covered, and a tile comes off every three seconds. The sooner they buzz, the more it&rsquo;s worth.</p></div>
+          <Switch id="uncover" checked={q.data.uncover === true} onCheckedChange={(on) => onChange({ ...q, data: { ...q.data, uncover: on || undefined } })} />
+        </div>
+      )}
 
       <div className="space-y-1.5">
         <Label htmlFor="note">Say this after the answer (optional)</Label>
@@ -279,7 +308,7 @@ function QuestionForm({ round, question: q, number, onChange, onNext, tools }: {
         <p className={cn('text-[15px]', problem ? 'text-[#9A3F05] font-semibold' : 'text-[#1F5048]')} role="status">
           {problem ? (touched ? problem : '') : <span className="inline-flex items-center gap-1.5"><Check className="h-4 w-4" />Ready</span>}
         </p>
-        <Button variant="outline" onClick={onNext}>Next question</Button>
+        <Button variant="outline" onClick={onNext}>{type === 'wall' ? 'Next wall' : 'Next question'}</Button>
       </div>
     </section>
   );
@@ -330,7 +359,7 @@ function VowelFields({ question: q, onChange, onKeyDown }: { question: QuizQuest
 function Options({ question: q, onChange }: { question: QuizQuestion; onChange: (q: QuizQuestion) => void }) {
   const options = q.data.options ?? [];
   const correct = q.data.correct ?? null;
-  const set = (next: string[], right: number | null) => onChange({ ...q, data: { options: next, correct: right }, answer: right === null ? '' : (next[right] ?? '') });
+  const set = (next: string[], right: number | null) => onChange({ ...q, data: { ...q.data, options: next, correct: right }, answer: right === null ? '' : (next[right] ?? '') });
   return (
     <fieldset className="space-y-2">
       <legend className="text-[15px] font-semibold mb-1.5">Options. Tap the letter of the right one</legend>

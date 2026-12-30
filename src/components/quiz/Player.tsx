@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useCountdown, useQuizRoom, type RoomClient, type RoomSnapshot } from '../../lib/quiz-client';
 import { cleanCode, placeName, readNumber, scoreText, type PlayerView } from '../../lib/quiz-protocol';
+import { Pounce, Wall } from './PhoneRounds';
 import { JoinFriend, Lobby } from './PhoneTeams';
-import { Disc, howItWorks, list, Mic, Middle, points } from './pieces';
+import { Disc, GROUP_COLOURS, howItWorks, list, Mic, Middle, points } from './pieces';
 
 const API = (import.meta.env.PUBLIC_WORKER_URL || 'https://api.boardgamecompany.in').replace(/\/$/, '');
 const NAME_KEY = 'bgc_quiz_name';
@@ -215,7 +216,11 @@ function Question({ view, question, client }: { view: PlayerView; question: stri
   const left = useCountdown(view, client);
   const { question: q, round, stage, timer } = view;
   const mode = view.wager !== null ? 'buzz' : round!.mode;
+  // A wall is a screenful by itself, with its own clock.
+  if (round!.type === 'wall' && !view.reveal) return <Wall view={view} question={question} client={client} left={left} />;
+  const pounced = view.part === 'pounce' || (view.part === 'bounce' && !!view.answer);
   const body = view.reveal ? <Result view={view} />
+    : pounced ? <Pounce view={view} question={question} client={client} />
     : mode === 'buzz' ? <Buzzer view={view} question={question} client={client} />
       : mode === 'aloud' ? <Turn view={view} />
         : <Answer view={view} question={question} client={client} />;
@@ -224,7 +229,7 @@ function Question({ view, question, client }: { view: PlayerView; question: stri
       {q && (
         <>
           <div className="row g" style={{ justifyContent: 'space-between', gap: 12, fontWeight: 700 }}>
-            <span>{view.tie ? 'Tie-break' : q.square ?? `Question ${q.number} of ${q.total}`}</span>
+            <span>{view.tie ? 'Tie-break' : q.square ?? `${view.round!.type === 'wall' ? 'Wall' : 'Question'} ${q.number} of ${q.total}`}</span>
             {left !== null && stage === 'open' && (
               <span className="num" style={{ fontSize: 20, color: left <= 5 ? '#9A3F05' : undefined }}>
                 {timer?.deadline === null ? 'Paused' : `${left} ${left === 1 ? 'second' : 'seconds'}`}
@@ -233,6 +238,7 @@ function Question({ view, question, client }: { view: PlayerView; question: stri
           </div>
           {!view.reveal && q.image_url && <img className="ph-img" src={q.image_url} alt="Picture for this question" />}
           {q.prompt && <p className="ph-q">{q.prompt}</p>}
+          {!view.reveal && (q.uncover || q.sound) && <p className="muted">{q.uncover ? 'The picture is on the big screen, a tile at a time.' : 'Listen for the sound with this one.'}</p>}
           {q.clues && !view.reveal && <Clues view={view} />}
           {q.letters && !view.reveal && <p className="ph-letters" aria-label={q.letters.replaceAll(' ', ', ').split('').join(' ')}>{q.letters.split(' ').map((w, i) => <span key={i}>{w}</span>)}</p>}
         </>
@@ -406,6 +412,7 @@ function Buzzer({ view, question, client }: { view: PlayerView; question: string
 
 function Turn({ view }: { view: PlayerView }) {
   const { turn } = view;
+  if (view.stage === 'reading') return <Middle title="Listen first">{view.round!.type === 'pounce' ? 'Once it’s been read out you can pounce, or wait for it to come round to you.' : 'It goes round out loud, one at a time.'}</Middle>;
   if (!turn) return <Middle title="Nobody got it">The answer is coming up.</Middle>;
   if (turn.you) return <Middle picture={<div className="mic pop"><Mic /></div>} title="Your turn. Say it out loud">Nothing to press. The host is listening.</Middle>;
   return (
@@ -419,7 +426,7 @@ function Result({ view }: { view: PlayerView }) {
   const r = view.reveal!;
   const mine = view.answer && (view.answer.option !== null ? view.question?.options?.[view.answer.option] : view.answer.text);
   const nearest = view.round!.type === 'nearest';
-  const title = r.right ? (nearest ? 'Closest' : 'Right') : r.right === false ? 'Not this time' : view.round!.mode === 'phones' && view.wager === null ? 'No answer sent' : 'The answer';
+  const title = r.groups ? (r.points ? 'Your wall' : 'Not this time') : r.right ? (nearest ? 'Closest' : 'Right') : r.right === false ? 'Not this time' : view.round!.mode === 'phones' && view.wager === null ? 'No answer sent' : 'The answer';
   const said = view.me.members.length ? 'Your team said' : 'You said';
   const level = view.me.tied_with === 1 ? '1 other' : `${view.me.tied_with} others`;
   return (
@@ -427,8 +434,14 @@ function Result({ view }: { view: PlayerView }) {
       <div className={`tile ${r.right ? 'y' : ''} col pop`} style={{ padding: '22px 24px', gap: 6 }}>
         <span className="g" style={{ fontSize: 21, fontWeight: 600 }}>{title}</span>
         {r.points !== 0 && <span className="g num" style={{ fontSize: 80, fontWeight: 700, lineHeight: 0.95, letterSpacing: '-.04em' }}>{r.points > 0 ? `+${r.points}` : `−${-r.points}`}</span>}
-        <p style={{ fontSize: 18, overflowWrap: 'anywhere' }}><b>{r.answer}{nearest && view.question?.unit ? ` ${view.question.unit}` : ''}</b>{mine && (nearest || !r.right) ? `. ${said} ${mine}.` : ''}{nearest && !r.right && r.nearest ? ` The closest was ${r.nearest}.` : ''}</p>
+        {!r.groups && <p style={{ fontSize: 18, overflowWrap: 'anywhere' }}><b>{r.answer}{nearest && view.question?.unit ? ` ${view.question.unit}` : ''}</b>{mine && (nearest || !r.right) ? `. ${said} ${mine}.` : ''}{nearest && !r.right && r.nearest ? ` The closest was ${r.nearest}.` : ''}</p>}
       </div>
+      {r.groups?.map((g, i) => (
+        <div key={i} className="ph-group" style={{ background: GROUP_COLOURS[i], textAlign: 'left' }}>
+          <b className="g" style={{ fontSize: 18 }}>{g.link}</b><br />{list(g.words)}
+          <div style={{ marginTop: 4, fontWeight: 600 }}>{[g.found ? 'You found it' : 'Not found', g.right ? 'and named it' : g.said ? `and you said ${g.said}` : ''].filter(Boolean).join(', ')}</div>
+        </div>
+      ))}
       <div className="panel row" style={{ gap: 14 }}>
         <span className="g num" style={{ fontSize: 32, fontWeight: 700 }}>{placeName(view.me.team.place)}</span>
         <span className="grow">{view.me.tied_with > 0 ? `Level with ${level}` : `Out of ${view.me.teams}`}, on {points(view.me.team.score)}</span>

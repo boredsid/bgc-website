@@ -37,9 +37,34 @@ export interface QuizFull extends Omit<QuizContent, 'rounds'> {
   last_played: string | null;
 }
 
+export interface ResultRow { position: number; place: number; name: string; total: number; round_points: number[]; piece: number | null; colour: number; members: number; public_name: string | null }
+/** `round` counts from 0 and `number` from 1. */
+export interface QuestionStat { round: number; number: number; right: number; of: number; mode: 'phones' | 'buzz' | 'aloud' }
 export interface QuizResults {
-  session: { id: string; rounds: string[]; player_count: number; started_at: string } | null;
-  results: Array<{ position: number; place: number; name: string; total: number; round_points: number[] }>;
+  session: { id: string; rounds: string[]; player_count: number; started_at: string; is_public: boolean; stats: QuestionStat[] } | null;
+  sessions: Array<{ id: string; started_at: string; player_count: number }>;
+  results: ResultRow[];
+}
+
+/** "Round 1, questions 1 and 2" for what nobody got, and what was too easy. */
+export function forNextTime(stats: QuestionStat[]): { nobody: string[]; everybody: string[] } {
+  const lines = (wanted: (s: QuestionStat) => boolean) => {
+    const byRound = new Map<number, number[]>();
+    for (const s of stats.filter(wanted)) byRound.set(s.round, [...(byRound.get(s.round) ?? []), s.number]);
+    return [...byRound].map(([round, numbers]) => {
+      const list = numbers.length < 2 ? String(numbers[0]) : `${numbers.slice(0, -1).join(', ')} and ${numbers[numbers.length - 1]}`;
+      return `Round ${round + 1}, question${numbers.length > 1 ? 's' : ''} ${list}`;
+    });
+  };
+  // Only one side can win a buzzer, so "everybody" only means something on phones.
+  return { nobody: lines((s) => s.of > 0 && s.right === 0), everybody: lines((s) => s.mode === 'phones' && s.of > 1 && s.right === s.of) };
+}
+
+export function resultsCsv(rounds: string[], results: ResultRow[]): string {
+  // A name starting with = or + would run as a formula in a spreadsheet.
+  const cell = (v: string | number) => { const s = typeof v === 'string' && /^[=+\-@\t]/.test(v) ? `'${v}` : String(v); return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
+  const rows = [['Place', 'Name', 'People', ...rounds, 'Total'], ...results.map((r) => [r.place, r.name, r.members, ...rounds.map((_, i) => r.round_points[i] ?? 0), r.total])];
+  return `\uFEFF${rows.map((row) => row.map(cell).join(',')).join('\r\n')}\r\n`;
 }
 
 export function quizStatus(q: QuizListItem): { label: string; tone: 'teal' | 'neutral' | 'needs' } {
@@ -61,13 +86,13 @@ export function whatsLeft(q: QuizListItem): string | null {
 export function blankQuestion(type: RoundType): QuizQuestion {
   return {
     id: crypto.randomUUID(), prompt: '', answer: '', accept: [], image_url: null, note: null,
-    data: type === 'multiple_choice' ? { options: ['', '', '', ''], correct: null } : CLUES[type] ? { clues: Array(CLUES[type]).fill('') } : {},
+    data: type === 'multiple_choice' ? { options: ['', '', '', ''], correct: null } : CLUES[type] ? { clues: Array(CLUES[type]).fill('') } : type === 'wall' ? { groups: [0, 1, 2, 3].map(() => ({ link: '', accept: [], words: ['', '', '', ''] })), shuffle: 0 } : {},
   };
 }
 
 /** What to call a question in a list. */
 export function questionName(q: QuizQuestion, type: RoundType): string {
-  const first = type === 'missing_vowels' ? q.answer : CLUES[type] ? q.answer || q.data.clues?.find((c) => c.trim()) : q.prompt;
+  const first = type === 'wall' ? q.data.groups?.map((g) => g.link.trim() || g.words.find((w) => w.trim())).find(Boolean) : type === 'missing_vowels' ? q.answer : CLUES[type] ? q.answer || q.data.clues?.find((c) => c.trim()) : q.prompt;
   return first?.trim() || (q.image_url ? 'Picture' : 'New question');
 }
 
@@ -100,10 +125,11 @@ export function parsePasted(text: string, type: RoundType): QuizQuestion[] {
   for (const raw of text.split(/\r?\n/)) {
     if (!raw.trim()) continue;
     const last = out[out.length - 1];
-    if ((type === 'open' || type === 'nearest') && ANSWER_LINE.test(raw) && last && !last.answer) {
+    if ((type === 'open' || type === 'nearest' || type === 'pounce') && ANSWER_LINE.test(raw) && last && !last.answer) {
       setAnswer(last, raw.replace(ANSWER_LINE, ''));
       continue;
     }
+    if (type === 'wall') { addGroup(out, raw.replace(NUMBERED, '').trim()); continue; }
     const line = raw.replace(NUMBERED, '').replace(/^\s*q\s*[:.)]\s*/i, '').trim();
     const q = blankQuestion(type);
     if (type === 'multiple_choice') {
@@ -142,6 +168,17 @@ export function parsePasted(text: string, type: RoundType): QuizQuestion[] {
     out.push(q);
   }
   return out;
+}
+
+/** "Catan resources: Brick, Ore, Wool, Grain". Every four lines make a wall. */
+function addGroup(walls: QuizQuestion[], line: string): void {
+  const at = line.search(/[:\t|]/);
+  const link = at === -1 ? '' : line.slice(0, at).trim();
+  const words = line.slice(at + 1).split(/[,\t|;]/).map((w) => w.trim()).filter(Boolean).slice(0, 4);
+  let wall = walls[walls.length - 1];
+  const used = wall?.data.groups!.filter((g) => g.link || g.words.some(Boolean)).length ?? 4;
+  if (used === 4) { wall = blankQuestion('wall'); walls.push(wall); }
+  wall.data.groups![used % 4] = { link: link.slice(0, 120), accept: [], words: [0, 1, 2, 3].map((i) => (words[i] ?? '').slice(0, 24)) };
 }
 
 /** Whether "Paste a list" makes sense. A clue board is filled in square by square. */
