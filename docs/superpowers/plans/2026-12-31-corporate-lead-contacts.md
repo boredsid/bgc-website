@@ -1,7 +1,7 @@
 # Corporate leads: several contacts per company
 
 **Date:** 2026-12-31
-**Status:** Approved 2026-12-31 with all four recommendations in section 2. Built and tested the same day, **not live**: migration 056 isn't applied and nothing is deployed. It goes live after the 5 January send, following Rollout in section 3.
+**Status:** Approved 2026-12-31 with all four recommendations in section 2, and live the same day: migration 056, then the Worker, then Admin. It went out before the 5 January send after all (see decision 4). Until that send has run, don't change the main contact on a lead that is still "Not contacted".
 **Builds on:** `2026-12-31-corporate-leads.md` (migration 055)
 **Note:** this repo is public. Keep company names, contacts and quotes out of this file.
 
@@ -93,7 +93,7 @@ The visitor sees the same page and gets the same email, so they still can't tell
 | 1 | **Does someone who fills in the form become the main contact?** | **Yes.** They asked, so they're the one to answer. You can change it back under Edit. |
 | 2 | **Can you add a new person while logging a reply?** | **Yes.** With 27 general inboxes, most first replies will come from someone we don't have yet. |
 | 3 | **Do follow-ups stay one per company?** | **Yes.** You still see when each person was last written to. |
-| 4 | **When does it go live?** | **After the 5 January send, before the 12 January follow-ups.** The send is one-off, and making someone else the main contact before it would make it skip that company's draft. Avoid deploying during the quiz on 7 January. |
+| 4 | **When does it go live?** | **Changed on 31 December: now, before the 5 January send.** The recommendation was to wait. The send works either way, and its exact statements were tested on the live database after 056. The one thing to avoid until it has run is making someone else the main contact on a lead that is still "Not contacted", including by adding a named person there, because the send would then skip that company's draft. |
 
 ---
 
@@ -172,10 +172,10 @@ The Worker tests run the real migrations in an in-memory Postgres.
 
 ### Rollout
 
-1. After the 5 January send has finished (it may still run until the end of 6 January), and not during the quiz on 7 January, check the live migrations and apply 056. The current Worker keeps working with it, but contacts shouldn't be edited in Admin until step 3 is done.
+1. Not during a quiz: check the live migrations and apply 056. The current Worker keeps working with it, but contacts shouldn't be edited in Admin until step 3 is done.
 2. Deploy the Worker.
 3. Push Admin. For the few minutes between steps 2 and 3, saving "Edit details" asks people to refresh.
-4. If a form replaced someone's details between the send and this release, add that person back from the history. We expect a handful at most.
+4. Nobody to add back: no form had replaced anyone's details when 056 was applied.
 5. Check with a test company: add two people, log a reply from someone new, send the website form as a third person, then mark it as junk.
 
 **Going back:** the previous Worker and Admin work with 056 in place, because the lead's own columns are still filled in. The database doesn't need undoing. The previous Worker's own tests were run against 056: the only differences were the intended ones in what the form does.
