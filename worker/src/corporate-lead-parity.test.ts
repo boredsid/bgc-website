@@ -1,9 +1,10 @@
-// The /corporate form (site) and the Enquiries page (admin) hand-copy the
-// Worker's answer lists and labels. This checks all three agree.
+// The /corporate form (site) and the Leads page (admin) hand-copy the Worker's
+// answer lists and labels. This checks they agree.
 import { describe, expect, it } from 'vitest';
 import * as worker from './corporate-enquiry-options';
 import * as site from '../../src/lib/corporate-enquiry-options';
-import * as admin from '../../admin/src/lib/corporateEnquiry';
+import * as lead from './corporate-lead-options';
+import * as admin from '../../admin/src/lib/corporateLead';
 
 describe('corporate enquiry options: Worker, site and admin agree', () => {
   it('offers the same venues with the same labels', () => {
@@ -23,10 +24,22 @@ describe('corporate enquiry options: Worker, site and admin agree', () => {
     expect(site.TEAM_SIZE_MAX).toBe(worker.TEAM_SIZE_MAX);
   });
 
-  it('knows the same stages and formats months the same way', () => {
-    expect(admin.ENQUIRY_STAGES.map((s) => s.value)).toEqual([...worker.ENQUIRY_STATUSES]);
+  it('formats months the same way', () => {
     for (const m of ['2027-02-01', '2026-12-01', null]) {
       expect(admin.formatPreferredMonth(m)).toBe(worker.formatPreferredMonth(m));
     }
+  });
+});
+
+describe('corporate lead options: Worker and admin agree', () => {
+  it('names stages, channels, company types and reasons the same way, in the same order', () => {
+    for (const name of ['STAGE_LABELS', 'CHANNEL_LABELS', 'COMPANY_TYPE_LABELS', 'REASON_LABELS'] as const) {
+      expect(Object.entries(admin[name])).toEqual(Object.entries(lead[name]));
+    }
+  });
+
+  it('suggests the same follow-up dates', () => {
+    expect(admin.FOLLOW_UP_DAYS).toEqual(lead.FOLLOW_UP_DAYS);
+    expect(admin.SUGGEST_CLOSE_AFTER).toBe(lead.SUGGEST_CLOSE_AFTER);
   });
 });

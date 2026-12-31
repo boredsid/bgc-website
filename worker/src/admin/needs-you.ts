@@ -81,7 +81,7 @@ export async function loadDismissals(supabase: SupabaseClient, keys: string[]): 
   }
 }
 
-const KEY_RE = /^(?:(?:late_payment|refund|dispute|online_link|online_invites|enquiry|waitlist|member|drop_offs):[A-Za-z0-9_-]{1,80}|online_calendar|instagram)$/;
+const KEY_RE = /^(?:(?:late_payment|refund|dispute|online_link|online_invites|enquiry|waitlist|member|drop_offs):[A-Za-z0-9_-]{1,80}|online_calendar|instagram|corporate_followups)$/;
 const MAX_ITEMS = 100;
 /** The database's clock can be slightly ahead of the Worker's. */
 const CLOCK_SLACK_MS = 5 * 60_000;
@@ -231,27 +231,56 @@ export async function loadFailedRefunds(supabase: SupabaseClient): Promise<Faile
   });
 }
 
-// ---------- Corporate enquiries ----------
+// ---------- Corporate leads ----------
 
+/** A company that asked us for an event and hasn't had an answer. */
 export interface NewEnquiry {
   id: string;
   company: string;
-  team_size: number;
+  /** Null when an admin added the lead without it. */
+  team_size: number | null;
   preferred_month: string | null;
   venue: string;
   budget_band: string;
+  /** When they last asked: a second form from them counts as new. */
   created_at: string;
 }
 
 export async function loadNewEnquiries(supabase: SupabaseClient): Promise<NewEnquiry[]> {
   const { data, error } = await supabase
-    .from('corporate_enquiries')
-    .select('id, company, team_size, preferred_month, venue, budget_band, created_at')
+    .from('corporate_leads')
+    .select('id, company, team_size, preferred_month, venue, budget_band, enquired_at, created_at')
+    .eq('direction', 'inbound')
     .eq('status', 'new')
     .order('created_at', { ascending: false })
     .limit(100);
   if (error) throw new Error(error.message);
-  return (data ?? []) as NewEnquiry[];
+  return ((data ?? []) as Array<NewEnquiry & { enquired_at: string | null }>)
+    .map(({ enquired_at, ...lead }) => ({ ...lead, created_at: enquired_at ?? lead.created_at }));
+}
+
+export interface DueFollowUp {
+  id: string;
+  company: string;
+  next_follow_up_on: string;
+  /** When it became due: the start of that day, or when someone picked today. */
+  due_at: string;
+}
+
+/** Leads to chase today or earlier, longest overdue first. `todayIst` is a Bangalore date. */
+export async function loadDueFollowUps(supabase: SupabaseClient, todayIst: string): Promise<DueFollowUp[]> {
+  const { data, error } = await supabase
+    .from('corporate_leads')
+    .select('id, company, next_follow_up_on, follow_up_set_at')
+    .lte('next_follow_up_on', todayIst)
+    .order('next_follow_up_on', { ascending: true })
+    .limit(500);
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as Array<Omit<DueFollowUp, 'due_at'> & { follow_up_set_at: string | null }>)
+    .map(({ follow_up_set_at, ...lead }) => ({
+      ...lead,
+      due_at: newest([`${lead.next_follow_up_on}T00:00:00+05:30`, ...(follow_up_set_at ? [follow_up_set_at] : [])])!,
+    }));
 }
 
 // ---------- New Guild memberships ----------

@@ -7,9 +7,9 @@ import { NeedsYouFold, NeedsYouFoldItem, NeedsYouRow, type DismissControl } from
 import { StatusChip } from './StatusChip';
 import { SeatLatePayerSheet } from './SeatLatePayerSheet';
 import { RefundPaymentSheet, type RefundSheetTarget } from './RefundPaymentSheet';
-import { enquirySummary } from '@/lib/corporateEnquiry';
+import { enquirySummary, formatDay } from '@/lib/corporateLead';
 import { formatInr, formatPaise } from '@/lib/currency';
-import { formatShortIstDate } from '@/lib/guildPlan';
+import { formatShortIstDate, todayIstYmd } from '@/lib/guildPlan';
 import { timeAgo, waitingFor } from '@/lib/instagram';
 import { closeDismissedToast, firstNameOf, formatDayLabel, formatShortDate, latePayerName, listOf, paymentMethodLabel, uncheckedNames, useDismissNeeds } from '@/lib/needsYou';
 import { useSummary } from '@/lib/summary';
@@ -19,6 +19,7 @@ import type {
   Need,
   NeedsYouDropOffGroup,
   NeedsYouFailedRefund,
+  NeedsYouFollowUps,
   NeedsYouInstagramChats,
   NeedsYouLatePayment,
   NeedsYouMember,
@@ -51,6 +52,16 @@ function dropOffDetails(g: NeedsYouDropOffGroup): string {
     g.is_full ? 'Full now' : '',
     checkoutCount(g) ? `${checkoutCount(g)} reached checkout` : '',
   ].filter(Boolean).join(' · ');
+}
+
+const followUpsTitle = (f: NeedsYouFollowUps): string =>
+  (f.count === 1 ? `Follow up with ${f.companies[0]}` : `${f.count} corporate follow-ups are due`);
+
+function followUpsDetails(f: NeedsYouFollowUps): string {
+  const late = f.oldest_due && f.oldest_due < todayIstYmd() ? `${f.count > 1 ? 'Oldest was due' : 'It was due'} ${formatDay(f.oldest_due)}` : '';
+  if (f.count === 1) return late || 'Due today';
+  const more = f.count - f.companies.length;
+  return [more > 0 ? `${f.companies.join(', ')} and ${more} more` : listOf(f.companies), late].filter(Boolean).join(' · ');
 }
 
 const ticketPrice = (p: NeedsYouLatePayment): string => {
@@ -149,6 +160,7 @@ export function NeedsYouSection({
     disputes: disputesProp ?? (money ? needs?.disputes ?? [] : []),
     online: onlineProp ?? (scope === 'all' ? needs?.online_events ?? null : null),
     enquiries: scope === 'all' ? needs?.enquiries ?? [] : [],
+    followUps: scope === 'all' ? needs?.corporate_follow_ups ?? null : null,
     instagram: instagramProp ?? (people ? needs?.instagram_chats ?? null : null),
     waitlist: waitlistProp ?? (people ? needs?.waitlist_groups ?? [] : []),
     members: people ? needs?.new_members ?? [] : [],
@@ -164,13 +176,14 @@ export function NeedsYouSection({
   const calendarOff = calendar && !hidden(calendar) ? calendar : null;
   const onlineEvents = showing(all.online?.events ?? []);
   const enquiries = showing(all.enquiries);
+  const followUps = all.followUps && !hidden(all.followUps) ? all.followUps : null;
   const instagram = all.instagram && !hidden(all.instagram) ? all.instagram : null;
   const waitlistGroups = showing(all.waitlist);
   const members = showing(all.members);
   const dropOffGroups = showing(all.dropOffs);
 
   const total = latePayments.length + refunds.length + disputes.length + (calendarOff ? 1 : 0) + onlineEvents.length + enquiries.length
-    + (instagram ? 1 : 0) + waitlistGroups.length + (members.length > 0 ? 1 : 0) + (dropOffGroups.length > 0 ? 1 : 0);
+    + (followUps ? 1 : 0) + (instagram ? 1 : 0) + waitlistGroups.length + (members.length > 0 ? 1 : 0) + (dropOffGroups.length > 0 ? 1 : 0);
 
   const orangeFirstWaitlist = orangeFirstWaitlistProp ?? scope === 'people';
   const showRoomPrefix = showPrefixProp ?? scope === 'all';
@@ -204,7 +217,8 @@ export function NeedsYouSection({
       ...each(all.disputes, (d) => `${formatPaise(d.amount_paise)} chargeback, ${disputeSubject(d)}`),
       ...each(calendar ? [calendar] : [], () => 'Google Calendar isn’t connected'),
       ...each(all.online?.events ?? [], (e) => (e.problem === 'no_link' ? `No joining link, ${e.event_name}` : `Invites not going out, ${e.event_name}`)),
-      ...each(all.enquiries, (e) => `${e.company} enquiry`),
+      ...each(all.enquiries, (e) => `New lead, ${e.company}`),
+      ...each(all.followUps ? [all.followUps] : [], followUpsTitle),
       ...each(all.instagram ? [all.instagram] : [], (i) => count(i.count, 'Instagram chat')),
       ...each(all.waitlist, (g) => `Waitlist for ${g.event_name}`),
       ...together(all.members, (list) => (list.length === 1 ? memberTitle(list[0]) : `${list.length} Guild memberships`)),
@@ -437,20 +451,32 @@ export function NeedsYouSection({
             })}
 
             {enquiries.map((e) => {
-              const to = `/events/corporate/enquiries?enquiry=${encodeURIComponent(e.id)}`;
+              const to = `/events/corporate?lead=${encodeURIComponent(e.id)}`;
               return (
                 <NeedsYouRow
                   key={e.id}
                   needs
-                  label={label('Events', 'Enquiry', timeAgo(e.created_at))}
-                  title={`${e.company} wants an event for ${count(e.team_size, 'person', 'people')}`}
+                  label={label('Events', 'New lead', timeAgo(e.created_at))}
+                  title={`${e.company} wants an event${e.team_size ? ` for ${count(e.team_size, 'person', 'people')}` : ''}`}
                   text={enquirySummary(e)}
                   to={to}
-                  dismiss={control(`enquiry from ${e.company}`, [e])}
-                  actions={[<Button key="open" asChild variant="decision"><Link to={to}>Open enquiry</Link></Button>]}
+                  dismiss={control(`new lead from ${e.company}`, [e])}
+                  actions={[<Button key="open" asChild variant="decision"><Link to={to}>Open lead</Link></Button>]}
                 />
               );
             })}
+
+            {followUps && (
+              <NeedsYouRow
+                needs
+                label={label('Events', 'Corporate')}
+                title={followUpsTitle(followUps)}
+                text={followUpsDetails(followUps)}
+                to="/events/corporate"
+                dismiss={control('corporate follow-ups', [followUps])}
+                actions={[<Button key="open" asChild variant="decision"><Link to="/events/corporate">Open follow-ups</Link></Button>]}
+              />
+            )}
 
             {instagram && (
               <NeedsYouRow

@@ -388,7 +388,16 @@ describe('corporate enquiry emails', () => {
     expect(email.text).toContain('Came from: outreach-jan27');
     expect(email.text).toContain('Message:\nQuarterly offsite.');
     expect(email.text).toContain('https://wa.me/919845031207?text=Hi%20Priya');
-    expect(email.text).toContain('https://admin.boardgamecompany.in/events/corporate/enquiries');
+    expect(email.text).toContain('https://admin.boardgamecompany.in/events/corporate?lead=enq-1');
+    expect(email.text).not.toContain('You wrote to them');
+  });
+
+  it('says when we had written to them first', () => {
+    // 9:00 in Bangalore, still the day before in UTC-8.
+    const email = renderCorporateEnquiryAlertEmail({ to: ['a@example.com'], enquiry: { ...enquiry, wrote_at: '2027-01-05T03:30:00Z' } });
+    expect(email.text).toContain('You wrote to them on 5 Jan, so this is on the lead you already had.');
+    expect(renderCorporateEnquiryAckEmail({ to: 'p@acme.com', enquiry: { ...enquiry, wrote_at: '2027-01-05T03:30:00Z' }, deck_url: 'https://x.y' }).html)
+      .not.toContain('5 Jan');
   });
 
   it('says when there is no month, source or message', () => {

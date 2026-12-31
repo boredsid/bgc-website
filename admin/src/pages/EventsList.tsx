@@ -286,17 +286,10 @@ export default function EventsList() {
             </Link>
             <Link to="/events/corporate" className="fr-row fr-row-interactive">
               <div className="flex-1 min-w-0">
-                <div className="text-[17px] font-semibold">Corporate showcase</div>
-                <div className="text-[14px] text-[#5E574C]">Company events shown on the website</div>
+                <div className="text-[17px] font-semibold">Corporate</div>
+                <div className="text-[14px] text-[#5E574C]">Company leads, and past events on the website</div>
               </div>
-              <ChevronRight className="h-5 w-5 text-[#5E574C] shrink-0" />
-            </Link>
-            <Link to="/events/corporate/enquiries" className="fr-row fr-row-interactive">
-              <div className="flex-1 min-w-0">
-                <div className="text-[17px] font-semibold">Corporate enquiries</div>
-                <div className="text-[14px] text-[#5E574C]">Companies asking us to run an event</div>
-              </div>
-              {/* Dismissing one from Home turns this grey. The enquiry is still new. */}
+              {/* Dismissing one from Home turns this grey. The lead is still new. */}
               {newEnquiries.length > 0 && (
                 <StatusChip tone={newEnquiries.some((e) => !e.need?.dismissed) ? 'needs' : 'neutral'}>{newEnquiries.length} new</StatusChip>
               )}

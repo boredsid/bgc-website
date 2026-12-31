@@ -1,8 +1,14 @@
 // worker/src/corporate-enquiry.ts
 // POST /api/corporate-enquiry: the "Plan your event" form on /corporate.
-// Saves the enquiry, then (best effort) alerts the admins and thanks the
-// person who asked. The row is the record; a failed email never fails the form.
+// Saves it as a corporate lead, or adds it to the lead we already have for that
+// company, then (best effort) alerts the admins and thanks the person who
+// asked. The lead is the record; a failed email never fails the form.
+//
+// The reply is the same either way: someone filling in the form must not be
+// able to tell that their company was already on our list.
 import type { Env } from './index';
+import { companyDomain, leadDomains } from './corporate-leads';
+import { today } from './guild';
 import { getSupabase } from './supabase';
 import { sanitizeEmail, sanitizeName, sanitizePhone, sanitizeSource, jsonResponse } from './validation';
 import { sendCorporateEnquiryAckEmail, sendCorporateEnquiryAlertEmail } from './email';
@@ -56,6 +62,8 @@ export interface CorporateEnquiryRecord {
   budget_band: BudgetBand;
   message: string | null;
   source: string | null;
+  /** When we last wrote to this company, if they were already a lead. */
+  wrote_at: string | null;
 }
 
 function str(v: unknown): string {
@@ -155,10 +163,9 @@ export async function handleCorporateEnquiry(
   lastSeen.set(phone, now);
 
   const supabase = getSupabase(env);
-  const { data, error } = await supabase
-    .from('corporate_enquiries')
-    .insert({
-      name,
+  const { data, error } = await supabase.rpc('corporate_lead_from_form', {
+    p_form: {
+      contact_name: name,
       company,
       email,
       phone,
@@ -169,11 +176,15 @@ export async function handleCorporateEnquiry(
       message: message || null,
       source,
       user_agent: userAgent,
-    })
-    .select('id')
-    .single();
+      domains: leadDomains(null, email),
+    },
+    p_domain: companyDomain(email),
+    p_today: today(),
+  });
 
   if (error || !data) {
+    // Only the message: the rest of a database error can quote what they typed.
+    console.error('[corporate-enquiry] could not save', error?.message);
     // Let an immediate retry through rather than masking the failure as success.
     lastSeen.delete(phone);
     return jsonResponse(
@@ -194,6 +205,7 @@ export async function handleCorporateEnquiry(
     budget_band: budgetBand,
     message: message || null,
     source,
+    wrote_at: data.wrote_at ?? null,
   };
 
   ctx.waitUntil(
@@ -203,5 +215,5 @@ export async function handleCorporateEnquiry(
     ]),
   );
 
-  return jsonResponse({ ok: true, id: data.id });
+  return jsonResponse({ ok: true });
 }

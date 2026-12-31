@@ -1,4 +1,4 @@
-import type { EnquiryBudget, EnquiryVenue } from './corporateEnquiry';
+import type { LeadBudget, LeadVenue } from './corporateLead';
 
 export interface CustomQuestionOption {
   value: string;
@@ -1101,7 +1101,7 @@ export interface Need {
 }
 
 export type NeedCheck =
-  | 'late_payments' | 'refunds' | 'disputes' | 'online_events' | 'enquiries'
+  | 'late_payments' | 'refunds' | 'disputes' | 'online_events' | 'enquiries' | 'corporate_followups'
   | 'instagram' | 'waitlist' | 'memberships' | 'drop_offs';
 
 export interface NeedsYouFailedRefund {
@@ -1121,14 +1121,25 @@ export interface NeedsYouFailedRefund {
   need?: Need;
 }
 
+/** A company that asked us for an event and hasn't had an answer. */
 export interface NeedsYouEnquiry {
   id: string;
   company: string;
-  team_size: number;
+  team_size: number | null;
   preferred_month: string | null;
-  venue: EnquiryVenue;
-  budget_band: EnquiryBudget;
+  venue: LeadVenue;
+  budget_band: LeadBudget;
   created_at: string;
+  need?: Need;
+}
+
+/** Every corporate follow-up that has fallen due, in one callout. */
+export interface NeedsYouFollowUps {
+  /** Only those that fell due since this was last dismissed. */
+  count: number;
+  /** The first three, longest overdue first. */
+  companies: string[];
+  oldest_due: string | null;
   need?: Need;
 }
 
@@ -1288,6 +1299,7 @@ export interface AdminSummaryResponse {
     failed_refunds?: NeedsYouFailedRefund[];
     disputes: Array<RazorpayDisputeSummary & { need?: Need }>;
     enquiries?: NeedsYouEnquiry[];
+    corporate_follow_ups?: NeedsYouFollowUps | null;
     new_members?: NeedsYouMember[];
     waitlist_groups?: NeedsYouWaitlistGroup[];
     drop_off_groups: NeedsYouDropOffGroup[];

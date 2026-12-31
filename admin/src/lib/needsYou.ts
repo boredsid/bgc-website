@@ -47,14 +47,15 @@ const CHECK_NAMES: Record<NeedCheck, { room: 'money' | 'events' | 'people'; name
   refunds: { room: 'money', name: 'failed refunds' },
   disputes: { room: 'money', name: 'chargebacks' },
   online_events: { room: 'events', name: 'online events' },
-  enquiries: { room: 'events', name: 'enquiries' },
+  enquiries: { room: 'events', name: 'new corporate leads' },
+  corporate_followups: { room: 'events', name: 'corporate follow-ups' },
   instagram: { room: 'people', name: 'Instagram chats' },
   waitlist: { room: 'people', name: 'waitlists' },
   memberships: { room: 'people', name: 'new memberships' },
   drop_offs: { room: 'people', name: 'drop-offs' },
 };
 
-/** "Failed refunds and enquiries", or null when everything in this scope was checked. */
+/** "Failed refunds and waitlists", or null when everything in this scope was checked. */
 export function uncheckedNames(unchecked: NeedCheck[] | undefined, scope: 'all' | 'people' | 'money'): string | null {
   const names = (Object.keys(CHECK_NAMES) as NeedCheck[])
     .filter((c) => unchecked?.includes(c) && (scope === 'all' || CHECK_NAMES[c].room === scope))

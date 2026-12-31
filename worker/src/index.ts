@@ -103,7 +103,7 @@ import {
   handleDeleteCorporateEvent,
   handleUploadCorporateLogo,
 } from './admin/corporate-events';
-import { handleListCorporateEnquiries, handleUpdateCorporateEnquiry } from './admin/corporate-enquiries';
+import { handleCorporateLeads } from './admin/corporate-leads';
 import { handleInstagramAdmin } from './admin/instagram';
 import { handleQuizAdmin } from './admin/quizzes';
 import { handleQuizSocket } from './quiz/live';
@@ -719,13 +719,7 @@ export default {
           }
 
           if (!adminResponse) {
-            const enquiryMatch = url.pathname.match(/^\/api\/admin\/corporate-enquiries(?:\/([^/]+))?$/);
-            if (enquiryMatch) {
-              const enquiryId = enquiryMatch[1];
-              if (!enquiryId && request.method === 'GET') adminResponse = await handleListCorporateEnquiries(url, env);
-              else if (enquiryId && request.method === 'PATCH') adminResponse = await handleUpdateCorporateEnquiry(enquiryId, request, env);
-              else adminResponse = new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 });
-            }
+            adminResponse = await handleCorporateLeads(url, request, env, gate.admin.email);
           }
 
           if (!adminResponse) {

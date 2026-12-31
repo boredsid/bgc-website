@@ -21,9 +21,9 @@ import QuizBuilder from './pages/QuizBuilder';
 import QuizRoundEditor from './pages/QuizRoundEditor';
 import QuizResultsPage from './pages/QuizResultsPage';
 const QuizLive = lazy(() => import('./pages/QuizLive'));
-import Corporate from './pages/Corporate';
+import CorporateLeads from './pages/CorporateLeads';
+import CorporateShowcase from './pages/CorporateShowcase';
 import CalendarSettings from './pages/CalendarSettings';
-import CorporateEnquiries from './pages/CorporateEnquiries';
 import InstagramInbox from './pages/InstagramInbox';
 import InstagramAnswers from './pages/InstagramAnswers';
 import InstagramSettings from './pages/InstagramSettings';
@@ -95,8 +95,8 @@ function AdminRoutes() {
         <Route path="/events" element={<EventsList />} />
         <Route path="/events/new" element={<><EventsList /><EventDrawer mode="create" /></>} />
         <Route path="/events/past" element={<PastEventsList />} />
-        <Route path="/events/corporate" element={<Corporate />} />
-        <Route path="/events/corporate/enquiries" element={<CorporateEnquiries />} />
+        <Route path="/events/corporate" element={<CorporateLeads />} />
+        <Route path="/events/corporate/showcase" element={<CorporateShowcase />} />
         <Route path="/events/calendar" element={<CalendarSettings />} />
         <Route path="/events/tournaments" element={<TournamentsList />} />
         <Route path="/events/tournaments/new" element={<><TournamentsList /><CreateTournamentDrawer /></>} />
@@ -162,6 +162,7 @@ function AdminRoutes() {
         <Route path="/tournaments/new" element={<LegacyRedirect to="/events/tournaments/new" />} />
         <Route path="/tournaments/:id" element={<LegacyIdRedirect prefix="/events/tournaments" />} />
         <Route path="/corporate" element={<LegacyRedirect to="/events/corporate" />} />
+        <Route path="/events/corporate/enquiries" element={<LegacyRedirect to="/events/corporate" />} />
         <Route path="/waitlist" element={<LegacyRedirect to="/people/waitlist" />} />
         <Route path="/leads" element={<LegacyRedirect to="/people/drop-offs" />} />
         <Route path="/giveaways" element={<LegacyRedirect to="/people/giveaways" />} />

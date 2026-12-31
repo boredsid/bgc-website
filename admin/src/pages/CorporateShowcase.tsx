@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { fetchAdmin, ApiError, showApiError } from '@/lib/api';
 import type { CorporateEvent, CorporateEventCompany } from '@/lib/types';
@@ -9,7 +8,8 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { FormDrawer } from '@/components/FormDrawer';
-import { PageHeader, StatusChip } from '@/components/fr';
+import { StatusChip } from '@/components/fr';
+import { CorporateHeader } from '@/components/corporate/CorporateHeader';
 import { toast } from 'sonner';
 
 const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
@@ -39,7 +39,7 @@ function companiesOf(e: CorporateEvent): CorporateEventCompany[] {
   return [{ name: e.company_name, logo_url: e.logo_url }];
 }
 
-export default function Corporate() {
+export default function CorporateShowcase() {
   const [events, setEvents] = useState<CorporateEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -298,21 +298,13 @@ export default function Corporate() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        room="Events"
-        back={{ to: '/events', label: 'Events' }}
-        title="Corporate showcase"
+      <CorporateHeader
         subtitle="What boardgamecompany.in/corporate shows: one logo tile per company, no dates."
         actions={
-          <>
-            <Button asChild variant="outline">
-              <Link to="/events/corporate/enquiries">Enquiries</Link>
-            </Button>
-            <Button onClick={startCreate}>
-              <Plus className="h-4 w-4" />
-              Add a company event
-            </Button>
-          </>
+          <Button onClick={startCreate}>
+            <Plus className="h-4 w-4" />
+            Add a company event
+          </Button>
         }
       />
 

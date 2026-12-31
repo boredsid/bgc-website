@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SummaryProvider } from '@/lib/summary';
 import { dismissedBy, formatDayLabel, listOf, uncheckedNames } from '@/lib/needsYou';
 import type { Need } from '@/lib/types';
-import CorporateEnquiries from '@/pages/CorporateEnquiries';
 import Dashboard from '@/pages/Dashboard';
 import EventsList from '@/pages/EventsList';
 import { NeedsYouSection } from './NeedsYouSection';
@@ -17,7 +16,6 @@ let needs: any;
 let dismissed: Map<string, { by: string; at: string }>;
 let posts: Array<{ path: string; body: any }>;
 let failing: Set<string>;
-let enquiryList: any[];
 
 const need = (key: string, seen_at: string | null = ago(HOUR), state = ''): Need => ({ key, seen_at, state, dismissed: null });
 const summary = () => {
@@ -28,8 +26,8 @@ const summary = () => {
 
 beforeEach(() => {
   sessionStorage.clear();
-  needs = { late_payments: [], failed_refunds: [], disputes: [], enquiries: [], waitlist_groups: [], new_members: [], drop_off_groups: [], instagram_chats: null, online_events: null, unchecked: [] };
-  dismissed = new Map(); posts = []; failing = new Set(); enquiryList = [];
+  needs = { late_payments: [], failed_refunds: [], disputes: [], enquiries: [], corporate_follow_ups: null, waitlist_groups: [], new_members: [], drop_off_groups: [], instagram_chats: null, online_events: null, unchecked: [] };
+  dismissed = new Map(); posts = []; failing = new Set();
   Element.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url).replace(/^.*\/api\/admin\//, '');
@@ -39,7 +37,6 @@ beforeEach(() => {
     if (path === 'needs-you/dismiss') for (const i of body.items) dismissed.set(i.key, { by: 'asha@example.com', at: ago(0) });
     if (path === 'needs-you/restore') for (const k of body.keys) dismissed.delete(k);
     if (path === 'summary') return new Response(JSON.stringify(summary()));
-    if (path.startsWith('corporate-enquiries')) return new Response(JSON.stringify({ enquiries: enquiryList }));
     return new Response(JSON.stringify({ ok: true }));
   }));
 });
@@ -72,9 +69,9 @@ describe('dismissing', () => {
     open(<Dashboard />);
     await screen.findByText('Peepal Labs wants an event for 45 people');
     expect(screen.getByText('February 2027 · At their office · ₹1 – 2 lakh')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Open enquiry' })).toHaveAttribute('href', '/events/corporate/enquiries?enquiry=e1');
+    expect(screen.getByRole('link', { name: 'Open lead' })).toHaveAttribute('href', '/events/corporate?lead=e1');
 
-    fireEvent.click(button('Dismiss: enquiry from Peepal Labs'));
+    fireEvent.click(button('Dismiss: new lead from Peepal Labs'));
     expect(await screen.findByText('All clear. Nothing needs you right now.')).toBeInTheDocument();
     expect(await screen.findByText('Dismissed for everyone')).toBeInTheDocument();
     expect(posts).toEqual([{ path: 'needs-you/dismiss', body: { items: [{ key: 'enquiry:e1', seen_at: needs.enquiries[0].need.seen_at, state: '' }] } }]);
@@ -84,11 +81,32 @@ describe('dismissing', () => {
     await waitFor(() => expect(dismissed.size).toBe(0));
   });
 
+  it('folds every corporate follow-up into one row, and dismisses them together', async () => {
+    const day = (n: number) => new Date(Date.now() + 5.5 * HOUR + n * 24 * HOUR).toISOString().slice(0, 10);
+    needs.corporate_follow_ups = { count: 5, companies: ['Acme', 'Birch', 'Cedar'], oldest_due: day(-1), need: need('corporate_followups') };
+    needs.enquiries = [enquiry('e1', 'Kite', { team_size: null })];
+    open(<Dashboard />);
+    expect(await screen.findByText('5 corporate follow-ups are due')).toBeInTheDocument();
+    expect(screen.getByText(/^Acme, Birch, Cedar and 2 more · Oldest was due /)).toBeInTheDocument();
+    expect(screen.getByText('Kite wants an event')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open follow-ups' })).toHaveAttribute('href', '/events/corporate');
+
+    fireEvent.click(button('Dismiss: corporate follow-ups'));
+    await waitFor(() => expect(screen.queryByText('5 corporate follow-ups are due')).toBeNull());
+    expect(posts[0].body.items).toMatchObject([{ key: 'corporate_followups' }]);
+
+    needs.corporate_follow_ups = { count: 1, companies: ['Dash'], oldest_due: day(0), need: need('corporate_followups', ago(0)) };
+    dismissed.clear();
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(await screen.findByText('Follow up with Dash')).toBeInTheDocument();
+    expect(screen.getByText('Due today')).toBeInTheDocument();
+  });
+
   it('puts the callout back when the save fails', async () => {
     needs.enquiries = [enquiry('e1')];
     failing.add('needs-you/dismiss');
     open(<Dashboard />);
-    fireEvent.click(await screen.findByRole('button', { name: /^Dismiss: enquiry/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Dismiss: new lead/ }));
     expect(await screen.findByText('The server is down')).toBeInTheDocument();
     expect(screen.getByText('Peepal Labs wants an event for 45 people')).toBeInTheDocument();
     expect(screen.queryByText('Dismissed for everyone')).toBeNull();
@@ -103,7 +121,7 @@ describe('dismissing', () => {
     expect(await screen.findByText('Juniper Works wants an event for 45 people')).toBeInTheDocument();
     expect(screen.queryByText(/Peepal Labs/)).toBeNull();
 
-    fireEvent.click(button('Dismiss: enquiry from Juniper Works'));
+    fireEvent.click(button('Dismiss: new lead from Juniper Works'));
     await screen.findByText('Dismissed for everyone');
     fireEvent.click(button('3 dismissed'));
     await waitFor(() => expect(screen.queryByText('Dismissed for everyone')).toBeNull());
@@ -112,7 +130,7 @@ describe('dismissing', () => {
     fireEvent.click(sheet.getByRole('button', { name: 'Put back: 2 Guild memberships' }));
     await waitFor(() => expect(posts[1]).toEqual({ path: 'needs-you/restore', body: { keys: ['member:m1', 'member:m2'] } }));
     await waitFor(() => expect(sheet.queryByText('2 Guild memberships')).toBeNull());
-    expect(sheet.getByText('Peepal Labs enquiry')).toBeInTheDocument();
+    expect(sheet.getByText('New lead, Peepal Labs')).toBeInTheDocument();
   });
 
   it('asks before hiding money, and says what stays unsettled', async () => {
@@ -215,7 +233,7 @@ describe('when something doesn’t load', () => {
   it('names it instead of saying all clear, and tries again', async () => {
     needs.unchecked = ['refunds', 'enquiries'];
     open(<Dashboard />);
-    expect(await screen.findByText('Failed refunds and enquiries didn’t load')).toBeInTheDocument();
+    expect(await screen.findByText('Failed refunds and new corporate leads didn’t load')).toBeInTheDocument();
     expect(screen.queryByText(/All clear/)).toBeNull();
     needs.unchecked = [];
     fireEvent.click(button('Try again'));
@@ -245,23 +263,11 @@ describe('other pages', () => {
     needs.enquiries = [enquiry('e1')];
     open(<EventsList />);
     const chip = await screen.findByText('1 new');
-    expect(chip.closest('a')).toHaveAttribute('href', '/events/corporate/enquiries');
+    expect(chip.closest('a')).toHaveAttribute('href', '/events/corporate');
     expect(chip.className).toContain('#F47B20');
     dismissed.set('enquiry:e1', { by: 'a@b.c', at: ago(0) });
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     await waitFor(() => expect(screen.getByText('1 new').className).not.toContain('#F47B20'));
-  });
-
-  it('opens the enquiry Home was about, whichever list it is in', async () => {
-    const full = (id: string, company: string, status: string) => ({
-      ...enquiry(id, company), status, name: 'Someone', phone: '9845012345', email: 'x@example.com', message: null, source: null, admin_notes: null,
-    });
-    enquiryList = [full('e1', 'Peepal Labs', 'new'), full('e2', 'Juniper Works', 'lost')];
-    open(<CorporateEnquiries />, '/events/corporate/enquiries?enquiry=e2');
-    const heading = await screen.findByText('Juniper Works');
-    expect(heading.closest('article')!.className).toContain('ring-2');
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
-    expect(screen.queryByText('Peepal Labs')).toBeNull();
   });
 });
 

@@ -1,8 +1,8 @@
 // worker/src/corporate-enquiry-options.ts
 // Allowed answers for the /corporate enquiry form and their plain-English labels.
-// Hand-copied in src/components/CorporateEnquiryForm.tsx (site) and
-// admin/src/lib/corporateEnquiry.ts (admin); keep all three in sync with the
-// check constraints in supabase/migrations/043_corporate_enquiries.sql.
+// Hand-copied in src/lib/corporate-enquiry-options.ts (site) and
+// admin/src/lib/corporateLead.ts (admin); keep all three in sync with the
+// check constraints in supabase/migrations/055_corporate_leads.sql.
 
 export const VENUE_OPTIONS = ['our_office', 'offsite_venue', 'need_venue', 'not_sure'] as const;
 export type Venue = (typeof VENUE_OPTIONS)[number];
@@ -25,14 +25,10 @@ export const BUDGET_LABELS: Record<BudgetBand, string> = {
   not_sure: 'Not sure yet',
 };
 
-export const ENQUIRY_STATUSES = ['new', 'contacted', 'proposal_sent', 'won', 'lost', 'junk'] as const;
-export type EnquiryStatus = (typeof ENQUIRY_STATUSES)[number];
-
 export const TEAM_SIZE_MIN = 2;
 export const TEAM_SIZE_MAX = 2000;
 export const COMPANY_MAX = 120;
 export const MESSAGE_MAX = 2000;
-export const ADMIN_NOTES_MAX = 4000;
 // How far ahead someone can pick a month.
 export const MONTHS_AHEAD_MAX = 24;
 

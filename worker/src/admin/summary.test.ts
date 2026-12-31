@@ -88,6 +88,7 @@ function chainMock(result: { data?: any; count?: number | null; error?: any }) {
     gt: () => builder,
     gte: () => builder,
     lt: () => builder,
+    lte: () => builder,
     in: () => builder,
     is: () => builder,
     not: () => builder,

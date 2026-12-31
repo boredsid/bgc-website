@@ -7,14 +7,14 @@ import { releaseExpiredPaymentHolds } from '../payment-holds';
 import { eventDateIst, today as todayIst } from '../guild';
 import { listWaitingChats, summariseWaitingChats, type WaitingChat } from './instagram-inbox';
 import {
-  applyDismissal, disputeState, isNewSince, loadDismissals, loadFailedRefunds, loadNewEnquiries, loadNewMembers,
+  applyDismissal, disputeState, isNewSince, loadDismissals, loadDueFollowUps, loadFailedRefunds, loadNewEnquiries, loadNewMembers,
   newest, shortHash, type NeedKey,
 } from './needs-you';
 import { loadOnlineEventNeeds } from './online-needs';
 
 /** The parts of Needs you that can fail on their own. Admin names these in "Couldn't check". */
 export type NeedCheck =
-  | 'late_payments' | 'refunds' | 'disputes' | 'online_events' | 'enquiries'
+  | 'late_payments' | 'refunds' | 'disputes' | 'online_events' | 'enquiries' | 'corporate_followups'
   | 'instagram' | 'waitlist' | 'memberships' | 'drop_offs';
 
 function shortPlanName(plan: { name?: string | null } | null | undefined, tier: string | null | undefined): string {
@@ -186,6 +186,7 @@ export async function handleSummary(env: Env): Promise<Response> {
     waitingChats,
     failedRefunds,
     newEnquiries,
+    dueFollowUps,
     newMembers,
   ] = await Promise.all([
     supabase
@@ -244,6 +245,7 @@ export async function handleSummary(env: Env): Promise<Response> {
     check<WaitingChat[]>('instagram', listWaitingChats(supabase), []),
     check('refunds', loadFailedRefunds(supabase), []),
     check('enquiries', loadNewEnquiries(supabase), []),
+    check('corporate_followups', loadDueFollowUps(supabase, todayIst()), []),
     check('memberships', loadNewMembers(supabase, fourteenDaysAgoIso), []),
   ]);
 
@@ -487,6 +489,9 @@ export async function handleSummary(env: Env): Promise<Response> {
     ? { key: `online_link:${e.event_id}`, seen_at: null, state: eventDateIst(e.event_date) <= todayIst() ? 'today' : '' }
     : { key: `online_invites:${e.event_id}`, seen_at: null, state: shortHash(e.detail ?? '') }));
   const enquiryKeys = keyed(newEnquiries, (e) => ({ key: `enquiry:${e.id}`, seen_at: e.created_at, state: '' }));
+  const followUpsKey: NeedKey | null = dueFollowUps.length > 0
+    ? { key: 'corporate_followups', seen_at: newest(dueFollowUps.map((f) => f.due_at)), state: '' }
+    : null;
   const instagramKey: NeedKey | null = waitingChats.length > 0
     ? { key: 'instagram', seen_at: newest(waitingChats.map((c) => c.needs_human_since)), state: '' }
     : null;
@@ -503,6 +508,7 @@ export async function handleSummary(env: Env): Promise<Response> {
       .flatMap((list) => (list as Array<{ need: NeedKey }>).map((k) => k.need.key)),
     ...(calendarKey ? [calendarKey.key] : []),
     ...(instagramKey ? [instagramKey.key] : []),
+    ...(followUpsKey ? [followUpsKey.key] : []),
   ]);
   const needOf = (key: NeedKey) => applyDismissal(key, dismissals.get(key.key));
   const marked = <T extends object>(list: Array<{ item: T; need: NeedKey }>) =>
@@ -522,6 +528,10 @@ export async function handleSummary(env: Env): Promise<Response> {
     return { ...g, fresh_count: fresh.length, fresh_checkout_count: fresh.filter((l) => isCheckoutLeadStep(l.last_step)).length };
   });
   const calendarNeed = calendarKey && needOf(calendarKey);
+  const followUpsNeed = followUpsKey && needOf(followUpsKey);
+  const freshFollowUps = followUpsNeed?.dismissed
+    ? dueFollowUps
+    : dueFollowUps.filter((f) => isNewSince(f.due_at, dismissals.get('corporate_followups')));
   const instagramNeed = instagramKey && needOf(instagramKey);
   const freshChats = instagramNeed?.dismissed
     ? waitingChats
@@ -534,7 +544,9 @@ export async function handleSummary(env: Env): Promise<Response> {
     + (showing(needMembers) > 0 ? 1 : 0)
     + (showing(needDropOffs) > 0 ? 1 : 0)
     + (instagramNeed && !instagramNeed.dismissed ? 1 : 0);
-  const eventsOnlyCount = showing(needOnline) + (calendarNeed && !calendarNeed.dismissed ? 1 : 0) + showing(needEnquiries);
+  const eventsOnlyCount = showing(needOnline) + (calendarNeed && !calendarNeed.dismissed ? 1 : 0) + showing(needEnquiries)
+    // Every follow-up is one row: a round of emails can make dozens fall due on one day.
+    + (followUpsNeed && !followUpsNeed.dismissed ? 1 : 0);
 
   return jsonResponse({
     upcoming: upcomingCards,
@@ -550,6 +562,12 @@ export async function handleSummary(env: Env): Promise<Response> {
         calendar_disconnected: onlineNeeds.calendar_disconnected, calendar_need: calendarNeed, events: needOnline,
       },
       enquiries: needEnquiries,
+      corporate_follow_ups: followUpsNeed && {
+        count: freshFollowUps.length,
+        companies: freshFollowUps.slice(0, 3).map((f) => f.company),
+        oldest_due: freshFollowUps[0]?.next_follow_up_on ?? null,
+        need: followUpsNeed,
+      },
       instagram_chats: instagramChats,
       waitlist_groups: needWaitlist,
       new_members: needMembers,

@@ -162,6 +162,8 @@ export interface CorporateEnquiryEmailInfo {
   budget_band: BudgetBand;
   message: string | null;
   source: string | null;
+  /** When we last wrote to this company, if they were already a lead. */
+  wrote_at?: string | null;
 }
 
 export interface CorporateEnquiryAlertPayload {
@@ -672,7 +674,11 @@ export function renderDdSubmissionEmail(data: DdSubmissionEmailPayload): Rendere
 
 // --- Corporate enquiry (admin alert + thank-you to the enquirer) -----------
 
-const ADMIN_CORPORATE_ENQUIRIES_URL = 'https://admin.boardgamecompany.in/events/corporate/enquiries';
+const ADMIN_CORPORATE_LEAD_URL = 'https://admin.boardgamecompany.in/events/corporate?lead=';
+
+function formatDayMonth(iso: string): string {
+  return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
+}
 
 function formatPhoneTen(phone: string): string {
   return /^\d{10}$/.test(phone) ? phone.slice(0, 5) + ' ' + phone.slice(5) : phone;
@@ -690,6 +696,7 @@ export function renderCorporateEnquiryAlertEmail(payload: CorporateEnquiryAlertP
   const waUrl = 'https://wa.me/91' + e.phone + '?text=' + encodeURIComponent(waText);
   const lines = [
     'New corporate enquiry from boardgamecompany.in/corporate.',
+    ...(e.wrote_at ? ['You wrote to them on ' + formatDayMonth(e.wrote_at) + ', so this is on the lead you already had.'] : []),
     '',
     'Company: ' + e.company,
     'Contact: ' + e.name,
@@ -707,7 +714,7 @@ export function renderCorporateEnquiryAlertEmail(payload: CorporateEnquiryAlertP
     'WhatsApp them: ' + waUrl,
     'Or reply to this email to write to them directly.',
     '',
-    'Open in Admin: ' + ADMIN_CORPORATE_ENQUIRIES_URL,
+    'Open in Admin: ' + ADMIN_CORPORATE_LEAD_URL + e.id,
   );
   return {
     to: payload.to,

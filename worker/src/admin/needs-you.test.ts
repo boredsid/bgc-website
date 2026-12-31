@@ -181,6 +181,7 @@ describe('Needs you on Home', () => {
           gt: (c: string, v: any) => keep((r) => r[c] > v),
           gte: (c: string, v: any) => keep((r) => r[c] >= v),
           lt: (c: string, v: any) => keep((r) => r[c] < v),
+          lte: (c: string, v: any) => keep((r) => r[c] != null && r[c] <= v),
           delete: () => { mode = 'delete'; return q; },
           upsert: async (saved: any[]) => {
             tables[table] = [...(tables[table] ?? []).filter((r) => !saved.some((s) => s.item_key === r.item_key)), ...saved];
@@ -217,7 +218,7 @@ describe('Needs you on Home', () => {
     users: { name: 'Ishaan', phone: '9845099999' }, plan: { name: 'Adventurer', color: '#FFD166' }, ...extra,
   });
   const enquiry = (id: string, extra: object = {}) => ({
-    id, company: 'Peepal Labs', team_size: 45, preferred_month: '2027-02-01', venue: 'our_office', budget_band: '1l_2l',
+    id, direction: 'inbound', company: 'Peepal Labs', team_size: 45, preferred_month: '2027-02-01', venue: 'our_office', budget_band: '1l_2l',
     status: 'new', created_at: ago(2 * HOUR), ...extra,
   });
   const latePayment = (extra: object = {}) => ({
@@ -287,13 +288,44 @@ describe('Needs you on Home', () => {
   });
 
   it('shows each new enquiry in Events until its stage changes', async () => {
-    tables.corporate_enquiries = [enquiry('e1'), enquiry('e2'), enquiry('e3', { status: 'contacted' })];
+    tables.corporate_leads = [enquiry('e1'), enquiry('e2'), enquiry('e3', { status: 'contacted' })];
     const n = await needs();
     expect(n).toMatchObject({ total: 2, rooms: { events: 2, people: 0, money: 0 } });
     await dismiss(n.enquiries[0]);
     expect(await needs()).toMatchObject({ total: 1, rooms: { events: 1 } });
-    tables.corporate_enquiries[1].status = 'contacted';
+    tables.corporate_leads[1].status = 'contacted';
     expect(await needs()).toMatchObject({ total: 0, rooms: { events: 0 } });
+  });
+
+  it('leaves out companies we picked, and brings an enquiry back when they ask again', async () => {
+    tables.corporate_leads = [enquiry('e1'), enquiry('o1', { direction: 'outbound' })];
+    const n = await needs();
+    expect(n.enquiries.map((e: any) => e.id)).toEqual(['e1']);
+    await dismiss(n.enquiries[0]);
+    expect((await needs()).total).toBe(0);
+    tables.corporate_leads[0].enquired_at = ago(0);
+    expect((await needs()).total).toBe(1);
+  });
+
+  it('puts every corporate follow-up in one row, back when another falls due', async () => {
+    const day = (days: number) => new Date(Date.now() + 5.5 * HOUR + days * DAY).toISOString().slice(0, 10);
+    const due = (id: string, days: number, set = ago(20 * DAY)) => enquiry(id, {
+      company: `Company ${id}`, direction: 'outbound', status: 'contacted', next_follow_up_on: day(days), follow_up_set_at: set,
+    });
+    tables.corporate_leads = [due('b', 0), due('a', -2), due('c', 1), due('d', 5)];
+    let n = await needs();
+    expect(n).toMatchObject({ total: 1, rooms: { events: 1 }, corporate_follow_ups: { count: 2 } });
+    expect([...n.corporate_follow_ups.companies].sort()).toEqual(['Company a', 'Company b']);
+    await dismiss(n.corporate_follow_ups);
+    expect(await needs()).toMatchObject({ total: 0, corporate_follow_ups: { count: 2, need: { dismissed: { by: expect.any(String) } } } });
+
+    // Someone we wrote to fills in the form, so they are due today, after the dismissal.
+    tables.corporate_leads.push(due('e', 0, ago(-1000)));
+    n = await needs();
+    expect(n).toMatchObject({ total: 1, corporate_follow_ups: { count: 1, companies: ['Company e'], need: { dismissed: null } } });
+
+    tables.corporate_leads = [due('c', 1)];
+    expect((await needs()).corporate_follow_ups).toBeNull();
   });
 
   it('counts new memberships as one row, tells renewals apart, and leaves out ones we recorded', async () => {
@@ -384,7 +416,7 @@ describe('Needs you on Home', () => {
   });
 
   it('puts things back where they were', async () => {
-    tables.corporate_enquiries = [enquiry('e1')];
+    tables.corporate_leads = [enquiry('e1')];
     const [item] = (await needs()).enquiries;
     await dismiss(item);
     expect((await handleRestoreNeeds(post({ keys: [item.need.key] }), env)).status).toBe(200);
@@ -395,7 +427,7 @@ describe('Needs you on Home', () => {
     ['razorpay_payments', ['late_payments']],
     ['razorpay_refunds', ['refunds']],
     ['razorpay_disputes', ['disputes']],
-    ['corporate_enquiries', ['enquiries']],
+    ['corporate_leads', ['corporate_followups', 'enquiries']],
     ['instagram_threads', ['instagram']],
     ['leads', ['drop_offs', 'waitlist']],
     ['guild_path_members', ['memberships']],
@@ -407,7 +439,7 @@ describe('Needs you on Home', () => {
   });
 
   it('shows everything when the dismissals cannot be read', async () => {
-    tables.corporate_enquiries = [enquiry('e1')];
+    tables.corporate_leads = [enquiry('e1')];
     await dismiss((await needs()).enquiries[0]);
     broken = ['needs_you_dismissals'];
     expect(await needs()).toMatchObject({ total: 1, unchecked: [], enquiries: [{ need: { dismissed: null } }] });
