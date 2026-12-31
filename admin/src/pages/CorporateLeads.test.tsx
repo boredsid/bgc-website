@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { Toaster, toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CorporateLead } from '@/lib/corporateLead';
+import type { CorporateLead, LeadContact } from '@/lib/corporateLead';
 import { addDays } from '@/lib/corporateLead';
 import { todayIstYmd } from '@/lib/guildPlan';
 import CorporateLeads from './CorporateLeads';
@@ -13,8 +13,14 @@ let history: any[];
 let posts: Array<{ method: string; path: string; body: any }>;
 let failNext: string | null;
 
+const contact = (id: string, fields: Partial<LeadContact> = {}): LeadContact => ({
+  id, name: null, role: null, email: null, phone: null, is_main: false, created_at: '2027-01-01T00:00:00Z', ...fields,
+});
+const INBOX = contact('c-inbox', { email: 'hello@acme.com', role: 'Head of People', is_main: true });
+const ASHA = contact('c-asha', { name: 'Asha', phone: '9000000001', created_at: '2027-01-02T00:00:00Z' });
+
 const lead = (id: string, company: string, fields: Partial<CorporateLead> = {}): CorporateLead => ({
-  id, company, direction: 'outbound', channel: 'email', source: null, company_type: null, website: null, contact_name: null, contact_role: null,
+  id, company, direction: 'outbound', channel: 'email', source: null, company_type: null, website: null, contacts: [], contact_name: null, contact_role: null,
   email: null, phone: null, team_size: null, preferred_month: null, venue: 'not_sure', budget_band: 'not_sure', message: null, why_now: null,
   mention: null, research_url: null, status: 'new', closed_reason: null, amount_inr: null, event_date: null, next_follow_up_on: null,
   last_contacted_at: null, replied_at: null, unanswered_count: 0, enquired_at: null, created_by: null,
@@ -23,8 +29,10 @@ const lead = (id: string, company: string, fields: Partial<CorporateLead> = {}):
 
 beforeEach(() => {
   posts = []; history = []; failNext = null;
+  // jsdom has none, and a checkbox inside a form asks for one.
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   leads = [
-    lead('n1', 'Kite Labs', { direction: 'inbound', channel: 'website', team_size: 45, phone: '9845031207', email: 'priya@kite.in', contact_name: 'Priya Rao', enquired_at: new Date().toISOString() }),
+    lead('n1', 'Kite Labs', { direction: 'inbound', channel: 'website', team_size: 45, contacts: [contact('c-priya', { name: 'Priya Rao', phone: '9845031207', email: 'priya@kite.in', is_main: true })], enquired_at: new Date().toISOString() }),
     lead('d1', 'Acme', { status: 'contacted', next_follow_up_on: TODAY, last_contacted_at: '2027-01-05T03:30:00Z', unanswered_count: 1 }),
     lead('d2', 'Birch', { status: 'contacted', next_follow_up_on: addDays(TODAY, -2), last_contacted_at: '2027-01-05T03:30:00Z', unanswered_count: 3 }),
     lead('o1', 'Cedar', { why_now: 'Raised in November.' }),
@@ -38,13 +46,21 @@ beforeEach(() => {
       const found = leads.find((l) => `/${l.id}` === path);
       return found ? reply({ lead: found, history }) : reply({ error: 'That lead no longer exists.' }, 404);
     }
-    const body = JSON.parse(init.body as string);
+    const body = init.body ? JSON.parse(init.body as string) : null;
     posts.push({ method: init.method, path, body });
     if (failNext) { const error = failNext; failNext = null; return reply({ error }, 500); }
     const change = (ids: string[], fields: Partial<CorporateLead>) => {
       leads = leads.map((l) => (ids.includes(l.id) ? { ...l, ...fields, updated_at: new Date().toISOString() } : l));
       return leads.filter((l) => ids.includes(l.id));
     };
+    const people = path.match(/^\/([^/]+)\/contacts(?:\/(.+))?$/);
+    if (people) {
+      const [, id, contactId = body?.id] = people;
+      const had = leads.find((l) => l.id === id)!.contacts;
+      const rest = had.filter((c) => c.id !== contactId).map((c) => ({ ...c, is_main: c.is_main && !body?.is_main }));
+      const contacts = body ? [...rest, contact(contactId, { ...had.find((c) => c.id === contactId), ...body, id: contactId })] : rest;
+      return reply({ lead: change([id], { contacts: contacts.sort((a, b) => Number(b.is_main) - Number(a.is_main)) })[0] });
+    }
     if (path === '/log') {
       const status = ({ wrote: 'contacted', replied: 'talking', proposal: 'proposal_sent', booked: 'won', closed: 'lost', junk: 'junk', reopened: 'new' } as any)[body.kind];
       return reply({ leads: change(body.lead_ids, { ...(status ? { status } : {}), next_follow_up_on: body.follow_up_on ?? null, closed_reason: body.reason ?? null }) });
@@ -179,8 +195,8 @@ describe('one lead', () => {
     ];
     open('/events/corporate?lead=n1');
     const panel = await sheet('Kite Labs');
-    expect(panel.getByRole('link', { name: 'WhatsApp' })).toHaveAttribute('href', expect.stringContaining('wa.me/919845031207?text=Hi%20Priya'));
-    expect(panel.getByRole('link', { name: 'Email' })).toHaveAttribute('href', expect.stringMatching(/^mailto:priya@kite\.in/));
+    expect(panel.getByRole('link', { name: 'WhatsApp Priya Rao' })).toHaveAttribute('href', expect.stringContaining('wa.me/919845031207?text=Hi%20Priya'));
+    expect(panel.getByRole('link', { name: 'Email Priya Rao' })).toHaveAttribute('href', expect.stringMatching(/^mailto:priya@kite\.in/));
     expect(await panel.findByText('Offsite night')).toBeInTheDocument();
     expect(panel.getByText('The contact before was Front desk.')).toBeInTheDocument();
     // Only the last thing logged can be taken back, and never the form itself.
@@ -218,6 +234,178 @@ describe('one lead', () => {
   });
 });
 
+describe('people at a company', () => {
+  const sheet = async (name: string) => within(await screen.findByRole('dialog', { name }));
+  const type = (form: ReturnType<typeof within>, label: string, value: string) => fireEvent.change(form.getByLabelText(label), { target: { value } });
+  const cards = (panel: ReturnType<typeof within>) => within(panel.getByRole('list', { name: 'Contacts' })).getAllByRole('listitem').map((li) => li.querySelector('p')!.textContent);
+  const acme = (contacts: LeadContact[], fields: Partial<CorporateLead> = {}) => {
+    leads = [lead('d1', 'Acme', { status: 'contacted', next_follow_up_on: TODAY, unanswered_count: 1, last_contacted_at: '2027-01-05T03:30:00Z', contacts, ...fields })];
+    open('/events/corporate?lead=d1');
+    return sheet('Acme');
+  };
+
+  it('shows everyone, with their own buttons and what was logged with them', async () => {
+    history = [{ id: 'h1', action_id: 'a1', kind: 'wrote', channel: 'email', body: null, details: { contact: { id: 'c-inbox', name: 'hello@acme.com' } }, happened_at: '2027-01-05T06:30:00Z', created_by: null, created_at: '' }];
+    const panel = await acme([INBOX, ASHA]);
+    expect(cards(panel)).toEqual(['hello@acme.comMain', 'Asha']);
+    expect(panel.getByText('Look for: Head of People')).toBeInTheDocument();
+    expect(await panel.findByText('We wrote to hello@acme.com · Email')).toBeInTheDocument();
+    expect(panel.getByText('Wrote 5 Jan', { selector: 'li p' })).toBeInTheDocument();
+    expect(panel.getByRole('link', { name: 'WhatsApp Asha' })).toHaveAttribute('href', expect.stringContaining('wa.me/919000000001?text=Hi%20Asha'));
+    expect(panel.getByRole('link', { name: 'Email hello@acme.com' })).toBeInTheDocument();
+    expect(panel.queryByRole('link', { name: 'Email Asha' })).toBeNull();
+  });
+
+  it('says where to look when there is nobody', async () => {
+    expect((await acme([])).getByText('No phone or email yet. Try LinkedIn or the form on their website.')).toBeInTheDocument();
+  });
+
+  it('adds someone, and suggests a named person over an inbox as the main contact', async () => {
+    const panel = await acme([INBOX]);
+    expect(cards(panel)).toEqual(['hello@acme.com']); // no Main chip on the only one
+    fireEvent.click(panel.getByRole('button', { name: 'Add contact' }));
+    const form = await sheet('Add a contact');
+    fireEvent.click(form.getByRole('button', { name: 'Add contact' }));
+    expect(form.getByText('Enter a name, role, phone or email.')).toBeInTheDocument();
+    expect(form.getByRole('checkbox', { name: 'Main contact' })).not.toBeChecked();
+    type(form, 'Name', 'Priya Rao');
+    expect(form.getByRole('checkbox', { name: 'Main contact' })).toBeChecked();
+    fireEvent.click(form.getByRole('button', { name: 'Add contact' }));
+    await waitFor(() => expect(cards(panel)).toEqual(['Priya RaoMain', 'hello@acme.com']));
+    expect(posts).toMatchObject([{ method: 'POST', path: '/d1/contacts', body: { name: 'Priya Rao', role: '', phone: '', email: '', is_main: true } }]);
+    expect(posts[0].body.id).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('leaves the main contact alone when told to', async () => {
+    const panel = await acme([INBOX]);
+    fireEvent.click(panel.getByRole('button', { name: 'Add contact' }));
+    const form = await sheet('Add a contact');
+    type(form, 'Name', 'Priya');
+    fireEvent.click(form.getByRole('checkbox', { name: 'Main contact' }));
+    type(form, 'Name', 'Priya Rao');
+    fireEvent.click(form.getByRole('button', { name: 'Add contact' }));
+    await waitFor(() => expect(posts[0].body).toMatchObject({ name: 'Priya Rao', is_main: false }));
+  });
+
+  it('edits someone and makes them the main contact', async () => {
+    const panel = await acme([INBOX, ASHA]);
+    fireEvent.click(panel.getByRole('button', { name: 'Edit Asha' }));
+    const form = await sheet('Edit Asha');
+    expect(form.getByLabelText('Phone')).toHaveValue('9000000001');
+    type(form, 'Role', 'Founder');
+    fireEvent.click(form.getByRole('checkbox', { name: 'Main contact' }));
+    fireEvent.click(form.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(cards(panel)).toEqual(['AshaMain', 'hello@acme.com']));
+    expect(posts).toMatchObject([{ method: 'PATCH', path: '/d1/contacts/c-asha', body: { name: 'Asha', role: 'Founder', phone: '9000000001', is_main: true } }]);
+  });
+
+  it('keeps one main contact at all times', async () => {
+    const panel = await acme([INBOX, ASHA]);
+    fireEvent.click(panel.getByRole('button', { name: 'Edit hello@acme.com' }));
+    const form = await sheet('Edit hello@acme.com');
+    expect(form.getByRole('checkbox', { name: 'Main contact' })).toBeDisabled();
+    expect(form.getByText('To change this, edit someone else and make them the main contact.')).toBeInTheDocument();
+  });
+
+  it('asks before removing someone, and says who takes over', async () => {
+    const panel = await acme([INBOX, ASHA]);
+    fireEvent.click(panel.getByRole('button', { name: 'Edit hello@acme.com' }));
+    fireEvent.click((await sheet('Edit hello@acme.com')).getByRole('button', { name: 'Remove' }));
+    const ask = await sheet('Remove hello@acme.com?');
+    expect(ask.getByText('Their details are deleted from Acme. What was logged with them stays in the history. Asha becomes the main contact.')).toBeInTheDocument();
+    expect(posts).toEqual([]);
+    fireEvent.click(ask.getByRole('button', { name: 'Remove contact' }));
+    await waitFor(() => expect(cards(panel)).toEqual(['Asha']));
+    expect(posts).toMatchObject([{ method: 'DELETE', path: '/d1/contacts/c-inbox' }]);
+  });
+
+  it('keeps what was typed when a contact doesn’t save', async () => {
+    const panel = await acme([INBOX]);
+    failNext = 'This lead already has a contact with that email.';
+    fireEvent.click(panel.getByRole('button', { name: 'Add contact' }));
+    const form = await sheet('Add a contact');
+    type(form, 'Email', 'hello@acme.com');
+    fireEvent.click(form.getByRole('button', { name: 'Add contact' }));
+    expect(await form.findByText('This lead already has a contact with that email.')).toBeInTheDocument();
+    expect(form.getByLabelText('Email')).toHaveValue('hello@acme.com');
+  });
+
+  it('asks who a message was to only when there is a choice', async () => {
+    const panel = await acme([INBOX, ASHA]);
+    fireEvent.click(panel.getByRole('button', { name: 'We wrote to them' }));
+    const box = await sheet('We wrote to them');
+    expect(box.getByRole('radio', { name: 'hello@acme.com' })).toBeChecked();
+    expect(box.getByRole('radio', { name: 'Email' })).toBeChecked();
+    expect(box.queryByRole('radio', { name: 'Someone new' })).toBeNull();
+    fireEvent.click(box.getByRole('radio', { name: 'Asha' }));
+    // Asha has a phone and no email.
+    expect(box.getByRole('radio', { name: 'WhatsApp' })).toBeChecked();
+    fireEvent.click(box.getByRole('button', { name: 'Log it' }));
+    await waitFor(() => expect(posts).toMatchObject([{ path: '/log', body: { kind: 'wrote', channel: 'whatsapp', contact_id: 'c-asha' } }]));
+  });
+
+  it('doesn’t ask with one contact, or for a note', async () => {
+    const panel = await acme([INBOX]);
+    fireEvent.click(panel.getByRole('button', { name: 'We wrote to them' }));
+    const box = await sheet('We wrote to them');
+    expect(box.queryByRole('radiogroup', { name: 'Who?' })).toBeNull();
+    fireEvent.click(box.getByRole('button', { name: 'Log it' }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0].body).not.toHaveProperty('contact_id');
+    fireEvent.click(panel.getByRole('button', { name: 'Add a note' }));
+    expect((await sheet('Add a note')).queryByRole('radiogroup')).toBeNull();
+  });
+
+  it('saves someone new together with their reply, and only once if it has to be tried again', async () => {
+    const panel = await acme([INBOX]);
+    fireEvent.click(panel.getByRole('button', { name: 'They replied' }));
+    const box = await sheet('They replied');
+    expect(box.getByRole('radio', { name: 'hello@acme.com' })).toBeChecked();
+    fireEvent.click(box.getByRole('radio', { name: 'Someone new' }));
+    fireEvent.click(box.getByRole('button', { name: 'Log it' }));
+    expect(box.getByRole('alert')).toHaveTextContent('Enter their name, phone or email.');
+    type(box, 'Name', 'Priya Rao');
+    expect(box.getByRole('checkbox', { name: 'Main contact' })).toBeChecked();
+    // The contact saves; the reply doesn't, the first time.
+    const real = fetch;
+    let refuse = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (refuse && String(url).endsWith('/log')) { refuse = false; return new Response(JSON.stringify({ error: 'The server is down' }), { status: 500 }); }
+      return real(url, init);
+    }));
+    fireEvent.click(box.getByRole('button', { name: 'Log it' }));
+    expect(await screen.findByText('The server is down')).toBeInTheDocument();
+    expect(box.getByLabelText('Name')).toHaveValue('Priya Rao');
+    fireEvent.click(box.getByRole('button', { name: 'Log it' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'They replied' })).toBeNull());
+    expect(posts.map((p) => p.path)).toEqual(['/d1/contacts', '/d1/contacts', '/log']);
+    expect(posts[1].body).toEqual(posts[0].body);
+    expect(posts[2].body).toMatchObject({ kind: 'replied', contact_id: posts[0].body.id });
+    expect(cards(panel)).toEqual(['Priya RaoMain', 'hello@acme.com']);
+  });
+
+  it('can log a reply without knowing who it was', async () => {
+    const panel = await acme([]);
+    fireEvent.click(panel.getByRole('button', { name: 'They replied' }));
+    const box = await sheet('They replied');
+    expect(box.getByRole('radio', { name: 'Not sure' })).toBeChecked();
+    fireEvent.click(box.getByRole('button', { name: 'Log it' }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0].body).not.toHaveProperty('contact_id');
+  });
+
+  it('says when the form came from someone new, and what it changed', async () => {
+    const form = (id: string, details: object) => ({ id, action_id: id, kind: 'enquiry', channel: 'website', body: null, details: { form: {}, ...details }, happened_at: '2027-01-05T06:30:00Z', created_by: null, created_at: '' });
+    history = [
+      form('h2', { contact: { id: 'x', name: 'Priya Rao' }, contact_added: true }),
+      form('h1', { contact: { id: 'x', name: 'Priya Rao' }, previous_contact: { name: 'P. Rao', email: 'p@gmail.com' } }),
+    ];
+    const panel = await acme([INBOX]);
+    expect(await panel.findByText('Someone new, added to the contacts.')).toBeInTheDocument();
+    expect(panel.getByText('We had them as P. Rao, p@gmail.com.')).toBeInTheDocument();
+  });
+});
+
 describe('adding one', () => {
   it('needs only the company, and opens it once saved', async () => {
     open();
@@ -228,8 +416,10 @@ describe('adding one', () => {
     expect(await form.findByText('Enter the company name.')).toBeInTheDocument();
     fireEvent.click(form.getByRole('radio', { name: 'We’re contacting them' }));
     fireEvent.change(form.getByLabelText('Company'), { target: { value: 'Topaz' } });
+    fireEvent.change(form.getByLabelText('Contact’s name'), { target: { value: 'Tara' } });
     fireEvent.click(form.getByRole('button', { name: 'Add lead' }));
     expect(await screen.findByRole('dialog', { name: 'Topaz' })).toBeInTheDocument();
+    expect(posts[0].body).toMatchObject({ contact_name: 'Tara', contact_role: '', email: '', phone: '' });
     expect(posts[0]).toMatchObject({ method: 'POST', path: '', body: { company: 'Topaz', direction: 'outbound', channel: 'email', company_type: null, preferred_month: null } });
     expect(posts[0].body.id).toMatch(/^[0-9a-f-]{36}$/);
   });
@@ -250,9 +440,13 @@ describe('adding one', () => {
     open('/events/corporate?lead=d1');
     fireEvent.click(within(await screen.findByRole('dialog', { name: 'Acme' })).getByRole('button', { name: 'Edit details' }));
     const form = within(await screen.findByRole('dialog', { name: 'Edit Acme' }));
+    // People are edited one by one on the lead.
+    expect(form.queryByLabelText('Contact’s name')).toBeNull();
+    expect(form.queryByLabelText('Phone')).toBeNull();
     fireEvent.change(form.getByLabelText('Website'), { target: { value: 'acme.com' } });
     fireEvent.click(form.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(posts[0]).toMatchObject({ method: 'PATCH', path: '/d1', body: { website: 'acme.com' } }));
+    for (const field of ['contact_name', 'contact_role', 'email', 'phone']) expect(posts[0].body).not.toHaveProperty(field);
     expect(posts[0].body).not.toHaveProperty('status');
     expect(posts[0].body).not.toHaveProperty('next_follow_up_on');
   });

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { toast } from 'sonner';
+import type { ContactValues } from './ContactFields';
 import { fetchAdmin, showApiError } from '@/lib/api';
 import { followUpText, REASON_LABELS, type ClosedReason, type CorporateLead, type LeadChannel, type LogKind } from '@/lib/corporateLead';
 
@@ -12,7 +13,12 @@ export interface LogFields {
   amount_inr?: number | null;
   event_date?: string | null;
   reason?: ClosedReason | null;
+  /** Who it was with. Left out, the main contact. */
+  contact_id?: string;
 }
+
+/** Someone we don't have yet, to add before logging what they said. */
+export type NewContact = { id: string } & ContactValues;
 
 function doneText(kind: LogKind, leads: CorporateLead[], fields: LogFields): string {
   const [first] = leads;
@@ -30,6 +36,13 @@ function doneText(kind: LogKind, leads: CorporateLead[], fields: LogFields): str
     case 'note': return `Note saved for ${who}.`;
     case 'follow_up': return `Date changed for ${who}.${next}`;
   }
+}
+
+export async function addContact(leadId: string, contact: NewContact): Promise<CorporateLead> {
+  const { lead } = await fetchAdmin<{ lead: CorporateLead }>(`/api/admin/corporate-leads/${leadId}/contacts`, {
+    method: 'POST', body: JSON.stringify(contact),
+  });
+  return lead;
 }
 
 /** Logging and undoing. `onLeads` gets the leads as they now stand. */
@@ -50,10 +63,14 @@ export function useLeadActions(onLeads: (leads: CorporateLead[]) => void) {
     }
   }
 
-  /** `actionId` stays the same when a failed save is tried again, so it can't be logged twice. */
-  async function log(ids: string[], fields: LogFields, actionId: string = crypto.randomUUID()): Promise<boolean> {
+  /**
+   * `actionId` and the new contact's id stay the same when a failed save is tried
+   * again, so neither can be saved twice.
+   */
+  async function log(ids: string[], fields: LogFields, actionId: string = crypto.randomUUID(), newContact?: NewContact): Promise<boolean> {
     setSaving(true);
     try {
+      if (newContact) onLeads([await addContact(ids[0], newContact)]);
       const { leads } = await fetchAdmin<{ leads: CorporateLead[] }>('/api/admin/corporate-leads/log', {
         method: 'POST', body: JSON.stringify({ action_id: actionId, lead_ids: ids, ...fields }),
       });

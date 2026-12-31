@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { ExternalLink, Mail, MessageCircle, Phone, X } from 'lucide-react';
+import { ExternalLink, Plus, X } from 'lucide-react';
 import { StatusChip } from '@/components/fr';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { ApiError, fetchAdmin } from '@/lib/api';
 import {
   BUDGET_LABELS, CHANNEL_LABELS, COMPANY_TYPE_LABELS, dayOf, DIRECTION_LABELS, followUpText, formatDay, formatPreferredMonth,
-  historyTitle, isDue, lastWord, leadMailto, leadWhatsappMessage, stageOf, suggestClosing, VENUE_FOR_US,
-  type CorporateLead, type LeadHistoryEntry,
+  historyTitle, isDue, lastWord, stageOf, suggestClosing, VENUE_FOR_US,
+  type CorporateLead, type LeadContact, type LeadHistoryEntry,
 } from '@/lib/corporateLead';
 import { formatInr } from '@/lib/currency';
 import { dismissedBy } from '@/lib/needsYou';
 import { useRevalidate } from '@/lib/revalidate';
 import { cn } from '@/lib/utils';
-import { formatPhoneDisplay, telHref, whatsappDirectUrl } from '@/lib/whatsapp';
+import { formatPhoneDisplay } from '@/lib/whatsapp';
 import { useWhoAmI } from '@/lib/whoami';
+import { LeadContacts } from './LeadContacts';
 import type { AskedKind } from './LogLeadDialog';
 import type { LogFields } from './useLeadActions';
 
@@ -43,7 +44,7 @@ const Facts = ({ children }: { children: ReactNode }) => (
   <dl className="grid grid-cols-[92px_1fr] gap-x-3 gap-y-1.5 text-[15px]">{children}</dl>
 );
 
-/** What an entry adds under its title: the form, a note, or who the contact was before. */
+/** What an entry adds under its title: the form, a note, or what the form changed about the contact. */
 function EntryBody({ entry }: { entry: LeadHistoryEntry }) {
   const f = entry.details.form;
   const was = entry.details.previous_contact;
@@ -58,7 +59,9 @@ function EntryBody({ entry }: { entry: LeadHistoryEntry }) {
     <>
       {lines.map((l) => <p key={l} className="text-[14px] text-[#5E574C]">{l}</p>)}
       {(f?.message || entry.body) && <p className="text-[15px] text-[#1A1A1A] whitespace-pre-wrap [overflow-wrap:anywhere]">{f?.message || entry.body}</p>}
-      {before && <p className="text-[14px] text-[#5E574C]">The contact before was {before}.</p>}
+      {entry.details.contact_added && <p className="text-[14px] text-[#5E574C]">Someone new, added to the contacts.</p>}
+      {/* Until 056 a form replaced whoever was there, so it may have been someone else. */}
+      {before && <p className="text-[14px] text-[#5E574C]">{entry.details.contact ? 'We had them as' : 'The contact before was'} {before}.</p>}
     </>
   );
 }
@@ -75,10 +78,12 @@ interface Props {
   onLog: (lead: CorporateLead, fields: LogFields) => void;
   onUndo: (actionId: string, lead: CorporateLead) => void;
   onEdit: (lead: CorporateLead) => void;
+  /** Null to add someone. */
+  onContact: (lead: CorporateLead, contact: LeadContact | null) => void;
 }
 
 /** Everything about one lead, with what you can do next at the top. */
-export function LeadSheet({ leadId, known, others, saving, onClose, onOpen, onAsk, onLog, onUndo, onEdit }: Props) {
+export function LeadSheet({ leadId, known, others, saving, onClose, onOpen, onAsk, onLog, onUndo, onEdit, onContact }: Props) {
   const me = useWhoAmI()?.email;
   const [loaded, setLoaded] = useState<{ lead: CorporateLead; history: LeadHistoryEntry[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -187,28 +192,11 @@ export function LeadSheet({ leadId, known, others, saving, onClose, onOpen, onAs
                 )}
               </div>
 
-              <Block title="Contact" action={<Button type="button" size="sm" variant="outline" onClick={() => onEdit(lead)}>Edit details</Button>}>
-                {(lead.phone || lead.email) && (
-                  <div className="flex flex-wrap gap-2">
-                    {lead.phone && (
-                      <>
-                        <Button asChild variant="outline"><a href={whatsappDirectUrl(lead.phone, leadWhatsappMessage(lead))} target="_blank" rel="noopener noreferrer"><MessageCircle />WhatsApp</a></Button>
-                        <Button asChild variant="outline"><a href={telHref(lead.phone)}><Phone />Call</a></Button>
-                      </>
-                    )}
-                    {lead.email && <Button asChild variant="outline"><a href={leadMailto(lead)}><Mail />Email</a></Button>}
-                  </div>
-                )}
-                <Facts>
-                  <Fact label="Name">{lead.contact_name ?? 'Not known yet'}{lead.contact_role && (lead.contact_name ? `, ${lead.contact_role}` : ` (look for: ${lead.contact_role})`)}</Fact>
-                  {lead.phone && <Fact label="Phone">{formatPhoneDisplay(lead.phone)}</Fact>}
-                  {lead.email && <Fact label="Email">{lead.email}</Fact>}
-                  {lead.website && <Fact label="Website"><a className="underline underline-offset-2" href={lead.website} target="_blank" rel="noopener noreferrer">{lead.website.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}</a></Fact>}
-                </Facts>
-                {!lead.phone && !lead.email && <p className="text-[15px] text-[#5E574C]">No phone or email yet. Try LinkedIn or the form on their website.</p>}
+              <Block title="Contacts" action={<Button type="button" size="sm" variant="outline" onClick={() => onContact(lead, null)}><Plus />Add contact</Button>}>
+                <LeadContacts lead={lead} history={history} onEdit={(contact) => onContact(lead, contact)} />
               </Block>
 
-              <Block title="What they want">
+              <Block title="What they want" action={<Button type="button" size="sm" variant="outline" onClick={() => onEdit(lead)}>Edit details</Button>}>
                 <Facts>
                   <Fact label="People">{lead.team_size ?? 'Not known yet'}</Fact>
                   <Fact label="When">{formatPreferredMonth(lead.preferred_month)}</Fact>
@@ -222,6 +210,7 @@ export function LeadSheet({ leadId, known, others, saving, onClose, onOpen, onAs
               <Block title="About this lead">
                 <Facts>
                   <Fact label="Started by">{lead.direction === 'inbound' ? 'Them' : 'Us'} · {CHANNEL_LABELS[lead.channel]}</Fact>
+                  {lead.website && <Fact label="Website"><a className="underline underline-offset-2" href={lead.website} target="_blank" rel="noopener noreferrer">{lead.website.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}</a></Fact>}
                   {lead.company_type && <Fact label="Type">{COMPANY_TYPE_LABELS[lead.company_type]}</Fact>}
                   {lead.source && <Fact label={lead.direction === 'inbound' ? 'Came from' : 'Campaign'}>{lead.source}</Fact>}
                   {lead.past_client && <Fact label="Past events">{lead.past_client.events}, last on {formatDay(lead.past_client.last_event_date)}</Fact>}

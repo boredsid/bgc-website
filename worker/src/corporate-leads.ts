@@ -33,7 +33,7 @@ export function companyDomain(address: string | null | undefined): string | null
   return isShared(host) ? null : host;
 }
 
-/** Every domain that means this company. A site and its email address can differ. */
-export function leadDomains(website: string | null | undefined, email: string | null | undefined): string[] {
-  return [...new Set([companyDomain(website), companyDomain(email)].filter((d): d is string => d !== null))];
+/** Every domain that means this company. Its website and its people's addresses can differ. */
+export function leadDomains(...addresses: Array<string | null | undefined>): string[] {
+  return [...new Set(addresses.map(companyDomain).filter((d): d is string => d !== null))];
 }

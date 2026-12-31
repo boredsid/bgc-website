@@ -19,6 +19,11 @@ export async function openTestDb(): Promise<PGlite> {
 
 type Result = { data: any; error: { message: string } | null };
 
+/** Nested selects, like contacts:corporate_lead_contacts(id, name): the column that points back at the parent. */
+const PARENT_COLUMN: Record<string, string> = { corporate_lead_contacts: 'lead_id' };
+const nested = (columns: string, parent: string) => columns.replace(/(\w+):(\w+)\(([^)]*)\)/g, (_, alias, table, inner) =>
+  `(select coalesce(json_agg(n), '[]') from (select ${inner} from public.${table} t where t.${PARENT_COLUMN[table]} = ${parent}.id) n) as ${alias}`);
+
 const toJson = (value: any): any =>
   value instanceof Date ? value.toISOString()
     : Array.isArray(value) ? value.map(toJson)
@@ -78,7 +83,7 @@ class Query implements PromiseLike<Result> {
       return `update ${table} set ${set}${where()}${back}`;
     }
     if (this.verb === 'delete') return `delete from ${table}${where()}${back}`;
-    return `select ${this.columns} from ${table}${where()}${this.tail}`;
+    return `select ${nested(this.columns, table)} from ${table}${where()}${this.tail}`;
   }
 
   private async run(): Promise<Result> {

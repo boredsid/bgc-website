@@ -6,6 +6,7 @@ import type { ChipTone } from '@/components/fr';
 import { formatInr } from './currency';
 import { todayIstYmd } from './guildPlan';
 import { timeAgo } from './instagram';
+import { formatPhoneDisplay } from './whatsapp';
 
 export type LeadDirection = 'inbound' | 'outbound';
 export type LeadStatus = 'new' | 'contacted' | 'talking' | 'proposal_sent' | 'won' | 'lost' | 'junk';
@@ -16,6 +17,17 @@ export type LeadVenue = 'our_office' | 'offsite_venue' | 'need_venue' | 'not_sur
 export type LeadBudget = 'under_50k' | '50k_1l' | '1l_2l' | 'over_2l' | 'not_sure';
 export type LogKind = 'wrote' | 'replied' | 'proposal' | 'booked' | 'closed' | 'reopened' | 'junk' | 'note' | 'follow_up';
 
+/** Someone we talk to at the company. With no name, `role` is who to look for. */
+export interface LeadContact {
+  id: string;
+  name: string | null;
+  role: string | null;
+  email: string | null;
+  phone: string | null;
+  is_main: boolean;
+  created_at: string;
+}
+
 export interface CorporateLead {
   id: string;
   direction: LeadDirection;
@@ -24,6 +36,8 @@ export interface CorporateLead {
   company: string;
   company_type: CompanyType | null;
   website: string | null;
+  /** The main contact first. The four fields after this are a copy of that one. */
+  contacts: LeadContact[];
   contact_name: string | null;
   contact_role: string | null;
   email: string | null;
@@ -65,6 +79,11 @@ export interface LeadHistoryEntry {
     reason?: ClosedReason;
     follow_up_on?: string;
     form?: Partial<Pick<CorporateLead, 'company' | 'contact_name' | 'email' | 'phone' | 'team_size' | 'preferred_month' | 'venue' | 'budget_band' | 'message' | 'source'>>;
+    /** Who it was with, as they were called then. Missing on older entries. */
+    contact?: { id: string; name?: string };
+    /** The form came from someone who wasn't on the lead yet. */
+    contact_added?: boolean;
+    /** What the form replaced. */
     previous_contact?: { name?: string; role?: string; email?: string; phone?: string };
   };
   happened_at: string;
@@ -160,6 +179,22 @@ export function stageOf(lead: Pick<CorporateLead, 'status' | 'direction'>): { la
   return { label: STAGE_LABELS[lead.status], tone: STAGE_TONES[lead.status] };
 }
 
+// ---------- People ----------
+
+const lookFor = (role: string) => `Look for: ${role}`;
+
+/** What to call someone: their name, or the best we have. */
+export const contactLabel = (c: Pick<LeadContact, 'name' | 'role' | 'email' | 'phone'>): string =>
+  c.name ?? c.email ?? (c.phone ? formatPhoneDisplay(c.phone) : c.role ? lookFor(c.role) : 'Contact');
+
+/** Their role, unless `contactLabel` already says it. */
+export const contactRole = (c: LeadContact): string =>
+  !c.role ? '' : c.name ? c.role : c.email || c.phone ? lookFor(c.role) : '';
+
+/** A named person is a better main contact than an inbox. */
+export const shouldBeMain = (contacts: LeadContact[], name: string): boolean =>
+  contacts.length === 0 || (name.trim() !== '' && !contacts.some((c) => c.is_main && c.name));
+
 // ---------- Dates ----------
 
 const MONTHS_LONG = [
@@ -251,11 +286,11 @@ export function sortForView(leads: CorporateLead[], view: LeadView): CorporateLe
 export function matchesSearch(lead: CorporateLead, search: string): boolean {
   const q = search.trim().toLowerCase();
   if (!q) return true;
-  if ([lead.company, lead.contact_name, lead.email].some((v) => v?.toLowerCase().includes(q))) return true;
+  if ([lead.company, ...lead.contacts.flatMap((c) => [c.name, c.email])].some((v) => v?.toLowerCase().includes(q))) return true;
   if (!/^[\d\s+()-]+$/.test(q)) return false;
   // Phones are kept without the country code.
   const digits = q.replace(/^\+\s*91/, '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
-  return digits.length >= 3 && (lead.phone ?? '').includes(digits);
+  return digits.length >= 3 && lead.contacts.some((c) => c.phone?.includes(digits));
 }
 
 const nameKey = (name: string) => name.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -320,27 +355,31 @@ export function enquirySummary(e: Pick<CorporateLead, 'preferred_month' | 'venue
 
 // ---------- Contacting them ----------
 
-export function leadWhatsappMessage(lead: Pick<CorporateLead, 'contact_name' | 'company' | 'direction'>): string {
-  const first = lead.contact_name?.trim().split(/\s+/)[0];
+type Company = Pick<CorporateLead, 'company' | 'direction'>;
+
+export function leadWhatsappMessage(lead: Company, contact: Pick<LeadContact, 'name'>): string {
+  const first = contact.name?.trim().split(/\s+/)[0];
   const hello = `Hi${first ? ` ${first}` : ''}, this is Board Game Company.`;
   return lead.direction === 'inbound' ? `${hello} Thanks for your enquiry about a game event for ${lead.company}!` : hello;
 }
 
-export function leadMailto(lead: Pick<CorporateLead, 'email' | 'company' | 'direction'>): string {
+export function leadMailto(lead: Company, email: string): string {
   const subject = lead.direction === 'inbound' ? `Your game event for ${lead.company}` : `A board game event for ${lead.company}`;
-  return `mailto:${lead.email}?subject=${encodeURIComponent(subject)}`;
+  return `mailto:${email}?subject=${encodeURIComponent(subject)}`;
 }
 
 // ---------- History ----------
 
 export function historyTitle(h: LeadHistoryEntry): string {
   const by = h.channel && h.channel !== 'other' ? CHANNEL_LABELS[h.channel] : '';
+  const name = h.details.contact?.name;
+  const who = name && /^\+?\d+$/.test(name) ? formatPhoneDisplay(name) : name;
   switch (h.kind) {
     case 'added': return 'Added to the list';
     case 'enquiry': return 'Filled in the website form';
-    case 'wrote': return by ? `We wrote to them · ${by}` : 'We wrote to them';
-    case 'replied': return by ? `They replied · ${by}` : 'They replied';
-    case 'proposal': return h.details.amount_inr !== undefined ? `Proposal sent · ${formatInr(h.details.amount_inr)}` : 'Proposal sent';
+    case 'wrote': return `We wrote to ${who ?? 'them'}${by && ` · ${by}`}`;
+    case 'replied': return `${who ?? 'They'} replied${by && ` · ${by}`}`;
+    case 'proposal': return `Proposal sent${who ? ` to ${who}` : ''}${h.details.amount_inr !== undefined ? ` · ${formatInr(h.details.amount_inr)}` : ''}`;
     case 'booked': return ['Booked', h.details.event_date ? formatDay(h.details.event_date) : '', h.details.amount_inr !== undefined ? formatInr(h.details.amount_inr) : ''].filter(Boolean).join(' · ');
     case 'closed': return h.details.reason ? `Closed · ${REASON_LABELS[h.details.reason]}` : 'Closed';
     case 'reopened': return 'Reopened';
@@ -348,4 +387,13 @@ export function historyTitle(h: LeadHistoryEntry): string {
     case 'note': return 'Note';
     case 'follow_up': return h.details.follow_up_on ? `Follow-up set for ${formatDay(h.details.follow_up_on)}` : 'Follow-up changed';
   }
+}
+
+/** "Wrote 5 Jan · Replied 8 Jan" for one person, from what was logged with them. */
+export function contactLastWord(contactId: string, history: LeadHistoryEntry[], today = todayIstYmd()): string {
+  const last = (label: string, ...kinds: LeadHistoryEntry['kind'][]) => {
+    const days = history.filter((h) => h.details.contact?.id === contactId && kinds.includes(h.kind)).map((h) => dayOf(h.happened_at));
+    return days.length ? `${label} ${formatDay(days.sort().at(-1)!, { today })}` : '';
+  };
+  return [last('Wrote', 'wrote', 'proposal'), last('Replied', 'replied'), last('Sent the form', 'enquiry')].filter(Boolean).join(' · ');
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Plus, Search } from 'lucide-react';
+import { ContactFormDrawer } from '@/components/corporate/ContactFormDrawer';
 import { CorporateHeader } from '@/components/corporate/CorporateHeader';
 import { LeadFormDrawer } from '@/components/corporate/LeadFormDrawer';
 import { LeadSheet } from '@/components/corporate/LeadSheet';
@@ -13,7 +14,7 @@ import { Input } from '@/components/ui/input';
 import { ApiError, fetchAdmin } from '@/lib/api';
 import {
   DIRECTION_LABELS, followUpText, inView, isDue, LEAD_VIEWS, leadLine, matchesSearch, sameCompany, sortForView, stageOf,
-  type CorporateLead, type LeadDirection, type LeadView,
+  type CorporateLead, type LeadContact, type LeadDirection, type LeadView,
 } from '@/lib/corporateLead';
 import { todayIstYmd } from '@/lib/guildPlan';
 import { useRevalidate } from '@/lib/revalidate';
@@ -85,6 +86,7 @@ export default function CorporateLeads() {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [asking, setAsking] = useState<{ kind: AskedKind; leads: CorporateLead[]; opening: number } | null>(null);
   const [form, setForm] = useState<{ lead: CorporateLead | null; opening: number } | null>(null);
+  const [contactForm, setContactForm] = useState<{ lead: CorporateLead; contact: LeadContact | null; opening: number } | null>(null);
 
   // Links in old alert emails say ?enquiry=.
   const openId = params.get('lead') ?? params.get('enquiry');
@@ -244,6 +246,7 @@ export default function CorporateLeads() {
           onLog={(lead, fields) => void log([lead.id], fields)}
           onUndo={(actionId, lead) => void undo(actionId, [lead.id])}
           onEdit={(lead) => setForm({ lead, opening: Date.now() })}
+          onContact={(lead, contact) => setContactForm({ lead, contact, opening: Date.now() })}
         />
       )}
 
@@ -262,6 +265,16 @@ export default function CorporateLeads() {
         />
       )}
 
+      {contactForm && (
+        <ContactFormDrawer
+          key={contactForm.opening}
+          lead={contactForm.lead}
+          contact={contactForm.contact}
+          onClose={() => setContactForm(null)}
+          onSaved={(lead) => { merge([lead]); setContactForm(null); }}
+        />
+      )}
+
       {asking && (
         <LogLeadDialog
           key={asking.opening}
@@ -269,8 +282,8 @@ export default function CorporateLeads() {
           leads={asking.leads}
           saving={saving}
           onClose={() => setAsking(null)}
-          onSave={async (fields, actionId) => {
-            const saved = await log(asking.leads.map((l) => l.id), fields, actionId);
+          onSave={async (fields, actionId, newContact) => {
+            const saved = await log(asking.leads.map((l) => l.id), fields, actionId, newContact);
             if (saved) stopSelecting();
             return saved;
           }}

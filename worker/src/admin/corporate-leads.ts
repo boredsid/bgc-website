@@ -7,12 +7,17 @@
 //   POST   /api/admin/corporate-leads/undo   take the last tap back
 //   GET    /api/admin/corporate-leads/:id    one lead and its history
 //   PATCH  /api/admin/corporate-leads/:id    edit its details
+//   POST   /api/admin/corporate-leads/:id/contacts              add someone we talk to there
+//   PATCH  /api/admin/corporate-leads/:id/contacts/:contactId   edit them, or make them the main contact
+//   DELETE /api/admin/corporate-leads/:id/contacts/:contactId   remove them
 //
 // Stages and follow-up dates only change through `log` and `undo`, which write
-// the history in the same step (migration 055).
+// the history in the same step (migration 055). People live in
+// corporate_lead_contacts (056); the lead's contact_name, contact_role, email
+// and phone are the database's own copy of the main one, so never write those.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Env } from '../index';
-import { companyDomain, leadDomains } from '../corporate-leads';
+import { leadDomains } from '../corporate-leads';
 import {
   BUDGET_OPTIONS, COMPANY_MAX, MESSAGE_MAX, TEAM_SIZE_MAX, TEAM_SIZE_MIN, VENUE_OPTIONS,
 } from '../corporate-enquiry-options';
@@ -29,7 +34,7 @@ const LEAD_COLUMNS =
   'id, direction, channel, source, company, company_type, website, contact_name, contact_role, email, phone, '
   + 'team_size, preferred_month, venue, budget_band, message, why_now, mention, research_url, status, closed_reason, '
   + 'amount_inr, event_date, next_follow_up_on, last_contacted_at, replied_at, unanswered_count, enquired_at, '
-  + 'created_by, created_at, updated_at';
+  + 'created_by, created_at, updated_at, contacts:corporate_lead_contacts(id, name, role, email, phone, is_main, created_at)';
 /** Supabase returns at most this many rows at a time. */
 const LIST_LIMIT = 1000;
 const MAX_AT_ONCE = 200;
@@ -88,6 +93,14 @@ function webAddress(body: Body, field: string, max: number, what: string): strin
   return full;
 }
 
+function emailAddress(body: Body): string | null {
+  const value = text(body, 'email', 200, 'The email');
+  if (!value) return null;
+  const email = sanitizeEmail(value);
+  if (!email) throw new Problem('That email doesn’t look right. It should be like name@acme.com.');
+  return email;
+}
+
 /** Companies can have a landline or a number abroad, so this takes more than registrations do. */
 function phoneNumber(body: Body): string | null {
   const value = text(body, 'phone', 40, 'The phone number');
@@ -118,16 +131,6 @@ function readDetails(body: Body): Body {
   });
   read('company_type', () => pick(body, 'company_type', COMPANY_TYPES, 'Pick one of the listed company types.'));
   read('website', () => webAddress(body, 'website', 290, 'The website'));
-  read('contact_name', () => text(body, 'contact_name', 200, 'The contact’s name'));
-  read('contact_role', () => text(body, 'contact_role', 120, 'The contact’s role'));
-  read('email', () => {
-    const v = text(body, 'email', 200, 'The email');
-    if (!v) return null;
-    const email = sanitizeEmail(v);
-    if (!email) throw new Problem('That email doesn’t look right. It should be like name@acme.com.');
-    return email;
-  });
-  read('phone', () => phoneNumber(body));
   read('team_size', () => wholeNumber(body, 'team_size', TEAM_SIZE_MIN, TEAM_SIZE_MAX,
     `The number of people should be from ${TEAM_SIZE_MIN} to ${TEAM_SIZE_MAX.toLocaleString('en-IN')}.`));
   read('preferred_month', () => {
@@ -143,6 +146,17 @@ function readDetails(body: Body): Body {
   read('amount_inr', () => wholeNumber(body, 'amount_inr', 0, AMOUNT_MAX, 'Enter the amount in whole rupees.'));
   read('event_date', () => date(body, 'event_date', 'Pick a real date for the event.'));
   return out;
+}
+
+interface Person { name: string | null; role: string | null; email: string | null; phone: string | null }
+
+function readPerson(body: Body, name = 'name', role = 'role'): Person {
+  return {
+    name: text(body, name, 200, 'The contact’s name'),
+    role: text(body, role, 120, 'The contact’s role'),
+    email: emailAddress(body),
+    phone: phoneNumber(body),
+  };
 }
 
 // ---------- Past clients ----------
@@ -174,15 +188,25 @@ async function loadPastClients(supabase: SupabaseClient): Promise<Map<string, Pa
   return clients;
 }
 
-async function withPastClients(supabase: SupabaseClient, leads: any[]): Promise<any[]> {
+interface Contact extends Person { id: string; is_main: boolean; created_at: string }
+
+/** The main contact first, then in the order they were added. */
+const byImportance = (a: Contact, b: Contact) =>
+  Number(b.is_main) - Number(a.is_main) || Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id);
+
+async function present(supabase: SupabaseClient, leads: any[]): Promise<any[]> {
   const clients = await loadPastClients(supabase);
-  return leads.map((l) => ({ ...l, past_client: clients.get(nameKey(l.company)) ?? null }));
+  return leads.map((l) => ({
+    ...l,
+    contacts: [...(l.contacts as Contact[])].sort(byImportance),
+    past_client: clients.get(nameKey(l.company)) ?? null,
+  }));
 }
 
 async function readLeads(supabase: SupabaseClient, ids: string[]): Promise<any[]> {
   const { data, error } = await supabase.from('corporate_leads').select(LEAD_COLUMNS).in('id', ids);
   if (error) throw new Error(error.message);
-  return withPastClients(supabase, data ?? []);
+  return present(supabase, data ?? []);
 }
 
 // ---------- Endpoints ----------
@@ -191,7 +215,7 @@ async function list(supabase: SupabaseClient): Promise<Response> {
   const { data, error } = await supabase
     .from('corporate_leads').select(LEAD_COLUMNS).order('updated_at', { ascending: false }).limit(LIST_LIMIT);
   if (error) throw new Error(error.message);
-  return jsonResponse({ leads: await withPastClients(supabase, data ?? []) });
+  return jsonResponse({ leads: await present(supabase, data ?? []) });
 }
 
 async function getOne(supabase: SupabaseClient, id: string): Promise<Response> {
@@ -211,35 +235,80 @@ async function add(supabase: SupabaseClient, body: Body, actor: string): Promise
   const id = body.id;
   if (typeof id !== 'string' || !UUID_RE.test(id)) return fail('Something went wrong. Refresh the page and try again.');
   const lead = readDetails({ direction: null, company: null, ...body });
+  const { name, role, email, phone } = readPerson(body, 'contact_name', 'contact_role');
   const { error } = await supabase.rpc('corporate_lead_add', {
-    p_lead: { ...lead, id, domains: leadDomains(lead.website as string | null, lead.email as string | null) },
+    p_lead: {
+      ...lead, id, contact_name: name, contact_role: role, email, phone,
+      domains: leadDomains(lead.website as string | null, email),
+    },
     p_actor: actor,
   });
   if (error) throw new Error(error.message);
   return jsonResponse({ lead: (await readLeads(supabase, [id]))[0] }, 201);
 }
 
+/** What the website form is matched on. Run it after the website or anyone's email changes. */
+async function refreshDomains(supabase: SupabaseClient, id: string): Promise<void> {
+  const [lead, people] = await Promise.all([
+    supabase.from('corporate_leads').select('website').eq('id', id).maybeSingle(),
+    supabase.from('corporate_lead_contacts').select('email').eq('lead_id', id),
+  ]);
+  if (lead.error || people.error) throw new Error((lead.error ?? people.error)!.message);
+  const domains = leadDomains(lead.data?.website, ...(people.data as Array<{ email: string | null }>).map((p) => p.email));
+  const { error } = await supabase.from('corporate_leads').update({ domains }).eq('id', id);
+  if (error) throw new Error(error.message);
+}
+
 async function edit(supabase: SupabaseClient, id: string, body: Body): Promise<Response> {
+  // Only an Admin page from before 056 sends these. Leaving them out quietly would lose the edit.
+  if (['contact_name', 'contact_role', 'email', 'phone'].some((f) => f in body)) {
+    return fail('People are now edited under Contacts. Refresh the page and try again.', 409);
+  }
   const update = readDetails(body);
   if (Object.keys(update).length === 0) return fail('Nothing to change.');
-  if ('website' in update || 'email' in update) {
-    const { data, error } = await supabase
-      .from('corporate_leads').select('website, email, domains').eq('id', id).maybeSingle();
-    if (error) throw new Error(error.message);
-    if (!data) return fail('That lead no longer exists.', 404);
-    // A form can add an address of its own, so only the ones being replaced are dropped.
-    const replaced = [companyDomain(data.website), companyDomain(data.email)];
-    const now = leadDomains(
-      ('website' in update ? update.website : data.website) as string | null,
-      ('email' in update ? update.email : data.email) as string | null,
-    );
-    update.domains = [...new Set([...(data.domains as string[]).filter((d) => !replaced.includes(d)), ...now])];
-  }
   const { data, error } = await supabase
     .from('corporate_leads').update({ ...update, updated_at: new Date().toISOString() }).eq('id', id).select('id').maybeSingle();
   if (error) throw new Error(error.message);
   if (!data) return fail('That lead no longer exists.', 404);
+  if ('website' in update) await refreshDomains(supabase, id);
   return jsonResponse({ lead: (await readLeads(supabase, [id]))[0] });
+}
+
+const CONTACT_GONE = 'Someone removed that contact. Refresh the page and try again.';
+
+async function saveContact(
+  supabase: SupabaseClient, leadId: string, contactId: unknown, isNew: boolean, body: Body, actor: string,
+): Promise<Response> {
+  if (typeof contactId !== 'string' || !UUID_RE.test(contactId)) return fail('Something went wrong. Refresh the page and try again.');
+  const person = readPerson(body);
+  if (!Object.values(person).some(Boolean)) return fail('Enter a name, role, phone or email.');
+  const { error } = await supabase.rpc('corporate_lead_contact_save', {
+    p_lead_id: leadId,
+    p_contact_id: contactId,
+    p_contact: person,
+    p_make_main: body.is_main === true,
+    p_is_new: isNew,
+    p_actor: actor,
+  });
+  if (error) {
+    if (error.message.includes('lead_gone')) return fail('That lead no longer exists.', 404);
+    if (error.message.includes('contact_gone')) return fail(CONTACT_GONE, 409);
+    if (error.message.includes('corporate_lead_contacts_email_idx')) return fail('This lead already has a contact with that email.', 409);
+    throw new Error(error.message);
+  }
+  await refreshDomains(supabase, leadId);
+  return jsonResponse({ lead: (await readLeads(supabase, [leadId]))[0] }, isNew ? 201 : 200);
+}
+
+/** Removing someone who is already gone is fine: that's what was asked for. */
+async function removeContact(supabase: SupabaseClient, leadId: string, contactId: string): Promise<Response> {
+  const { error } = await supabase.rpc('corporate_lead_contact_remove', { p_lead_id: leadId, p_contact_id: contactId });
+  if (error) {
+    if (error.message.includes('lead_gone')) return fail('That lead no longer exists.', 404);
+    throw new Error(error.message);
+  }
+  await refreshDomains(supabase, leadId);
+  return jsonResponse({ lead: (await readLeads(supabase, [leadId]))[0] });
 }
 
 function readTargets(body: Body): { action: string; ids: string[] } {
@@ -254,12 +323,20 @@ function readTargets(body: Body): { action: string; ids: string[] } {
 
 /** One lead only: what happened with one company didn't happen with twenty. */
 const ONE_AT_A_TIME: LogKind[] = ['replied', 'proposal', 'booked'];
+/** The ones that were with somebody. */
+const WITH_SOMEONE: LogKind[] = ['wrote', 'replied', 'proposal'];
 
 async function log(supabase: SupabaseClient, body: Body, actor: string): Promise<Response> {
   const { action, ids } = readTargets(body);
   const kind = pick(body, 'kind', LOG_KINDS, 'Pick what happened.');
   if (!kind) return fail('Pick what happened.');
   if (ids.length > 1 && ONE_AT_A_TIME.includes(kind)) return fail('Log this for one lead at a time.');
+
+  // Left out, it was with each lead's main contact.
+  const contact = body.contact_id ?? null;
+  if (contact !== null && (typeof contact !== 'string' || !UUID_RE.test(contact) || ids.length > 1 || !WITH_SOMEONE.includes(kind))) {
+    return fail('Something went wrong. Refresh the page and try again.');
+  }
 
   const now = today();
   const day = date(body, 'happened_on', 'Pick a real date for when it happened.') ?? now;
@@ -297,8 +374,10 @@ async function log(supabase: SupabaseClient, body: Body, actor: string): Promise
     p_amount_inr: amount,
     p_event_date: eventDate,
     p_closed_reason: reason,
+    p_contact_id: contact,
   });
   if (error) {
+    if (error.message.includes('contact_gone')) return fail(CONTACT_GONE, 409);
     if (error.message.includes('already_booked')) return fail('This one is already booked. Reopen it first.', 409);
     if (error.message.includes('not_closed')) return fail('Someone already reopened this lead.', 409);
     if (error.message.includes('not_open')) return fail('This lead is closed, so there’s nothing to follow up. Reopen it first.', 409);
@@ -320,22 +399,29 @@ async function undo(supabase: SupabaseClient, body: Body): Promise<Response> {
 export async function handleCorporateLeads(url: URL, request: Request, env: Env, actor: string): Promise<Response | null> {
   if (url.pathname !== ROOT && !url.pathname.startsWith(`${ROOT}/`)) return null;
   const rest = url.pathname.slice(ROOT.length + 1);
-  const route = `${request.method} ${rest === '' || rest === 'log' || rest === 'undo' ? rest : ':id'}`;
+  const fixed = rest === '' || rest === 'log' || rest === 'undo';
+  const [id, contacts, contactId, extra] = rest.split('/');
+  const route = `${request.method} ${fixed ? rest : `:id${contacts ? '/contacts' : ''}${contactId ? '/:contactId' : ''}`}`;
 
   const supabase = getSupabase(env);
   try {
+    if (!fixed && (!UUID_RE.test(id) || !UUID_RE.test(contactId ?? id) || (contacts ?? 'contacts') !== 'contacts' || extra !== undefined)) {
+      return fail('That lead no longer exists.', 404);
+    }
     if (route === 'GET ') return await list(supabase);
-    if (route.endsWith(':id') && !UUID_RE.test(rest)) return fail('That lead no longer exists.', 404);
-    if (route === 'GET :id') return await getOne(supabase, rest);
+    if (route === 'GET :id') return await getOne(supabase, id);
+    if (route === 'DELETE :id/contacts/:contactId') return await removeContact(supabase, id, contactId);
 
-    const known = ['POST ', 'POST log', 'POST undo', 'PATCH :id'];
+    const known = ['POST ', 'POST log', 'POST undo', 'PATCH :id', 'POST :id/contacts', 'PATCH :id/contacts/:contactId'];
     if (!known.includes(route)) return fail('Method not allowed', 405);
     const body = (await request.json().catch(() => null)) as Body | null;
     if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('Invalid request body');
     if (route === 'POST ') return await add(supabase, body, actor);
     if (route === 'POST log') return await log(supabase, body, actor);
     if (route === 'POST undo') return await undo(supabase, body);
-    return await edit(supabase, rest, body);
+    if (route === 'POST :id/contacts') return await saveContact(supabase, id, body.id, true, body, actor);
+    if (route === 'PATCH :id/contacts/:contactId') return await saveContact(supabase, id, contactId, false, body, actor);
+    return await edit(supabase, id, body);
   } catch (err) {
     if (err instanceof Problem) return fail(err.message);
     console.error('[corporate-leads]', route, err);
