@@ -57,6 +57,7 @@ function wroteAgain(t: ThreadRow): boolean {
 
 const windowOpen = (t: ThreadRow) => time(t.reply_window_ends_at) > Date.now();
 
+/** Everyone waiting on us. The Instagram page and Home both read this, so they always agree. */
 async function loadWaiting(supabase: SupabaseClient): Promise<ThreadRow[]> {
   const [handedOver, withTeammate] = await Promise.all([
     supabase.from('instagram_threads').select(THREAD_COLUMNS)
@@ -345,19 +346,24 @@ export async function readBody(request: Request): Promise<Record<string, unknown
   return body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {};
 }
 
-export interface WaitingChat { username: string | null; needs_human_since: string }
+export interface WaitingChat { username: string | null; waiting_since: string }
 
-/** For Home's "Needs you". Only chats handed to us: a teammate already knows about theirs. Longest wait first. */
+/**
+ * For Home's "Needs you": the same chats as the Instagram page's, longest wait
+ * first. One where they wrote again counts from their last message, so writing
+ * once more brings back a dismissed callout.
+ */
 export async function listWaitingChats(supabase: SupabaseClient): Promise<WaitingChat[]> {
-  return must('waiting chats', await supabase.from('instagram_threads').select('username, needs_human_since')
-    .eq('status', 'needs_human').order('needs_human_since').limit(200)) as WaitingChat[];
+  return (await loadWaiting(supabase))
+    .map((t) => ({ username: t.username, waiting_since: (t.needs_human_since ?? t.last_customer_at)! }))
+    .sort((a, b) => time(a.waiting_since) - time(b.waiting_since));
 }
 
 export function summariseWaitingChats(rows: WaitingChat[]) {
   if (!rows.length) return null;
   return {
     count: rows.length,
-    oldest_since: rows[0].needs_human_since,
+    oldest_since: rows[0].waiting_since,
     names: rows.flatMap((r) => (r.username ? [r.username] : [])).slice(0, 3),
   };
 }

@@ -394,6 +394,29 @@ describe('Needs you on Home', () => {
     expect(n).toMatchObject({ total: 1, instagram_chats: { count: 1, names: ['meera'], need: { dismissed: null } } });
   });
 
+  it('shows a chat where they wrote again after a teammate replied, until someone answers', async () => {
+    const chat = (username: string, wrote: string, answered: Record<string, string>) => ({
+      username, status: 'human', needs_human_since: null, last_customer_at: wrote, updated_at: wrote, ...answered,
+    });
+    const wroteAt = ago(2 * HOUR);
+    const ravi = chat('ravi', wroteAt, { last_human_at: ago(4 * HOUR) });
+    tables.instagram_threads = [
+      // Handed over later than Ravi wrote, so Ravi has waited longest.
+      { username: 'asha', status: 'needs_human', needs_human_since: ago(HOUR) },
+      ravi,
+      chat('answered', ago(5 * HOUR), { last_human_at: ago(4 * HOUR) }),
+      chat('handled', ago(5 * HOUR), { last_human_at: ago(6 * HOUR), handled_at: ago(4 * HOUR) }),
+    ];
+    const n = await needs();
+    expect(n).toMatchObject({ total: 1, rooms: { people: 1 }, instagram_chats: { count: 2, names: ['ravi', 'asha'], oldest_since: wroteAt } });
+    await dismiss(n.instagram_chats);
+    expect((await needs()).total).toBe(0);
+    ravi.last_customer_at = ago(1000);
+    expect(await needs()).toMatchObject({ total: 1, instagram_chats: { count: 1, names: ['ravi'] } });
+    Object.assign(ravi, { last_human_at: ago(0) });
+    expect((await needs()).total).toBe(0);
+  });
+
   it('reminds again on the day an online event still has no link', async () => {
     const online = event('v1', { is_online: true, date: ahead(30 * HOUR) });
     tables.events = [online];

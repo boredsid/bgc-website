@@ -116,8 +116,8 @@ describe('inbox', () => {
     await dm('u1', 'any news?', -0.01);
     const [card] = (await call('GET', 'threads?view=needs')).threads;
     expect(card).toMatchObject({ id, status: 'human', wrote_again: true });
-    // A teammate already has it, so Home stays quiet.
-    expect(await listWaitingChats(sb())).toEqual([]);
+    // Home shows it too.
+    expect(await listWaitingChats(sb())).toEqual([{ username: null, waiting_since: card.last_customer_at }]);
   });
 
   it('finds a chat by username, treating _ as a letter', async () => {

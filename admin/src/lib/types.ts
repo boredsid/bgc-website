@@ -1303,7 +1303,7 @@ export interface AdminSummaryResponse {
     new_members?: NeedsYouMember[];
     waitlist_groups?: NeedsYouWaitlistGroup[];
     drop_off_groups: NeedsYouDropOffGroup[];
-    /** Instagram chats the bot left for a person. Null when nobody is waiting. */
+    /** The same chats as Instagram → Needs you. Null when nobody is waiting. */
     instagram_chats?: NeedsYouInstagramChats | null;
     /** Online events people couldn't join as things stand. Null when all is well. */
     online_events?: NeedsYouOnlineEvents | null;

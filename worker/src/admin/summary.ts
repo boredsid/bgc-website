@@ -493,7 +493,7 @@ export async function handleSummary(env: Env): Promise<Response> {
     ? { key: 'corporate_followups', seen_at: newest(dueFollowUps.map((f) => f.due_at)), state: '' }
     : null;
   const instagramKey: NeedKey | null = waitingChats.length > 0
-    ? { key: 'instagram', seen_at: newest(waitingChats.map((c) => c.needs_human_since)), state: '' }
+    ? { key: 'instagram', seen_at: newest(waitingChats.map((c) => c.waiting_since)), state: '' }
     : null;
   const waitlistKeys = keyed(waitlistGroups, (g) => ({
     key: `waitlist:${g.event_id}`, seen_at: newest(g.entries.map((w) => w.waitlist_at)), state: g.spots_open > 0 ? 'open' : '',
@@ -535,7 +535,7 @@ export async function handleSummary(env: Env): Promise<Response> {
   const instagramNeed = instagramKey && needOf(instagramKey);
   const freshChats = instagramNeed?.dismissed
     ? waitingChats
-    : waitingChats.filter((c) => isNewSince(c.needs_human_since, dismissals.get('instagram')));
+    : waitingChats.filter((c) => isNewSince(c.waiting_since, dismissals.get('instagram')));
   const instagramChats = instagramNeed && { ...summariseWaitingChats(freshChats)!, need: instagramNeed };
 
   const moneyNeedsCount = showing(needLatePayments) + showing(needRefunds) + showing(needDisputes);

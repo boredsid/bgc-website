@@ -236,7 +236,7 @@ describe('handleSummary Instagram chats', () => {
 
   it('counts waiting chats as one thing to do, however many there are', async () => {
     const since = '2026-12-24T05:00:00+00:00';
-    vi.mocked(listWaitingChats).mockResolvedValueOnce(['asha.plays', null, null, null].map((username) => ({ username, needs_human_since: since })));
+    vi.mocked(listWaitingChats).mockResolvedValueOnce(['asha.plays', null, null, null].map((username) => ({ username, waiting_since: since })));
     const { body } = await summary();
     expect(body.needs_you).toMatchObject({
       instagram_chats: { count: 4, oldest_since: since, names: ['asha.plays'] }, total: 1, rooms: { people: 1 },
