@@ -1,7 +1,7 @@
 # Corporate: one tab, with inbound and outbound leads
 
 **Date:** 2026-12-31
-**Status:** Approved 2026-12-31 with every recommendation in section 2. Phase 1 is built and tested on the `corporate-leads` branch. Not live yet.
+**Status:** Approved 2026-12-31 with every recommendation in section 2. Phase 1 is live since 31 December 2026 (migration 055, Worker, Admin), checked with a test enquiry through the real form. Still to do: move the sheet across after the 5 January send (section 4, Rollout, steps 5 and 6).
 **Note:** this repo is public. Keep target companies, contacts and quotes out of this file.
 
 ## Goal
