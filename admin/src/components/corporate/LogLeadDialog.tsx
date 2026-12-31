@@ -6,12 +6,13 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { NumberInput } from '@/components/NumberInput';
 import {
-  addDays, CHANNEL_LABELS, FOLLOW_UP_DAYS, formatDay, REASON_LABELS,
-  type ClosedReason, type CorporateLead, type LeadChannel, type LogKind,
+  addDays, CHANNEL_LABELS, contactLabel, FOLLOW_UP_DAYS, formatDay, REASON_LABELS, shouldBeMain,
+  type ClosedReason, type CorporateLead, type LeadChannel, type LeadContact, type LogKind,
 } from '@/lib/corporateLead';
 import { todayIstYmd } from '@/lib/guildPlan';
 import { Choices } from './Choices';
-import type { LogFields } from './useLeadActions';
+import { ContactFields, EMPTY_CONTACT, hasContact } from './ContactFields';
+import type { LogFields, NewContact } from './useLeadActions';
 
 /** The ones that need a question answered. Junk and reopening are a single tap. */
 export type AskedKind = Exclude<LogKind, 'junk' | 'reopened'>;
@@ -42,38 +43,53 @@ const WRITE_CHANNELS: LeadChannel[] = ['email', 'whatsapp', 'phone', 'linkedin',
 const asOptions = <T extends string>(labels: Record<T, string>, keys = Object.keys(labels) as T[]) => keys.map((value) => ({ value, label: labels[value] }));
 
 /** The way we would most likely reach them. */
-function likelyChannel(leads: CorporateLead[]): LeadChannel {
-  const [lead] = leads;
-  if (leads.length > 1 || !lead) return 'email';
-  if (lead.direction === 'inbound') return lead.phone ? 'whatsapp' : 'email';
-  if (!lead.email) return lead.phone ? 'whatsapp' : 'linkedin';
+function likelyChannel(lead: CorporateLead | null, contact: LeadContact | undefined): LeadChannel {
+  if (!lead) return 'email';
+  if (lead.direction === 'inbound') return contact?.phone ? 'whatsapp' : 'email';
+  if (!contact?.email) return contact?.phone ? 'whatsapp' : 'linkedin';
   return 'email';
 }
+
+/** In place of a contact's id. */
+const SOMEONE_NEW = 'new';
+const NOT_SURE = 'not_sure';
 
 interface Props {
   kind: AskedKind;
   leads: CorporateLead[];
   saving: boolean;
   onClose: () => void;
-  onSave: (fields: LogFields, actionId: string) => Promise<boolean>;
+  onSave: (fields: LogFields, actionId: string, newContact?: NewContact) => Promise<boolean>;
 }
 
 /** Mount it with a `key` per opening: its answers start fresh each time. */
 export function LogLeadDialog({ kind, leads, saving, onClose, onSave }: Props) {
   const today = todayIstYmd();
   const [actionId] = useState(() => crypto.randomUUID());
-  const [channel, setChannel] = useState<LeadChannel>(() => likelyChannel(leads));
+  const lead = leads.length === 1 ? leads[0] : null;
+  const contacts = lead?.contacts ?? [];
+  const [who, setWho] = useState(() => contacts[0]?.id ?? NOT_SURE);
+  const [newId] = useState(() => crypto.randomUUID());
+  const [person, setPerson] = useState(EMPTY_CONTACT);
+  /** Null until they touch the tick themselves. */
+  const [main, setMain] = useState<boolean | null>(null);
+  const [pickedChannel, setChannel] = useState<LeadChannel | null>(null);
   const [day, setDay] = useState(today);
   const [picked, setPicked] = useState<string | null>(null);
-  const [amount, setAmount] = useState<number | null>(leads.length === 1 ? leads[0].amount_inr : null);
-  const [eventDate, setEventDate] = useState(leads.length === 1 ? leads[0].event_date ?? '' : '');
+  const [amount, setAmount] = useState<number | null>(lead?.amount_inr ?? null);
+  const [eventDate, setEventDate] = useState(lead?.event_date ?? '');
   const [reason, setReason] = useState<ClosedReason | null>(null);
   const [note, setNote] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
 
   const notNow = kind === 'closed' && reason === 'not_now';
-  const booked = leads.length === 1 && leads[0].status === 'won';
+  const booked = lead?.status === 'won';
   const timed = kind === 'wrote' || kind === 'replied' || kind === 'proposal';
+  // A reply often comes from someone we don't have yet, so that is always asked.
+  const asksWho = lead !== null && (kind === 'replied' || (timed && contacts.length > 1));
+  const isNew = asksWho && who === SOMEONE_NEW;
+  const newIsMain = main ?? shouldBeMain(contacts, person.name);
+  const channel = pickedChannel ?? likelyChannel(lead, contacts.find((c) => c.id === who));
   const suggested = timed ? addDays(day || today, FOLLOW_UP_DAYS[kind]) : null;
   const followUp = picked ?? (suggested && suggested < today ? today : suggested) ?? '';
   const asksFollowUp = (timed && !booked) || notNow || kind === 'follow_up';
@@ -82,6 +98,7 @@ export function LogLeadDialog({ kind, leads, saving, onClose, onSave }: Props) {
   async function save() {
     if (kind === 'closed' && !reason) return setProblem('Pick why it’s not going ahead.');
     if (kind === 'note' && !note.trim()) return setProblem('Write the note first.');
+    if (isNew && !hasContact(person)) return setProblem('Enter their name, phone or email.');
     if (timed && (!day || day > today)) return setProblem('Pick today or an earlier day for when it happened.');
     if (asksFollowUp && !followUp) return setProblem(notNow ? 'Pick when to try them again.' : 'Pick a date for the follow-up.');
     if (asksFollowUp && followUp < today) return setProblem('Pick a follow-up date from today onwards.');
@@ -89,13 +106,14 @@ export function LogLeadDialog({ kind, leads, saving, onClose, onSave }: Props) {
     const saved = await onSave({
       kind,
       ...(kind === 'wrote' ? { channel } : {}),
+      ...(isNew ? { contact_id: newId } : asksWho && who !== NOT_SURE ? { contact_id: who } : {}),
       ...(timed ? { happened_on: day } : {}),
       ...(asksFollowUp ? { follow_up_on: followUp } : {}),
       ...(kind === 'proposal' || kind === 'booked' ? { amount_inr: amount } : {}),
       ...(kind === 'booked' ? { event_date: eventDate || null } : {}),
       ...(kind === 'closed' ? { reason } : {}),
       ...(note.trim() ? { note: note.trim() } : {}),
-    }, actionId);
+    }, actionId, isNew ? { id: newId, ...person, is_main: newIsMain } : undefined);
     if (saved) onClose();
   }
 
@@ -105,12 +123,37 @@ export function LogLeadDialog({ kind, leads, saving, onClose, onSave }: Props) {
         <DialogHeader className="text-left gap-1 pr-10">
           <DialogTitle className="sg text-[22px] font-bold text-[#1A1A1A] leading-snug">{TITLES[kind]}</DialogTitle>
           <DialogDescription className="text-[15px] text-[#5E574C]">
-            {leads.length === 1 ? leads[0].company : `${leads.length} leads: ${leads.slice(0, 3).map((l) => l.company).join(', ')}${leads.length > 3 ? ` and ${leads.length - 3} more` : ''}`}
+            {lead ? lead.company : `${leads.length} leads: ${leads.slice(0, 3).map((l) => l.company).join(', ')}${leads.length > 3 ? ` and ${leads.length - 3} more` : ''}`}
           </DialogDescription>
         </DialogHeader>
 
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void save(); }}>
           {kind === 'closed' && <Choices label="Why?" options={asOptions(REASON_LABELS)} value={reason} onChange={setReason} />}
+
+          {asksWho && (
+            <Choices
+              label="Who?"
+              options={[
+                ...contacts.map((c) => ({ value: c.id, label: contactLabel(c) })),
+                ...(contacts.length === 0 ? [{ value: NOT_SURE, label: 'Not sure' }] : []),
+                ...(kind === 'replied' ? [{ value: SOMEONE_NEW, label: 'Someone new' }] : []),
+              ]}
+              value={who}
+              onChange={setWho}
+            />
+          )}
+          {isNew && (
+            <div className="rounded-[14px] border border-[#E8DECF] bg-[#FFF8F0] px-3.5 pt-3.5 pb-1.5">
+              <ContactFields
+                value={{ ...person, is_main: newIsMain }}
+                onChange={({ is_main, ...change }) => {
+                  if (is_main !== undefined) setMain(is_main);
+                  setPerson((p) => ({ ...p, ...change }));
+                }}
+                mainFixed={contacts.length === 0 ? 'The only contact is always the main one.' : undefined}
+              />
+            </div>
+          )}
 
           {kind === 'wrote' && <Choices label="How?" options={asOptions(CHANNEL_LABELS, WRITE_CHANNELS)} value={channel} onChange={setChannel} />}
 

@@ -1,10 +1,9 @@
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { toast } from 'sonner';
 import { FormDrawer } from '@/components/FormDrawer';
 import { NumberInput } from '@/components/NumberInput';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError, fetchAdmin } from '@/lib/api';
@@ -14,6 +13,7 @@ import {
 } from '@/lib/corporateLead';
 import { todayIstYmd } from '@/lib/guildPlan';
 import { Choices } from './Choices';
+import { Field } from './Field';
 
 const NONE = 'none';
 
@@ -24,6 +24,7 @@ interface Form {
   company: string;
   company_type: CompanyType | typeof NONE;
   website: string;
+  /** The first contact, when adding. After that, people are edited one by one on the lead. */
   contact_name: string;
   contact_role: string;
   email: string;
@@ -53,10 +54,10 @@ function startingForm(lead: CorporateLead | null): Form {
     company: lead?.company ?? '',
     company_type: lead?.company_type ?? NONE,
     website: lead?.website ?? '',
-    contact_name: lead?.contact_name ?? '',
-    contact_role: lead?.contact_role ?? '',
-    email: lead?.email ?? '',
-    phone: lead?.phone ?? '',
+    contact_name: '',
+    contact_role: '',
+    email: '',
+    phone: '',
     team_size: lead?.team_size ?? null,
     preferred_month: lead?.preferred_month ?? NONE,
     venue: lead?.venue ?? 'not_sure',
@@ -78,16 +79,6 @@ function monthOptions(current: string): string[] {
     return `${Math.floor(idx / 12)}-${String((idx % 12) + 1).padStart(2, '0')}-01`;
   });
   return current === NONE || list.includes(current) ? list : [current, ...list];
-}
-
-function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: ReactNode }) {
-  return (
-    <div className="space-y-1.5">
-      <Label htmlFor={id}>{label}</Label>
-      {children}
-      {hint && <p className="text-[13px] text-[#5E574C]">{hint}</p>}
-    </div>
-  );
 }
 
 function Pick<T extends string>({ id, value, onChange, options }: { id: string; value: T; onChange: (v: T) => void; options: Array<{ value: T; label: string }> }) {
@@ -133,8 +124,9 @@ export function LeadFormDrawer({ lead, leads, onClose, onSaved, onOpen }: Props)
     if (!form.company.trim()) return setError('Enter the company name.');
     setSaving(true);
     setError(null);
+    const { contact_name, contact_role, email, phone, ...details } = form;
     const body = {
-      ...form,
+      ...details,
       company_type: form.company_type === NONE ? null : form.company_type,
       preferred_month: form.preferred_month === NONE ? null : form.preferred_month,
       event_date: form.event_date || null,
@@ -142,7 +134,7 @@ export function LeadFormDrawer({ lead, leads, onClose, onSaved, onOpen }: Props)
     try {
       const { lead: saved } = await fetchAdmin<{ lead: CorporateLead }>(
         lead ? `/api/admin/corporate-leads/${lead.id}` : '/api/admin/corporate-leads',
-        { method: lead ? 'PATCH' : 'POST', body: JSON.stringify(lead ? body : { id, ...body }) },
+        { method: lead ? 'PATCH' : 'POST', body: JSON.stringify(lead ? body : { id, ...body, contact_name, contact_role, email, phone }) },
       );
       toast.success(lead ? 'Saved' : `${saved.company} added`);
       onSaved(saved);
@@ -186,17 +178,21 @@ export function LeadFormDrawer({ lead, leads, onClose, onSaved, onOpen }: Props)
         <Pick id="lead-channel" value={form.channel} onChange={(v) => set('channel', v)} options={channels.map((value) => ({ value, label: CHANNEL_LABELS[value] }))} />
       </Field>
 
-      <Field id="lead-contact" label="Contact’s name">
-        <Input id="lead-contact" value={form.contact_name} maxLength={200} autoComplete="off" onChange={(e) => set('contact_name', e.target.value)} />
-      </Field>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field id="lead-phone" label="Phone">
-          <Input id="lead-phone" type="tel" inputMode="tel" value={form.phone} autoComplete="off" onChange={(e) => set('phone', e.target.value)} />
-        </Field>
-        <Field id="lead-email" label="Email">
-          <Input id="lead-email" type="email" inputMode="email" value={form.email} autoComplete="off" onChange={(e) => set('email', e.target.value)} />
-        </Field>
-      </div>
+      {!lead && (
+        <>
+          <Field id="lead-contact" label="Contact’s name" hint="You can add more people once the lead is saved.">
+            <Input id="lead-contact" value={form.contact_name} maxLength={200} autoComplete="off" onChange={(e) => set('contact_name', e.target.value)} />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field id="lead-phone" label="Phone">
+              <Input id="lead-phone" type="tel" inputMode="tel" value={form.phone} autoComplete="off" onChange={(e) => set('phone', e.target.value)} />
+            </Field>
+            <Field id="lead-email" label="Email">
+              <Input id="lead-email" type="email" inputMode="email" value={form.email} autoComplete="off" onChange={(e) => set('email', e.target.value)} />
+            </Field>
+          </div>
+        </>
+      )}
 
       <Field id="lead-message" label="What do they want?">
         <Textarea id="lead-message" rows={3} maxLength={2000} value={form.message} onChange={(e) => set('message', e.target.value)} placeholder="e.g. Game night for the whole team after their offsite" />
@@ -230,9 +226,11 @@ export function LeadFormDrawer({ lead, leads, onClose, onSaved, onOpen }: Props)
                 </Field>
               </>
             )}
-            <Field id="lead-role" label="Contact’s role">
-              <Input id="lead-role" value={form.contact_role} maxLength={120} onChange={(e) => set('contact_role', e.target.value)} placeholder="e.g. People lead" />
-            </Field>
+            {!lead && (
+              <Field id="lead-role" label="Contact’s role">
+                <Input id="lead-role" value={form.contact_role} maxLength={120} onChange={(e) => set('contact_role', e.target.value)} placeholder="e.g. People lead" />
+              </Field>
+            )}
             <Field id="lead-type" label="Company type">
               <Pick id="lead-type" value={form.company_type} onChange={(v) => set('company_type', v)}
                 options={[{ value: NONE as Form['company_type'], label: 'Not set' }, ...asOptions(COMPANY_TYPE_LABELS)]} />

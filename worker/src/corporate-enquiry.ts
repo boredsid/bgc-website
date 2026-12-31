@@ -1,7 +1,7 @@
 // worker/src/corporate-enquiry.ts
 // POST /api/corporate-enquiry: the "Plan your event" form on /corporate.
 // Saves it as a corporate lead, or adds it to the lead we already have for that
-// company, then (best effort) alerts the admins and thanks the person who
+// company, with the person who asked as its main contact, then (best effort) alerts the admins and thanks the person who
 // asked. The lead is the record; a failed email never fails the form.
 //
 // The reply is the same either way: someone filling in the form must not be
@@ -176,7 +176,7 @@ export async function handleCorporateEnquiry(
       message: message || null,
       source,
       user_agent: userAgent,
-      domains: leadDomains(null, email),
+      domains: leadDomains(email),
     },
     p_domain: companyDomain(email),
     p_today: today(),
