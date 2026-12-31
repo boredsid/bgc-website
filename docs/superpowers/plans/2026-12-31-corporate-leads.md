@@ -1,7 +1,7 @@
 # Corporate: one tab, with inbound and outbound leads
 
 **Date:** 2026-12-31
-**Status:** Approved 2026-12-31 with every recommendation in section 2. Phase 1 is live since 31 December 2026 (migration 055, Worker, Admin), checked with a test enquiry through the real form. Still to do: move the sheet across after the 5 January send (section 4, Rollout, steps 5 and 6).
+**Status:** Approved 2026-12-31 with every recommendation in section 2. Phase 1 is live since 31 December 2026 (migration 055, Worker, Admin), checked with a test enquiry through the real form. The 27 companies with a validated email draft moved across the same day, before the send, and the Google Sheet is no longer used. Still to do: drop the old enquiries table (section 4, Rollout, step 6).
 **Note:** this repo is public. Keep target companies, contacts and quotes out of this file.
 
 ## Goal
@@ -126,8 +126,8 @@ The form, its thank-you email and what the visitor sees don't change.
 | # | Question | Recommendation |
 |---|---|---|
 | 1 | **Should Admin send the emails?** | **No.** Keep sending from Gmail and log it in Admin. Replies already arrive there, and cold emails sent through the system behind booking confirmations could push those confirmations into spam. |
-| 2 | **What about the 5 January send?** | **Leave it exactly as it is.** Move the sheet into Admin after it runs, so those 27 arrive as "Contacted, 5 Jan" with follow-ups due on 12 January. |
-| 3 | **Do the 9 past clients come across?** | **Yes**, as outbound leads with the Past client badge. |
+| 2 | **What about the 5 January send?** | **Changed on 31 December.** The task now goes through the drafts in hello@ and sends those addressed to a lead that is still "Not contacted", then logs each one on its lead, which sets the 12 January follow-up. It no longer uses the sheet. |
+| 3 | **Do the 9 past clients come across?** | **Not yet.** Changed on 31 December: only companies with a validated email draft came across. Past clients can be added when there's something to send them; the badge comes from Showcase by itself. |
 | 4 | **Do the 69 regulars come across?** | **No.** They're players we might ask for an introduction, not companies. If one introduces a company, add that as a lead with "Referral" and their name. |
 | 5 | **Follow-up timing: 7, 3 and 5 days, closing after two follow-ups?** | **Yes** to start with. It's quick to change. |
 | 6 | **Does a lead need an owner?** | **Not yet.** History already shows who did what. Worth adding if two or more people start working leads. |
@@ -193,5 +193,5 @@ Not called `leads`: that table already exists and holds event drop-offs.
 2. Deploy the Worker, then run the copy again for any enquiry that arrived in between.
 3. Push Admin. The old enquiries page shows an error for the few minutes between steps 2 and 3.
 4. Send a test enquiry, check both emails and the lead, mark it as junk.
-5. After the 5 January send has run, move the 47 and 9 companies across: read both tabs with the Sheets connector into a JSON file outside the repo, run `worker/scripts/corporate-leads-from-sheet.ts`, look over the SQL, then run it. First check whether any of them already filled in the form, so they don't get a second lead. Check the counts match and that every company that was sent has a 12 January follow-up. Then delete the script. Then rename those sheet tabs "(moved to Admin)", not before, because the send task looks for the tab called "Outbound".
+5. Done on 31 December: the 27 companies with a draft were added as "Not contacted", each checked against its draft's address.
 6. A week or so later, drop `corporate_enquiries` and `analytics.corporate_enquiries` in a new migration.
